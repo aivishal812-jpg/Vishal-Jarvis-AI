@@ -12,8 +12,8 @@ android {
         versionName '2.1.1'
     }
     signingConfigs {
-        debug {
-            storeFile file('../local-debug.keystore')
+        debugConfig {
+            storeFile file("${rootDir}/debug.keystore")
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
@@ -28,7 +28,7 @@ android {
         }
     }
     buildTypes {
-        debug { signingConfig signingConfigs.debug }
+        debug { signingConfig signingConfigs.debugConfig }
         release {
             minifyEnabled false
             if (System.getenv('ANDROID_SIGNING_STORE_FILE')) signingConfig signingConfigs.release
@@ -45,3 +45,9 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }
+
+tasks.register('buildMobileAssets', Exec) {
+    workingDir rootDir
+    commandLine 'sh', '-c', 'if [ ! -d node_modules ]; then npm install --no-audit --no-fund; fi && npx vite build --config vite.mobile.config.ts && npx tsx scripts/export-mobile-personality.ts'
+}
+
