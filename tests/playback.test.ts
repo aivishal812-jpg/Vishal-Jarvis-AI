@@ -82,7 +82,7 @@ function rig() {
 const audio = readFileSync('src/lib/audio.ts', 'utf8');
 const transport = readFileSync('src/mobile/LiveTransport.ts', 'utf8');
 const ui = readFileSync('src/mobile/main.ts', 'utf8');
-const activity = readFileSync('android/app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
+const activity = readFileSync('app/src/main/java/com/myraa/mobile/MainActivity.java', 'utf8');
 assert.match(audio, /const shouldForward = this\.updateVoiceActivity\(floats\);[\s\S]*?if \(shouldForward/, 'native frames must respect VAD (speaker echo caused server interruption)');
 assert.doesNotMatch(audio, /activeSources/, 'legacy per-chunk source list must stay removed');
 assert.match(audio, /onstatechange/, 'output context suspension must self-recover');
@@ -93,7 +93,7 @@ assert.match(audio, /usingNativeCapture && !this\.nativeSpeechHint/, 'native ech
 assert.match(transport, /receiveChain/, 'Live messages must stay in arrival order');
 assert.doesNotMatch(ui, /document\.hidden\) \{[^}]*stopSpeech/, 'minimising must not stop TTS');
 assert.doesNotMatch(activity, /if\(pendingLiveId==null&&!keep\)cancelLive\(\);if\(tts!=null\)tts\.stop\(\);/, 'onPause must not stop TTS');
-const capture = readFileSync('android/app/src/main/java/com/myraa/mobile/AudioCaptureEngine.java', 'utf8');
+const capture = readFileSync('app/src/main/java/com/myraa/mobile/AudioCaptureEngine.java', 'utf8');
 assert.match(capture, /MODE_IN_COMMUNICATION/, 'hardware echo cancellation requires communication mode during Live capture');
 assert.match(capture, /setMode\(previousMode\)/, 'previous audio mode must be restored after capture');
 console.log('Playback regression tests passed: no premature termination, ordered gapless chunks, turn-aware completion.');

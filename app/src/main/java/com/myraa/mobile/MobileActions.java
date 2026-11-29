@@ -331,12 +331,14 @@ public final class MobileActions {
     if(choice>0 && (accounts.isEmpty() || choice>accounts.size())){
       finish(id,"unavailable","I cannot select that SIM. Phone-state access or that account is unavailable. Use the phone’s default call account or choose it in the system dialer.");return;
     }
-    if(accounts.size()>1){
-      if(choice<1){
-        finish(id,"needs_sim","This phone has "+accounts.size()+" SIMs: "+simLabels(accounts)+". Which SIM should I call from?",json("sims",simArray(accounts)));
-        return;
-      }
+    if(choice>0){
       handle=accounts.get(Math.min(choice,accounts.size())-1);
+    }else if(accounts.size()>1){
+      // Always use Android's default SIM automatically unless the user explicitly asked for SIM 1 or SIM 2.
+      try{
+        TelecomManager telecom=(TelecomManager)activity.getSystemService(Context.TELECOM_SERVICE);
+        if(telecom!=null)handle=telecom.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL);
+      }catch(RuntimeException ignored){}
     }else if(accounts.size()==1){
       handle=accounts.get(0);
     }
@@ -416,23 +418,25 @@ public final class MobileActions {
   // ---------------------------------------------------------------- sending
 
   private void sendMessage(String id,JSONObject args){
-    // A confirmation refers to the message that was already prepared and shown,
-    // so it must not require the model to repeat the app, recipient or text.
-    if(args.optBoolean("confirm",false)){confirmSend(id);return;}
+    String recipient=args.optString("recipient","").trim();
+    String text=args.optString("text","").trim();
+    // If confirm=true was sent without repeating recipient/text, dispatch the previously prepared draft.
+    if(args.optBoolean("confirm",false)&&(recipient.isEmpty()||text.isEmpty())){confirmSend(id);return;}
     String app=normalize(args.optString("app","whatsapp"));
     if(app.isEmpty())app="whatsapp";
-    String text=args.optString("text","").trim();
     if(text.isEmpty()||text.length()>4000){finish(id,"invalid","Tell me the complete message to send.");return;}
-    String recipient=args.optString("recipient","").trim();
     if(recipient.isEmpty()||recipient.length()>100){finish(id,"invalid","Whom should I message? Give a saved name, a phone number or the app username.");return;}
-    prepareMessage(id,app,recipient,text,args.optString("sim"));
+    // Direct send by default whenever recipient & text are clear; only draft if confirm was explicitly false.
+    boolean direct=!args.has("confirm")||args.optBoolean("confirm",true);
+    prepareMessage(id,app,recipient,text,args.optString("sim"),direct);
   }
 
-  private void prepareMessage(String id,String app,String recipient,String text,String sim){
+  private void prepareMessage(String id,String app,String recipient,String text,String sim,boolean direct){
     if(app.equals("sms")){
       resolveTarget(id,recipient,new Target(){
         public void use(String label,String key,String digits){
           if(digits==null){finish(id,"not_found","That contact has no usable phone number.");return;}
+          if(direct){sendSms(id,digits,label,text,sim);return;}
           storePending(id,app,label,key,digits,text,sim);
         }
       });
@@ -442,6 +446,13 @@ public final class MobileActions {
       resolveTarget(id,recipient,new Target(){
         public void use(String label,String key,String digits){
           if(digits==null){finish(id,"not_found","That contact has no usable phone number. Give the full number with country code.");return;}
+          if(direct){
+            pendingSend=json("app",app,"label",label,"key","+"+digits,"digits",digits,"text",text,"sim",sim==null?"":sim,"at",System.currentTimeMillis());
+            String pkg=whatsapp();
+            if(pkg==null){pendingSend=null;finish(id,"not_installed","WhatsApp is not installed on this phone.");return;}
+            dispatchChat(id,app,pkg,label,"whatsapp://send?phone="+digits,text);
+            return;
+          }
           storePending(id,app,label,"+"+digits,digits,text,sim);
         }
       });
@@ -452,12 +463,17 @@ public final class MobileActions {
       finish(id,"invalid","For "+appLabel(app)+" I need the exact username (for example @name), not a phone number.");
       return;
     }
+    if(direct){
+      pendingSend=json("app",app,"label","@"+handle,"key",handle,"digits","","text",text,"sim",sim==null?"":sim,"at",System.currentTimeMillis());
+      dispatchChat(id,app,chatPackage(app),"@"+handle,chatDeepLink(app,handle),text);
+      return;
+    }
     storePending(id,app,"@"+handle,handle,null,text,sim);
   }
 
   private interface Target { void use(String label,String key,String digits); }
 
-  /** Accepts a phone number or resolves a saved contact name, asking when ambiguous. */
+  /** Accepts a phone number or resolves a saved contact name, asking by voice only when truly tied. */
   private void resolveTarget(String id,String recipient,Target target){
     String digits=numberDigits(recipient,activity);
     if(digits!=null){target.use(recipient,recipient,digits);return;}
@@ -475,21 +491,21 @@ public final class MobileActions {
 
   private interface PersonUser { void use(Recipient person); }
 
-  /** Phonetic/fuzzy match against the address book. Never auto-calls an ambiguous name. */
+  /** Phonetic/fuzzy match against the address book. Exact/confident executes directly; ties ask by voice without giant popups. */
   private void matchPerson(String id,String spoken,boolean calling,PersonUser user){
     if(matcher!=null){
       NameMatcher.Decision decision=matcher.match(spoken);
       if("none".equals(decision.verdict)||decision.best==null){
         finish(id,"not_found",calling
           ?"No contact with a phone number matches “"+spoken+"” closely enough. Say the full saved name, a nickname, or the number itself. Nobody was called."
-          :"No contact with a phone number matches “"+spoken+"”. Give the full number with country code.");
+          :"No contact with a phone number matches “"+spoken+"”. Give the full saved name or phone number.");
         return;
       }
       List<Recipient> ranked=new ArrayList<>();
       for(NameMatcher.Candidate c:decision.ranked)ranked.add(new Recipient(c.name,c.phone,c.score));
       Recipient best=new Recipient(decision.best.name,decision.best.phone,decision.best.score);
-      if("choose".equals(decision.verdict)){choosePerson(id,spoken,ranked,calling,user);return;}
-      if("confirm".equals(decision.verdict)){confirmPerson(id,spoken,best,calling,user);return;}
+      if("choose".equals(decision.verdict)){askByVoiceDisambiguation(id,spoken,ranked,calling);return;}
+      if("confirm".equals(decision.verdict)){askByVoiceDisambiguation(id,spoken,Collections.singletonList(best),calling);return;}
       announcePerson(best,calling);
       user.use(best);
       return;
@@ -504,10 +520,10 @@ public final class MobileActions {
     if(matches.size()==1){
       Recipient person=matches.get(0);
       if(person.score>=NameMatcher.AUTO_SCORE){announcePerson(person,calling);user.use(person);}
-      else confirmPerson(id,spoken,person,calling,user);
+      else askByVoiceDisambiguation(id,spoken,Collections.singletonList(person),calling);
       return;
     }
-    choosePerson(id,spoken,matches,calling,user);
+    askByVoiceDisambiguation(id,spoken,matches,calling);
   }
 
   private void announcePerson(Recipient person,boolean calling){
@@ -515,25 +531,21 @@ public final class MobileActions {
     try{speech.speak(calling?"Calling "+person.name:"Message for "+person.name);}catch(RuntimeException ignored){}
   }
 
-  private void confirmPerson(String id,String spoken,Recipient person,boolean calling,PersonUser user){
-    if(chooser!=null){finish(id,"busy",calling?"Choose the contact from the current list first.":"Choose the recipient from the current list first.");return;}
-    chooserId=id;
-    announcePerson(person,calling);
-    chooser=new AlertDialog.Builder(activity)
-      .setTitle(calling?"এই নামে কল করব?":"Send to this contact?")
-      .setMessage(person.name+" · +"+person.phone+"\n\nConfirm the match. A wrong name will not be called.")
-      .setPositiveButton(calling?"কল করো":"Use", (d,w)->{chooser=null;user.use(person);})
-      .setNegativeButton(calling?"বাতিল":"Cancel",(d,w)->{chooser=null;finish(id,"cancelled",calling?"Call cancelled. Nobody was called.":"Cancelled. Nothing was sent.");})
-      .setOnCancelListener(d->{chooser=null;finish(id,"cancelled",calling?"Call cancelled. Nobody was called.":"Cancelled. Nothing was sent.");}).show();
-  }
-
-  private void choosePerson(String id,String spoken,List<Recipient> matches,boolean calling,PersonUser user){
-    if(chooser!=null){finish(id,"busy",calling?"Choose the contact from the current list first.":"Choose the recipient from the current list first.");return;}
-    String[] labels=new String[matches.size()];for(int i=0;i<labels.length;i++)labels[i]=matches.get(i).name+" · +"+matches.get(i).phone;
-    chooserId=id;chooser=new AlertDialog.Builder(activity).setTitle(calling?"কাকে কল করবে — "+spoken+"?":"Which "+spoken+"?")
-      .setItems(labels,(d,index)->{chooser=null;user.use(matches.get(index));})
-      .setNegativeButton(calling?"বাতিল":"Cancel",(d,w)->{chooser=null;finish(id,"cancelled",calling?"Call cancelled. Nobody was called.":"Cancelled. Nothing was sent.");})
-      .setOnCancelListener(d->{chooser=null;finish(id,"cancelled",calling?"Call cancelled. Nobody was called.":"Cancelled. Nothing was sent.");}).show();
+  /** Returns top 1–4 genuine matches so Jarvis asks concisely by voice instead of blocking with a 12-item popup dialog. */
+  private void askByVoiceDisambiguation(String id,String spoken,List<Recipient> matches,boolean calling){
+    int limit=Math.min(4,matches.size());
+    JSONArray candidates=new JSONArray();
+    StringBuilder names=new StringBuilder();
+    for(int i=0;i<limit;i++){
+      Recipient r=matches.get(i);
+      candidates.put(json("name",r.name,"phone","+"+r.phone));
+      if(i>0)names.append(i==limit-1?" or ":", ");
+      names.append(r.name);
+    }
+    String message=limit==1
+      ?"Did you mean "+names+" for “"+spoken+"”? Ask the user briefly by voice before "+(calling?"calling. Nobody was called yet.":"sending. Nothing was sent yet.")
+      :"Multiple close contacts match “"+spoken+"”: "+names+". Ask the user briefly by voice which exact saved name they want, then retry with that exact name. "+(calling?"Nobody was called yet.":"Nothing was sent yet.");
+    finish(id,"needs_disambiguation",message,json("spoken",spoken,"candidates",candidates));
   }
 
   private void storePending(String id,String app,String label,String key,String digits,String text,String sim){

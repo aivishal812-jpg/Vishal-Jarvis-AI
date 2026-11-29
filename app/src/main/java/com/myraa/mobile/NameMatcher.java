@@ -10,10 +10,11 @@ import java.util.regex.Pattern;
  * to call, confirm, or ask the user to choose.
  */
 public final class NameMatcher {
-  public static final double AUTO_SCORE = 0.86;
-  public static final double CONFIRM_SCORE = 0.72;
-  public static final double CHOOSE_SCORE = 0.68;
-  public static final double AUTO_GAP = 0.10;
+  public static final double AUTO_SCORE = 0.88;
+  public static final double CONFIRM_SCORE = 0.78;
+  public static final double CHOOSE_SCORE = 0.76;
+  public static final double AUTO_GAP = 0.08;
+  public static final int MAX_CHOOSE_CANDIDATES = 4;
 
   public static final class Contact {
     public final String name;
@@ -62,7 +63,8 @@ public final class NameMatcher {
   private static final Pattern TRAILING_CALL = Pattern.compile(
     "^(.+?)\\s+(?:call|phone|কল|ফোন)$",
     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-  private static final Pattern OBJECT_SUFFIX = Pattern.compile("(?:কে|কে|কে|re)$");
+  private static final Pattern OBJECT_SUFFIX = Pattern.compile("(?:\\s*(?:কে|কে|re)|\\s+(?:ke|ko))$",
+    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
   public static String extractSpokenName(String raw) {
     if (raw == null) return "";
@@ -118,21 +120,21 @@ public final class NameMatcher {
       if (contact == null || contact.name.trim().isEmpty()) continue;
       Score best = scoreAgainst(query, queryFold, queryKey, queryCons, queryVars, contact.name);
       if (aliasTarget != null && aliasTarget.equalsIgnoreCase(contact.name)) {
-        best = best.max(new Score(0.98, "user-alias"));
+        best = best.max(new Score(0.985, "user-alias"));
       }
       if (aliases != null) {
         String byName = aliases.get(BengaliPhonetics.fold(contact.name));
         if (byName != null && BengaliPhonetics.fold(byName).equals(queryFold)) {
-          best = best.max(new Score(0.98, "user-alias"));
+          best = best.max(new Score(0.985, "user-alias"));
         }
       }
       for (String extra : contact.aliases) {
         best = best.max(scoreAgainst(query, queryFold, queryKey, queryCons, queryVars, extra));
         if (aliasTarget != null && extra != null && aliasTarget.equalsIgnoreCase(extra)) {
-          best = best.max(new Score(0.97, "nickname-alias"));
+          best = best.max(new Score(0.975, "nickname-alias"));
         }
       }
-      if (best.value >= 0.45) {
+      if (best.value >= 0.55) {
         ranked.add(new Candidate(contact.name, contact.phone, clamp(best.value), best.reason));
       }
     }
@@ -140,36 +142,54 @@ public final class NameMatcher {
       public int compare(Candidate a, Candidate b) {
         int byScore = Double.compare(b.score, a.score);
         if (byScore != 0) return byScore;
+        int byLen = Integer.compare(a.name.length(), b.name.length());
+        if (byLen != 0) return byLen;
         return a.name.compareToIgnoreCase(b.name);
       }
     });
-    if (ranked.size() > 12) ranked = new ArrayList<>(ranked.subList(0, 12));
+    if (ranked.size() > 8) ranked = new ArrayList<>(ranked.subList(0, 8));
     if (ranked.isEmpty()) return new Decision("none", null, ranked, query);
 
     Candidate first = ranked.get(0);
     Candidate second = ranked.size() > 1 ? ranked.get(1) : null;
     double gap = second == null ? 1.0 : first.score - second.score;
     boolean samePerson = second != null && first.phone.equals(second.phone);
-    boolean ambiguous = second != null && !samePerson && gap < AUTO_GAP && second.score >= CHOOSE_SCORE;
 
-    if (ambiguous) {
-      List<Candidate> close = new ArrayList<>();
-      for (Candidate c : ranked) {
-        if (c.score >= CHOOSE_SCORE && first.score - c.score <= 0.18) close.add(c);
-      }
-      return new Decision("choose", first, close.isEmpty() ? ranked : close, query);
-    }
-    if (first.score >= 0.97 && (second == null || gap >= 0.05 || samePerson)) {
+    // 1. Unique exact / transliteration-exact / user-alias match ALWAYS wins directly.
+    //    E.g., "বাবা" -> "Baba" (0.96+) must immediately pick "Baba" instead of popping up
+    //    "Baban", "Bablu", "Boby", etc.
+    if (first.score >= 0.96 && (second == null || samePerson || second.score < 0.94)) {
       return new Decision("exact", first, Collections.singletonList(first), query);
     }
+
+    // 2. Truly tied candidates: only keep genuinely close ties, capped at 4.
+    boolean ambiguous = second != null && !samePerson && gap < AUTO_GAP && second.score >= CHOOSE_SCORE;
+    if (ambiguous) {
+      List<Candidate> close = new ArrayList<>();
+      Set<String> seenPhones = new HashSet<>();
+      for (Candidate c : ranked) {
+        if (c.score >= CHOOSE_SCORE && first.score - c.score <= 0.10 && seenPhones.add(c.phone)) {
+          close.add(c);
+          if (close.size() >= MAX_CHOOSE_CANDIDATES) break;
+        }
+      }
+      if (close.size() == 1) {
+        return new Decision("confident", close.get(0), close, query);
+      }
+      return new Decision("choose", first, close.isEmpty() ? ranked.subList(0, Math.min(MAX_CHOOSE_CANDIDATES, ranked.size())) : close, query);
+    }
+
+    // 3. Clear single confident match.
     if (first.score >= AUTO_SCORE && (second == null || gap >= AUTO_GAP || samePerson)) {
       return new Decision("confident", first, Collections.singletonList(first), query);
     }
+
+    // 4. Borderline match: ask by voice before dialling or messaging so wrong people are never called.
     if (first.score >= CONFIRM_SCORE) {
       return new Decision("confirm", first, Collections.singletonList(first), query);
     }
     if (second != null && first.score >= CHOOSE_SCORE) {
-      return new Decision("choose", first, ranked.subList(0, Math.min(5, ranked.size())), query);
+      return new Decision("choose", first, ranked.subList(0, Math.min(MAX_CHOOSE_CANDIDATES, ranked.size())), query);
     }
     return new Decision("none", first, ranked, query);
   }
@@ -195,47 +215,79 @@ public final class NameMatcher {
     String reason = "weak";
 
     if (!queryKey.isEmpty() && queryKey.equals(nameKey)) {
-      best = 0.93; reason = "phonetic-key";
-    } else if (!queryCons.isEmpty() && queryCons.equals(nameCons) && queryCons.length() >= 2) {
-      best = 0.88; reason = "consonant-key";
+      best = 0.94; reason = "phonetic-key";
+    } else if (!queryCons.isEmpty() && queryCons.equals(nameCons) && queryCons.length() >= 3) {
+      best = 0.87; reason = "consonant-key";
     }
 
     for (String q : queryVars) {
+      if (q.isEmpty()) continue;
       for (String n : nameVars) {
+        if (n.isEmpty()) continue;
         if (q.equals(n)) {
-          if (best < 0.96) { best = 0.96; reason = "variant-exact"; }
+          if (best < 0.97) { best = 0.97; reason = "variant-exact"; }
           continue;
         }
-        if (stripSpaces(q).equals(stripSpaces(n)) && best < 0.94) {
-          best = 0.94; reason = "variant-spacing";
+        String qNoSpace = stripSpaces(q);
+        String nNoSpace = stripSpaces(n);
+        if (qNoSpace.equals(nNoSpace) && best < 0.95) {
+          best = 0.95; reason = "variant-spacing";
+          continue;
         }
-        double jaro = jaroWinkler(q, n);
-        if (jaro > best) { best = jaro * 0.97; reason = "jaro"; }
-        double lev = levenshteinSimilarity(q, n);
-        if (lev > best) { best = lev * 0.93; reason = "levenshtein"; }
+        int minLen = Math.min(qNoSpace.length(), nNoSpace.length());
+        int maxLen = Math.max(qNoSpace.length(), nNoSpace.length());
+        double lenRatio = maxLen == 0 ? 0.0 : (double) minLen / maxLen;
+        // Skip fuzzy Jaro/Levenshtein when string lengths diverge heavily (prevents "baba" matching "bablu roy 2").
+        if (lenRatio < 0.62) continue;
+        double lengthPenalty = 0.55 + 0.45 * lenRatio;
+        double jaro = jaroWinkler(q, n) * lengthPenalty * 0.91;
+        if (jaro > best) { best = jaro; reason = "jaro"; }
+        double lev = levenshteinSimilarity(q, n) * lengthPenalty * 0.91;
+        if (lev > best) { best = lev; reason = "levenshtein"; }
       }
     }
 
     if (nameFold.startsWith(queryFold) || queryFold.startsWith(nameFold)) {
       int min = Math.min(nameFold.length(), queryFold.length());
       int max = Math.max(nameFold.length(), queryFold.length());
-      if (min >= 3) {
-        double prefix = 0.70 + 0.22 * ((double) min / max);
+      double ratio = (double) min / max;
+      if (min >= 3 && ratio >= 0.60) {
+        double prefix = 0.62 + 0.24 * ratio;
         if (prefix > best) { best = prefix; reason = "prefix"; }
       }
     }
     String[] queryTokens = queryFold.split(" ");
     String[] nameTokens = nameFold.split(" ");
     if (queryTokens.length > 0 && nameTokens.length > 0) {
-      int hits = 0;
+      double matchedTokens = 0;
       for (String qt : queryTokens) {
+        if (qt.isEmpty()) continue;
+        Set<String> qtVars = BengaliPhonetics.latinVariants(qt);
+        double tokenBest = 0;
         for (String nt : nameTokens) {
-          if (qt.equals(nt) || (qt.length() >= 3 && (nt.startsWith(qt) || qt.startsWith(nt)))) hits++;
+          if (nt.isEmpty()) continue;
+          if (qt.equals(nt)) { tokenBest = 1.0; break; }
+          Set<String> ntVars = BengaliPhonetics.latinVariants(nt);
+          boolean varExact = false;
+          for (String qv : qtVars) {
+            if (ntVars.contains(qv)) { varExact = true; break; }
+          }
+          if (varExact) { tokenBest = Math.max(tokenBest, 0.95); continue; }
+          if (qt.length() >= 3 && (nt.startsWith(qt) || qt.startsWith(nt))) {
+            double r = (double) Math.min(qt.length(), nt.length()) / Math.max(qt.length(), nt.length());
+            if (r >= 0.65) tokenBest = Math.max(tokenBest, 0.72 * r);
+          }
         }
+        matchedTokens += tokenBest;
       }
-      if (hits > 0) {
-        double token = 0.62 + 0.3 * hits / Math.max(queryTokens.length, nameTokens.length);
-        if (token > best) { best = token; reason = "token"; }
+      if (matchedTokens > 0) {
+        double queryCoverage = matchedTokens / queryTokens.length;
+        double nameCoverage = matchedTokens / Math.max(queryTokens.length, nameTokens.length);
+        double blended = queryCoverage >= 0.92
+          ? (0.65 * queryCoverage + 0.35 * nameCoverage)
+          : nameCoverage;
+        double tokenScore = 0.56 + 0.32 * blended;
+        if (tokenScore > best) { best = tokenScore; reason = "token"; }
       }
     }
     return new Score(clamp(best), reason);

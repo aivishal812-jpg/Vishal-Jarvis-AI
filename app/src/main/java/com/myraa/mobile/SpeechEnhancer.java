@@ -41,8 +41,10 @@ public final class SpeechEnhancer {
   private float peak;
   private float lastRms;
   private float dc;
-  private static final float TARGET_RMS = 0.12f;
-  private static final float GMIN_STRONG = 0.06f;
+  private float speechBandSnr = 1f;
+  private boolean outdoorBoost;
+  private static final float TARGET_RMS = 0.13f;
+  private static final float GMIN_STRONG = 0.07f;
   private static final float GMIN_LIGHT = 0.18f;
 
   public SpeechEnhancer() {
@@ -57,6 +59,7 @@ public final class SpeechEnhancer {
 
   public boolean isCalibrated() { return calibrated; }
   public boolean isSpeaking() { return speaking; }
+  public boolean isOutdoorBoost() { return outdoorBoost; }
   public float noiseFloorDb() { return db(noiseRms); }
   public float inputRmsDb() { return db(lastRms); }
   public float peak() { return peak; }
@@ -134,11 +137,12 @@ public final class SpeechEnhancer {
   }
 
   private float highPass(float x) {
-    // Biquad-ish 1-pole at ~90 Hz to drop wind rumble without thinning vowels.
-    float cutoff = 0.035f;
+    // Cascaded 2-stage high-pass at ~120 Hz to aggressively strip outdoor wind & traffic rumble while keeping vowels full.
+    float cutoff = 0.047f;
     prevHigh[0] += cutoff * (x - prevHigh[0]);
-    float y = x - prevHigh[0];
-    return y;
+    float stage1 = x - prevHigh[0];
+    prevHigh[1] += cutoff * (stage1 - prevHigh[1]);
+    return stage1 - prevHigh[1];
   }
 
   private boolean observeVad(float[] input, float rms) {
@@ -147,15 +151,25 @@ public final class SpeechEnhancer {
       if ((input[i] >= 0) != (input[i - 1] >= 0)) zc++;
     }
     float zcr = zc / (float) input.length;
-    float adaptive = Math.max(0.008f, noiseRms * (3.2f + 1.4f * nsStrength));
-    boolean band = rms >= adaptive && zcr > 0.01f && zcr < 0.35f;
+    outdoorBoost = noiseRms > 0.018f;
+    // Realistic auto-adaptive threshold: never locks out speech in noisy streets/wind.
+    float mult = outdoorBoost ? 1.85f : (2.15f + 0.45f * nsStrength);
+    float adaptive = Math.max(0.007f, Math.min(0.16f, noiseRms * mult));
+    boolean energyHit = rms >= adaptive && zcr > 0.012f && zcr < 0.42f;
+    boolean spectralHit = speechBandSnr >= (outdoorBoost ? 2.0f : 2.5f)
+      && rms >= Math.max(0.006f, noiseRms * 1.32f)
+      && zcr > 0.015f && zcr < 0.45f;
+    boolean band = energyHit || spectralHit;
     if (!calibrated) {
+      if (rms > 1e-5f) noiseRms = 0.8f * noiseRms + 0.2f * rms;
+      adaptStrength();
       noiseHold++;
+      if (noiseHold >= 20) calibrated = true;
       speaking = false;
       return false;
     }
     if (band) {
-      speechHold = 18; // 360 ms hangover so mid-sentence pauses are not cut
+      speechHold = outdoorBoost ? 22 : 18; // 440 ms outdoor hangover keeps words intact between noisy breaths
       speechRms = 0.9f * speechRms + 0.1f * rms;
       speaking = true;
       return true;
@@ -166,17 +180,19 @@ public final class SpeechEnhancer {
       return true;
     }
     speaking = false;
-    noiseRms = 0.95f * noiseRms + 0.05f * rms;
+    // Drop noise floor faster when entering a quiet room; rise slowly outdoors so voices don't inflate the floor.
+    float alpha = rms < noiseRms ? 0.08f : 0.03f;
+    noiseRms = (1f - alpha) * noiseRms + alpha * rms;
     adaptStrength();
     return false;
   }
 
   private void adaptStrength() {
     float snr = speechRms / Math.max(1e-5f, noiseRms);
-    if (snr < 2.5f) nsStrength = 1.35f;
-    else if (snr < 6f) nsStrength = 1.05f;
-    else nsStrength = 0.7f;
-    if (lightMode) nsStrength *= 0.45f;
+    if (outdoorBoost || snr < 2.5f) nsStrength = 1.32f;
+    else if (snr < 6f) nsStrength = 1.02f;
+    else nsStrength = 0.68f;
+    if (lightMode) nsStrength *= outdoorBoost ? 0.65f : 0.45f;
   }
 
   private float[] enhanceHop(boolean vad) {
@@ -188,7 +204,9 @@ public final class SpeechEnhancer {
     fft(re, im, false);
     int bins = FFT / 2 + 1;
     float gmin = lightMode ? GMIN_LIGHT : GMIN_STRONG;
-    float oversub = lightMode ? 0.7f * nsStrength : 1.15f * nsStrength;
+    float oversub = lightMode ? (outdoorBoost ? 0.9f : 0.7f) * nsStrength : 1.18f * nsStrength;
+    float bandSignal = 0f;
+    float bandNoise = 0f;
     for (int k = 0; k < bins; k++) {
       float psd = re[k] * re[k] + im[k] * im[k];
       smoothPsd[k] = 0.7f * smoothPsd[k] + 0.3f * psd;
@@ -196,15 +214,19 @@ public final class SpeechEnhancer {
         noisePsd[k] = Math.max(1e-12f, 0.92f * noisePsd[k] + 0.08f * smoothPsd[k]);
       }
       float hz = k * (SAMPLE_RATE / (float) FFT);
+      if (hz >= 300 && hz <= 3400) {
+        bandSignal += smoothPsd[k];
+        bandNoise += noisePsd[k];
+      }
       float extra = 1f;
-      if (hz < 90) extra = 3.2f;            // wind / rumble
-      else if (hz < 250) extra = 1.4f;      // traffic body
-      else if (hz > 7000) extra = 1.6f;
+      if (hz < 130) extra = 3.8f;           // outdoor wind / rumble
+      else if (hz < 280) extra = 1.65f;     // traffic engine body
+      else if (hz > 6500) extra = 1.75f;    // hiss / tire noise
       float n = noisePsd[k] * oversub * extra;
       float postSnr = Math.max(0f, smoothPsd[k] / Math.max(1e-12f, n) - 1f);
       float wiener = postSnr / (postSnr + 1f);
       if (hz >= 300 && hz <= 3400) {
-        wiener = Math.max(wiener, 0.35f);   // preserve vowel formants
+        wiener = Math.max(wiener, outdoorBoost ? 0.38f : 0.35f);   // preserve human vocal formants outdoors
       }
       float gain = Math.max(gmin, wiener);
       gain = 0.55f * lastGain[k] + 0.45f * gain;
@@ -215,6 +237,10 @@ public final class SpeechEnhancer {
         re[FFT - k] *= gain;
         im[FFT - k] *= gain;
       }
+    }
+    if (bandNoise > 1e-10f) {
+      float instSnr = bandSignal / bandNoise;
+      speechBandSnr = 0.65f * speechBandSnr + 0.35f * Math.min(20f, instSnr);
     }
     fft(re, im, true);
     float[] hop = new float[HOP];
@@ -232,11 +258,11 @@ public final class SpeechEnhancer {
     for (int i = 0; i < output.length; i++) energy += output[i] * output[i];
     float rms = (float) Math.sqrt(energy / Math.max(1, output.length));
     envelope = 0.86f * envelope + 0.14f * rms;
-    float target = lightMode ? TARGET_RMS * 0.85f : TARGET_RMS;
+    float target = lightMode ? TARGET_RMS * 0.9f : (outdoorBoost ? TARGET_RMS * 1.15f : TARGET_RMS);
     float desired = envelope > 1e-4f ? target / envelope : 1f;
     if (desired > 8f) desired = 8f;
     if (desired < 0.35f) desired = 0.35f;
-    float speed = vad ? 0.08f : 0.03f;
+    float speed = vad ? 0.10f : 0.03f;
     agcGain += speed * (desired - agcGain);
     for (int i = 0; i < output.length; i++) output[i] *= agcGain;
   }

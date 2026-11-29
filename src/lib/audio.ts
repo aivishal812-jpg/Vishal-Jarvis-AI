@@ -846,8 +846,9 @@ export class MyraaAudioSession {
         )
       : this.voiceThreshold;
     const requiredFrames = myraaOutputActive ? this.bargeInStartFrames : this.voiceStartFrames;
+    const nativeListeningSpeech = !myraaOutputActive && this.usingNativeCapture && this.nativeSpeechHint;
 
-    if (rms >= threshold) {
+    if (rms >= threshold || nativeListeningSpeech) {
       this.lastVoiceAt = timestamp;
       this.voiceFrames += 1;
       if (myraaOutputActive && !this.userSpeaking) {

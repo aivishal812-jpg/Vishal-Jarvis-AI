@@ -156,6 +156,7 @@ public final class AudioCaptureEngine {
     int workFill = 0;
     Resampler resampler = actualRate == 16000 ? null : new Resampler(actualRate, 16000);
     long start = System.currentTimeMillis();
+    long lastDiagAt = 0;
     enhancer.resetDiagnosticsWindow();
     try {
       while (running.get()) {
@@ -188,7 +189,11 @@ public final class AudioCaptureEngine {
           listener.onAudio(copy, speech);
           workFill = 0;
         }
-        publishDiagnostics(false);
+        long now = System.currentTimeMillis();
+        if (now - lastDiagAt >= 1000L) {
+          lastDiagAt = now;
+          publishDiagnostics(false);
+        }
       }
     } catch (RuntimeException error) {
       publishError("Microphone capture stopped unexpectedly and will try to recover on reconnect.");
@@ -269,6 +274,7 @@ public final class AudioCaptureEngine {
         .put("hardwareAgc", hardwareAgc)
         .put("softwareNs", hardwareNs ? "light" : "adaptive")
         .put("softwareAgc", true)
+        .put("outdoorBoost", enhancer.isOutdoorBoost())
         .put("calibrated", enhancer.isCalibrated())
         .put("speaking", enhancer.isSpeaking())
         .put("noiseFloorDb", Math.round(enhancer.noiseFloorDb() * 10) / 10.0)

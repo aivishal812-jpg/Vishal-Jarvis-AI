@@ -4,6 +4,7 @@ import { MobileLiveTransport } from './LiveTransport';
 import { describeAction, parseMobileAction } from './actions';
 import { RobotCharacter } from './RobotCharacter';
 import { parseCharacterCommand } from '../../shared/character/commands';
+import { ICONS, VoiceWaveform, type StageActivityState } from './visualizer';
 
 interface MemoryFact { id: string; text: string; at: number }
 interface PermissionState { microphone: boolean; contacts: boolean; camera: boolean; notifications: boolean; overlay: boolean; phone?: boolean; sms?: boolean; accessibility?: boolean }
@@ -89,66 +90,83 @@ const app = document.querySelector('#app')!;
 app.innerHTML = `
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">VJ</span>
+      <span class="brand-mark" aria-hidden="true">${ICONS.reactor}</span>
       <div class="brand-text">
-        <div class="brand-name">VISHAL JARVIS <span class="version">ANDROID</span></div>
+        <div class="brand-name">VISHAL JARVIS <span class="version">AI OS</span></div>
         <small id="connection">Private on this device</small>
       </div>
     </div>
     <div class="topbar-actions">
-      <button id="memory-button" class="icon" aria-label="Memory" title="What Vishal Jarvis remembers"><span aria-hidden="true">◈</span><i id="memory-badge" class="badge" hidden></i></button>
-      <button id="theme-button" class="icon" aria-label="Switch theme" title="Switch theme">◐</button>
-      <button id="settings" class="icon" aria-label="Settings" title="Settings">⚙</button>
+      <button id="memory-button" class="icon" aria-label="Memory" title="What Vishal Jarvis remembers">${ICONS.memory}<i id="memory-badge" class="badge" hidden></i></button>
+      <button id="theme-button" class="icon" aria-label="Switch theme" title="Switch theme">${ICONS.theme}</button>
+      <button id="settings" class="icon" aria-label="Settings" title="Settings">${ICONS.settings}</button>
     </div>
   </header>
   <div id="offline" class="banner" hidden>You are offline. Chat requests can be saved and will resume when connected.</div>
   <main>
-    <section class="portrait" aria-label="Vishal Jarvis 3D robot character">
-      <div class="halo"></div><div id="avatar"></div>
+    <section class="portrait" id="stage" data-stage-state="idle" aria-label="Vishal Jarvis 3D robot character">
+      <div class="halo"></div>
+      ${ICONS.hudRings}
+      <span class="hud-corner tl" aria-hidden="true"></span>
+      <span class="hud-corner tr" aria-hidden="true"></span>
+      <div id="avatar"></div>
       <div class="avatar-status" id="avatar-status" role="status">Loading your character…</div>
       <span class="presence"><i></i> <span id="presence">Here with you</span></span>
-      <div class="gestures" role="group" aria-label="Character controls">
-        <button id="wave">Wave</button><button id="sit">Sit</button><button id="stand">Stand</button>
-        <button id="happy">Smile</button><button id="view">Portrait</button>
-      </div>
+      <div id="voice-wave" class="voice-wave" aria-hidden="true"><canvas id="voice-wave-canvas"></canvas></div>
     </section>
     <section class="conversation" aria-label="Conversation">
       <div class="section-heading">
         <span>CONVERSATION</span>
-        <div class="heading-actions"><button id="search-toggle" aria-expanded="false">Search</button><button id="history-toggle">History</button></div>
+        <div class="heading-actions">
+          <button id="search-toggle" aria-expanded="false">${ICONS.search}<span>Search</span></button>
+          <button id="history-toggle">${ICONS.history}<span>History</span></button>
+        </div>
       </div>
       <div id="search-bar" class="search-bar" hidden>
         <input id="search" type="search" placeholder="Search this conversation" aria-label="Search conversation">
         <button id="search-clear">Clear</button>
       </div>
       <div id="messages" role="log" aria-live="polite"></div>
-      <div id="quick" class="quick-actions" aria-label="Quick actions"></div>
       <div id="activity" class="activity" role="status" aria-live="polite" hidden></div>
       <div id="notice" class="notice" role="status"></div>
     </section>
   </main>
   <footer>
-    <div class="composer">
-      <button id="voice" aria-label="Voice conversation" aria-pressed="false" title="Start a live voice call">
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
-        <span>Talk</span>
+    <div id="attach-preview" class="attach-preview-bar" hidden>
+      <img id="attach-thumb" alt="Attached photo">
+      <div class="attach-preview-meta">
+        <strong>Photo ready</strong>
+        <small>Tap Ask Jarvis to analyze</small>
+      </div>
+      <button id="attach-send" class="primary">Ask Jarvis</button>
+      <button id="attach-clear" class="icon-btn" aria-label="Remove photo">${ICONS.trash}</button>
+    </div>
+    <div class="voice-dock" role="group" aria-label="Voice controls">
+      <button id="attach" class="dock-side" aria-label="Show Jarvis a photo" title="Attach a photo">
+        ${ICONS.camera}
+        <span>Camera</span>
       </button>
-      <button id="attach" aria-label="Show Jarvis a photo" title="Attach a photo">
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      <button id="voice" class="voice-orb" aria-label="Voice conversation" aria-pressed="false" title="Start a live voice call">
+        <span class="orb-ring" aria-hidden="true"></span>
+        <span class="orb-core">
+          ${ICONS.mic}
+          <span class="orb-label">Talk</span>
+        </span>
       </button>
-      <div id="attach-preview" class="attach-preview" hidden><img id="attach-thumb" alt="Attached photo"><button id="attach-clear" aria-label="Remove photo">×</button></div>
-      <textarea id="input" rows="1" maxlength="8000" placeholder="বলুন বা লিখুন — বলুন কী করতে হবে…" aria-label="Message"></textarea>
-      <button id="send" aria-label="Send message" title="Send">↑</button>
+      <button id="stop" class="dock-side danger-side" aria-label="Stop current action or voice" title="Stop">
+        ${ICONS.stop}
+        <span>Stop</span>
+      </button>
     </div>
     <div class="footer-actions">
       <span id="status-line">Ready</span>
-      <button id="stop">Stop</button>
-      <button id="speak" aria-label="Read the last reply aloud">Read aloud</button>
+      <button id="speak" aria-label="Read the last reply aloud">${ICONS.speaker}<span>Read aloud</span></button>
     </div>
   </footer>
 
   <dialog id="settings-panel" aria-label="Settings">
-    <form method="dialog" class="dialog-heading"><h2>Settings</h2><button aria-label="Close settings" value="close">×</button></form>
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <form method="dialog" class="dialog-heading"><h2>Settings</h2><button aria-label="Close settings" value="close">${ICONS.close}</button></form>
     <details open>
       <summary>Connection</summary>
       <p class="muted">Your key and conversations stay on this device. Messages and recent context are sent directly to Google when you ask for a reply.</p>
@@ -191,7 +209,7 @@ app.innerHTML = `
       <div class="button-row"><button id="export-history">Copy transcript</button><button id="share-history">Share transcript</button><button id="save-history-file">Save .txt</button></div>
       <div class="button-row"><button id="clear-history" class="danger">Clear conversation history</button><button id="remove-key" class="danger">Remove API key</button></div>
       <div class="button-row"><button id="android-settings">Android app settings</button><button id="floating-settings">Floating voice controls</button></div>
-      <p class="muted">Floating controls let Vishal Jarvis keep a live voice call going while another app is in front. WhatsApp and SMS open drafts that you send; calls only open the dialer. No screen capture or unrestricted device control.</p>
+      <p class="muted">Floating controls let Vishal Jarvis keep a live voice call going while another app is in front. Direct calls use your default SIM unless you specify SIM 1 or SIM 2, and messages send directly when recipient and text are clear.</p>
     </details>
 
     <details>
@@ -212,7 +230,8 @@ app.innerHTML = `
   </dialog>
 
   <dialog id="memory-dialog" aria-label="Memory">
-    <form method="dialog" class="dialog-heading"><h2>What I remember</h2><button aria-label="Close memory" value="close">×</button></form>
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <form method="dialog" class="dialog-heading"><h2>What I remember</h2><button aria-label="Close memory" value="close">${ICONS.close}</button></form>
     <p class="muted">Say “remember that …” or add a fact below. Secrets such as passwords or keys are refused.</p>
     <div class="memory-add"><input id="memory-input-2" maxlength="240" placeholder="A fact or preference"><button id="memory-add-2">Remember</button></div>
     <ul id="memory-list-2" class="memory-list"></ul>
@@ -221,6 +240,11 @@ app.innerHTML = `
 `;
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const waveform = new VoiceWaveform(el<HTMLCanvasElement>('voice-wave-canvas'), el('voice-wave'));
+function setStageState(next: StageActivityState) {
+  el('stage').dataset.stageState = next;
+  waveform.update(next, liveSession?.inputAnalyser ?? null, liveSession?.outputAnalyser ?? null);
+}
 const notice = (message: string) => { el('notice').textContent = message; };
 const vibe = (pattern: number | number[] = 8) => { try { navigator.vibrate?.(pattern); } catch { /* unsupported */ } };
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -257,15 +281,15 @@ function addActions(item: HTMLElement, text: string, withRetry: boolean) {
   const row = document.createElement('div');
   row.className = 'message-actions';
   const copy = document.createElement('button');
-  copy.textContent = 'Copy';
+  copy.innerHTML = `${ICONS.copy}<span>Copy</span>`;
   copy.onclick = () => { bridge?.copyText(text) ?? navigator.clipboard?.writeText(text).catch(() => undefined); notice('Copied to the clipboard.'); };
   const speak = document.createElement('button');
-  speak.textContent = 'Read';
+  speak.innerHTML = `${ICONS.speaker}<span>Read</span>`;
   speak.onclick = () => { stopVoice(); if (bridge) bridge.speak(text); else notice('Reading aloud needs the Android app.'); };
   row.append(copy, speak);
   if (withRetry) {
     const retry = document.createElement('button');
-    retry.textContent = 'Retry';
+    retry.innerHTML = `${ICONS.retry}<span>Retry</span>`;
     retry.onclick = () => retryLast();
     row.append(retry);
   }
@@ -281,18 +305,15 @@ function emptyState() {
       <button class="primary" id="empty-settings">Add API key</button>`;
     card.querySelector('#empty-settings')!.addEventListener('click', () => openSettings());
   } else {
-    card.innerHTML = `<h3>What should we do?</h3>
-      <p>Ask for anything on your phone, or try one of these:</p>
+    card.innerHTML = `<h3>Ready to talk</h3>
+      <p>Tap the glowing <strong>Talk</strong> orb below or say <strong>“Hey Jarvis”</strong> anytime — even outdoors.</p>
       <div class="suggestions">
         <button data-say="খবর কী? সংক্ষেপে বলো">সংক্ষেপে খবর</button>
-        <button data-say="Open WhatsApp">Open WhatsApp</button>
-        <button data-say="Set an alarm for 7:00">Alarm 7:00</button>
         <button data-say="আমার ফোনের ব্যাটারি কত?">Battery status</button>
-        <button data-say="Remember that I prefer Bengali replies">Remember a fact</button>
+        <button data-say="good morning">Daily briefing</button>
       </div>`;
     card.querySelectorAll<HTMLButtonElement>('[data-say]').forEach(button => button.addEventListener('click', () => {
-      el<HTMLTextAreaElement>('input').value = button.dataset.say!;
-      autosize(); el<HTMLTextAreaElement>('input').focus();
+      sendQuery(button.dataset.say!);
     }));
   }
   el('messages').appendChild(card);
@@ -342,12 +363,6 @@ function renderHistory() {
   }
 }
 
-function autosize() {
-  const input = el<HTMLTextAreaElement>('input');
-  input.style.height = 'auto';
-  input.style.height = `${Math.min(input.scrollHeight, 132)}px`;
-}
-
 function setStatus(text: string, offline = false) {
   el('status-line').textContent = text;
   el('offline').hidden = !offline;
@@ -360,37 +375,6 @@ function activity(text: string, tone: 'work' | 'done' | 'warn' = 'work', sticky 
   strip.innerHTML = `<i class="spinner" aria-hidden="true"></i><span>${escapeHtml(text)}</span>`;
   clearTimeout(activityTimer);
   if (!sticky) activityTimer = setTimeout(() => { strip.hidden = true; }, tone === 'done' ? 3200 : 9000);
-}
-
-function renderQuickActions() {
-  const chips: Array<{ label: string; action?: Record<string, unknown>; fill?: string }> = [
-    { label: 'Torch', action: { action: 'set_flashlight', enabled: true } },
-    { label: 'Wi‑Fi', action: { action: 'open_wifi_settings' } },
-    { label: 'WhatsApp', action: { action: 'open_app', app: 'WhatsApp' } },
-    { label: 'Battery', action: { action: 'device_status' } },
-    { label: 'Alarm', fill: 'Set an alarm for 7:00' },
-    { label: 'Camera', action: { action: 'open_camera' } },
-    { label: 'Search', fill: 'Search the web for ' },
-  ];
-  const host = el('quick');
-  host.replaceChildren();
-  for (const chip of chips) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = chip.label;
-    button.onclick = () => {
-      vibe(10);
-      if (chip.fill) { const input = el<HTMLTextAreaElement>('input'); input.value = chip.fill; autosize(); input.focus(); return; }
-      void runMobileAction('mobile_action', chip.action).then(result => {
-        append('tool', result?.message || 'Action finished.');
-        notice(result?.message || '');
-        setStatus('Ready', !navigator.onLine);
-        system?.setFrameInput({ activity: 'idle', emotion: result?.status === 'opened' || result?.status === 'play_started' ? 'happy' : 'idle' });
-        vibe(result?.status === 'opened' || result?.status === 'play_started' ? [12, 40, 12] : 20);
-      });
-    };
-    host.appendChild(button);
-  }
 }
 
 function renderMemory() {
@@ -412,7 +396,7 @@ function renderMemory() {
       const text = document.createElement('span');
       text.textContent = fact.text;
       const remove = document.createElement('button');
-      remove.textContent = '✕';
+      remove.innerHTML = ICONS.trash;
       remove.setAttribute('aria-label', `Forget: ${fact.text}`);
       remove.onclick = () => bridge?.deleteFact(fact.id);
       item.append(text, remove);
@@ -518,9 +502,10 @@ function liveState(value: LiveState) {
   const active = value !== 'disconnected';
   if (value === 'listening') notice('Live voice connected. Speak naturally.');
   el('voice').setAttribute('aria-pressed', String(active));
-  el('voice').querySelector('span')!.textContent = active ? 'End' : 'Talk';
+  el('voice').querySelector('.orb-label')!.textContent = active ? 'End' : 'Talk';
   el('presence').textContent = value === 'connecting' ? 'Connecting live…' : value === 'speaking' ? 'Speaking with you' : value === 'listening' ? 'Live · listening to you' : 'Here with you';
   setStatus(value === 'disconnected' ? 'Ready' : value === 'connecting' ? 'Connecting…' : 'Live call in progress', !navigator.onLine);
+  setStageState(value === 'speaking' ? 'speaking' : value === 'listening' ? 'listening' : value === 'connecting' ? 'thinking' : 'idle');
   system?.setFrameInput({ activity: value === 'speaking' ? 'talking' : value === 'listening' ? 'listening' : 'idle',
     outputAnalyser: liveSession?.outputAnalyser ?? null, inputAnalyser: liveSession?.inputAnalyser ?? null });
 }
@@ -550,8 +535,7 @@ function finishStream() {
 function retryLast() {
   const lastUser = [...state.history].reverse().find(turn => turn.role === 'user');
   if (!lastUser) { notice('There is nothing to retry yet.'); return; }
-  el<HTMLTextAreaElement>('input').value = lastUser.text;
-  send();
+  sendQuery(lastUser.text);
 }
 
 window.MyraaEvents = event => {
@@ -590,7 +574,7 @@ window.MyraaEvents = event => {
     settingsProgress(event.status === 'checking', event.message || '');
     if (event.state) {
       const changedQuality = event.state.quality !== state.quality;
-      state = event.state; renderMemory(); renderPermissions(); renderQuickActions();
+      state = event.state; renderMemory(); renderPermissions();
       if (event.status === 'saved' || event.status === 'cleared') el<HTMLInputElement>('key').value = '';
       if (event.status === 'checked') refreshKeyStatus(); else refreshSettings();
       if (event.status === 'saved') {
@@ -615,12 +599,13 @@ window.MyraaEvents = event => {
   if (event.type === 'auto-voice') { autoVoice(); return; }
   if (event.type === 'clipboard') { notice(event.message || 'Copied.'); return; }
   if (event.type === 'capability') { notice(event.message || ''); return; }
-  if (event.type === 'state') { state = event.state; refreshSettings(); renderQuickActions(); renderHistory(); return; }
+  if (event.type === 'state') { state = event.state; refreshSettings(); renderHistory(); return; }
   if (event.type === 'queued') {
     if (event.id === requestId) { busy = false; pendingText = ''; finishStream(); }
     state = bridge ? JSON.parse(bridge.getState()) : state;
     renderHistory(); notice(event.message || 'Saved for background processing.');
     el('presence').textContent = 'Here with you'; setStatus('Saved · waiting to resume', !navigator.onLine);
+    setStageState('idle');
     system?.setFrameInput({ activity: 'idle', emotion: 'idle' });
     return;
   }
@@ -630,6 +615,7 @@ window.MyraaEvents = event => {
     state = bridge ? JSON.parse(bridge.getState()) : state;
     renderHistory(); refreshSettings();
     el('presence').textContent = 'Here with you'; setStatus('Ready', !navigator.onLine);
+    setStageState('idle');
     system?.setFrameInput({ activity: 'idle', emotion: 'happy' });
     return;
   }
@@ -643,13 +629,17 @@ window.MyraaEvents = event => {
     notice(event.message);
     if (event.service === 'text' || event.id === requestId) {
       busy = false; finishStream();
-      if (pendingText) el<HTMLTextAreaElement>('input').value = pendingText;
+      pendingText = '';
       el('presence').textContent = 'Here with you'; setStatus('Ready', !navigator.onLine);
+      setStageState('idle');
       system?.setFrameInput({ activity: 'idle', emotion: 'confused' });
     }
     return;
   }
-  if (event.type === 'speech' && !liveSession) system?.setFrameInput({ activity: event.active ? 'talking' : 'idle' });
+  if (event.type === 'speech' && !liveSession) {
+    setStageState(event.active ? 'speaking' : 'idle');
+    system?.setFrameInput({ activity: event.active ? 'talking' : 'idle' });
+  }
 };
 
 
@@ -687,10 +677,9 @@ function autoVoice() {
   if (busy) return;
   el('voice').click();
 }
-function send() {
-  const input = el<HTMLTextAreaElement>('input');
-  let text = input.value.trim();
-  if (!text && attachedImage) text = 'What is in this photo? Explain it briefly.';
+function sendQuery(rawText: string) {
+  let text = rawText.trim();
+  if (!text && attachedImage) text = state.language?.startsWith('bn') ? 'এই ছবিতে কী আছে? সংক্ষেপে বলো।' : 'What is in this photo? Explain it briefly.';
   if (!text) return;
   if (attachedImage) {
     if (busy) { notice('A reply is still running. Tap Stop first, or wait for it.'); return; }
@@ -698,9 +687,10 @@ function send() {
     if (!state.keyConfigured) { notice('Add your Gemini API key in Settings before sending.'); openSettings(); return; }
     vibe();
     requestId = crypto.randomUUID(); busy = true; pendingText = text;
-    input.value = ''; autosize(); append('user', `[Photo] ${text}`); clearAttachment();
+    append('user', `[Photo] ${text}`); clearAttachment();
     notice(''); setStatus('Looking at the photo…');
     el('presence').textContent = 'Looking closely';
+    setStageState('thinking');
     system?.setFrameInput({ activity: 'thinking', emotion: 'thinking' });
     bridge.chat(text, requestId);
     return;
@@ -708,16 +698,16 @@ function send() {
   vibe();
   const mobile = parseMobileAction(text);
   if (mobile) {
-    input.value = ''; autosize(); append('user', text);
+    append('user', text);
     void runMobileWithFollowUp(mobile, text);
     return;
   }
   if (liveSession && liveSession.getState() !== 'disconnected') {
-    liveSession.sendText(text); input.value = ''; autosize(); append('user', text); return;
+    liveSession.sendText(text); append('user', text); return;
   }
   const command = parseCharacterCommand(text);
   if (command) {
-    input.value = ''; autosize(); append('user', text);
+    append('user', text);
     if (command.side) { notice('Desktop-side placement is available on Windows.'); return; }
     if (command.action === 'next_character') { notice('Vishal Jarvis includes its built-in robotic companion character.'); return; }
     if (command.action === 'wave' || command.action === 'dance') system?.playBehaviour(command.action);
@@ -732,26 +722,24 @@ function send() {
   if (!bridge) { notice('Native chat runs inside the Android app. This is a browser preview.'); return; }
   if (!state.keyConfigured) { notice('Add your Gemini API key in Settings before sending.'); openSettings(); return; }
   requestId = crypto.randomUUID(); busy = true; pendingText = text;
-  input.value = ''; autosize(); append('user', text);
+  append('user', text);
   notice(''); setStatus('Thinking…');
   el('presence').textContent = 'Thinking with you';
+  setStageState('thinking');
   system?.setFrameInput({ activity: 'thinking', emotion: 'thinking' });
   bridge.chat(text, requestId);
 }
 
-el('send').onclick = send;
 el('attach').onclick = () => { if (!bridge?.pickImage) { notice('Photo questions run inside the Android app.'); return; } bridge.pickImage(); };
+el('attach-send').onclick = () => { sendQuery(''); };
 el('attach-clear').onclick = () => { bridge?.clearImage?.(); clearAttachment(); notice('Photo removed.'); };
 el('pro-settings').onclick = () => { if (!bridge?.openProSettings) { notice('Jarvis Pro settings are in the Android app.'); return; } bridge.openProSettings(); };
-el('input').addEventListener('input', autosize);
-el('input').addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); }
-});
 el('stop').onclick = () => {
   cancelMobileActions(); stopVoice(); bridge?.cancel(); bridge?.stopSpeech();
   busy = false; requestId = ''; finishStream();
   notice('Stopped.'); setStatus('Ready');
   system?.stopBehaviour(); system?.setFrameInput({ activity: 'idle', emotion: 'idle' });
+  setStageState('idle');
   el('presence').textContent = 'Here with you';
 };
 el('voice').onclick = () => {
@@ -799,17 +787,12 @@ el('speak').onclick = () => {
   const text = lastReply || state.history.filter(turn => turn.role === 'model').at(-1)?.text;
   if (text) { stopVoice(); bridge?.speak(text); } else notice('There is no reply to read yet.');
 };
-el('wave').onclick = () => { system?.setFrameInput({ emotion: 'happy' }); system?.playBehaviour('wave'); };
-el('sit').onclick = () => { system?.frameFullBody(); system?.sit({ seat: 'chair', style: 'upright' }); };
-el('stand').onclick = () => { system?.stand(); if (!fullBody) { system?.stage.clearPan(); system?.setCameraFocus(null); } };
-el('view').onclick = () => {
-  fullBody = !fullBody;
-  if (fullBody) system?.frameFullBody(); else { system?.stage.clearPan(); system?.setCameraFocus(null); }
-  el('view').textContent = fullBody ? 'Portrait' : 'Full body';
-};
-el('happy').onclick = () => { system?.setFrameInput({ emotion: 'happy' }); setTimeout(() => system?.setFrameInput({ emotion: 'idle' }), 3000); };
 el('settings').onclick = openSettings;
 el('memory-button').onclick = openMemory;
+el('theme-button').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+};
 el('save').onclick = () => {
   if (!bridge) { notice('Save settings in the installed Android app.'); return; }
   settingsProgress(true, 'Checking and saving settings…');
@@ -834,7 +817,7 @@ el('check-connection').onclick = () => {
 el('history-toggle').onclick = () => {
   showAllHistory = !showAllHistory;
   renderHistory();
-  el('history-toggle').textContent = showAllHistory ? 'Recent' : 'History';
+  el('history-toggle').querySelector('span')!.textContent = showAllHistory ? 'Recent' : 'History';
   document.querySelector('.conversation')!.classList.toggle('expanded', showAllHistory);
 };
 el('search-toggle').onclick = () => {
@@ -892,7 +875,13 @@ el<HTMLInputElement>('reduce-motion').addEventListener('change', () => {
   const reduce = el<HTMLInputElement>('reduce-motion').checked;
   document.documentElement.dataset.motion = reduce ? 'reduced' : 'full';
   localStorage.setItem(MOTION_KEY, String(reduce));
+  setStageState((el('stage').dataset.stageState as StageActivityState) || 'idle');
 });
+
+for (const id of ['settings-panel', 'memory-dialog']) {
+  const dialog = el<HTMLDialogElement>(id);
+  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+}
 
 const resize = new ResizeObserver(() => {
   const box = el('avatar').getBoundingClientRect();
@@ -905,17 +894,18 @@ el('avatar').onpointermove = event => {
   system?.setPointer((event.clientX - box.left) / box.width * 2 - 1, 1 - (event.clientY - box.top) / box.height * 2);
 };
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (!backgroundLive && !permissionPrompt) stopVoice(); system?.stop(); /* TTS is not stopped: Android speech continues in the background. */ }
-  else system?.start();
+  if (document.hidden) { if (!backgroundLive && !permissionPrompt) stopVoice(); system?.stop(); waveform.stop(); /* TTS is not stopped: Android speech continues in the background. */ }
+  else { system?.start(); setStageState((el('stage').dataset.stageState as StageActivityState) || 'idle'); }
 });
 window.addEventListener('myraa:lifecycle', event => {
   const detail = (event as CustomEvent).detail;
   foreground = !!detail?.active; permissionPrompt = !!detail?.permissionPrompt; backgroundLive = !!detail?.backgroundLive;
   if (!foreground && !backgroundLive && !detail?.permissionPrompt) stopVoice();
-  if (foreground) system?.start(); else system?.stop(); /* do not stop TTS/Live audio merely for backgrounding */
+  if (foreground) { system?.start(); setStageState((el('stage').dataset.stageState as StageActivityState) || 'idle'); }
+  else { system?.stop(); waveform.stop(); } /* do not stop TTS/Live audio merely for backgrounding */
 });
 window.addEventListener('myraa:stop-live', () => { stopVoice(); notice('Live call stopped.'); });
-window.addEventListener('pagehide', () => { stopVoice(); generation++; system?.dispose(); });
+window.addEventListener('pagehide', () => { stopVoice(); waveform.stop(); generation++; system?.dispose(); });
 window.addEventListener('online', () => { setStatus('Ready'); notice('Back online.'); });
 window.addEventListener('offline', () => { setStatus('Offline', true); notice('You are offline. Chat requests will be saved and retried when connected.'); });
 window.__mobileDiagnostics = () => ({ ...(system?.diagnostics || {}), audio: lastAudioDiag || {} });
@@ -926,10 +916,9 @@ const reduceMotion = localStorage.getItem(MOTION_KEY) === 'true';
 el<HTMLInputElement>('reduce-motion').checked = reduceMotion;
 document.documentElement.dataset.motion = reduceMotion ? 'reduced' : 'full';
 setStatus(navigator.onLine ? 'Ready' : 'Offline', !navigator.onLine);
-renderQuickActions(); refreshSettings(); renderHistory(); autosize();
+refreshSettings(); renderHistory();
 if (state.lastFailedTask && !state.pendingTasks) {
   notice(state.lastFailedTask.message || 'A previous background task could not finish.');
-  if (!el<HTMLTextAreaElement>('input').value) { el<HTMLTextAreaElement>('input').value = state.lastFailedTask.text; autosize(); }
 } else if (state.pendingTasks) setStatus(`${state.pendingTasks} saved task${state.pendingTasks === 1 ? '' : 's'} pending`);
 void loadAvatar();
 {

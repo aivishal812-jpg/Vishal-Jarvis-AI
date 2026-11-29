@@ -337,6 +337,7 @@ public final class VoiceCommandActivity extends Activity {
     AiTaskEvents.speaking = false;
     try { actions.close(); } catch (RuntimeException ignored) { }
     worker.shutdownNow();
+    WakeWordService.poke(getApplicationContext());
     super.onDestroy();
   }
 

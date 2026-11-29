@@ -2,10 +2,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read = (path: string) => readFileSync(path, 'utf8');
-const activity = read('android/app/src/main/java/com/myraa/mobile/MainActivity.java');
-const actions = read('android/app/src/main/java/com/myraa/mobile/MobileActions.java');
-const manifest = read('android/app/src/main/AndroidManifest.xml');
-const coordinator = read('android/app/src/main/java/com/myraa/mobile/AiTaskCoordinator.java');
+const activity = read('app/src/main/java/com/myraa/mobile/MainActivity.java');
+const actions = read('app/src/main/java/com/myraa/mobile/MobileActions.java');
+const manifest = read('app/src/main/AndroidManifest.xml');
+const coordinator = read('app/src/main/java/com/myraa/mobile/AiTaskCoordinator.java');
 const ui = read('src/mobile/main.ts');
 for (const source of [activity, actions]) {
   for (const match of source.matchAll(/requestPermissions\s*\(([^;]+);/gs)) {

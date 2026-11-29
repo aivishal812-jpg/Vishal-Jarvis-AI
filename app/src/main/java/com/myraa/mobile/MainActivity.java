@@ -22,6 +22,9 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
 import android.webkit.*;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import org.json.*;
 import javax.crypto.*;
@@ -97,8 +100,8 @@ public class MainActivity extends Activity {
     prefs = getSharedPreferences("myraa.mobile.v1", MODE_PRIVATE);
     AiTaskEvents.attach(taskListener);
     AiTaskCoordinator.recover(this);
-    getWindow().setStatusBarColor(Color.rgb(16,19,23));
-    getWindow().setNavigationBarColor(Color.rgb(16,19,23));
+    getWindow().setStatusBarColor(Color.rgb(5,8,15));
+    getWindow().setNavigationBarColor(Color.rgb(5,8,15));
     try { personality = new String(readLimited(getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
     catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali. Be honest about your capabilities."; }
     tts = new TextToSpeech(this, status -> {
@@ -182,12 +185,12 @@ public class MainActivity extends Activity {
       if (provider != null && Integer.parseInt(provider.versionName.split("\\.")[0]) < 100) {
         showWebViewError("Update Android System WebView to version 100 or later, then tap to retry. Your settings and conversations are safe."); return;
       }
-      if (web != null) { setContentView(web); return; }
+      if (web != null) { setContentView(wrapWebWithInsets(web)); return; }
       web = new WebView(this);
     } catch (RuntimeException error) {
       showWebViewError("Android WebView could not start. Check that Android System WebView is installed and enabled, then tap to retry."); return;
     }
-    web.setBackgroundColor(Color.rgb(16,19,23));
+    web.setBackgroundColor(Color.rgb(5,8,15));
     WebSettings settings = web.getSettings();
     settings.setJavaScriptEnabled(true);
     settings.setTextZoom(Math.max(85, Math.min(140, prefs.getInt("textScale", 100))));
@@ -266,8 +269,36 @@ public class MainActivity extends Activity {
         });
       }
     });
-    setContentView(web);
+    setContentView(wrapWebWithInsets(web));
     web.loadUrl(ORIGIN + "/assets/mobile.html");
+  }
+
+  /** Keeps the WebView strictly below the Android status bar / cutout and above the navigation bar or keyboard. */
+  private FrameLayout wrapWebWithInsets(WebView view) {
+    if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+    FrameLayout root = new FrameLayout(this);
+    root.setBackgroundColor(Color.rgb(5, 8, 15));
+    root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    root.setOnApplyWindowInsetsListener((v, insets) -> {
+      int left = 0, top = 0, right = 0, bottom = 0;
+      if (Build.VERSION.SDK_INT >= 30) {
+        android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+        left = bars.left;
+        top = bars.top;
+        right = bars.right;
+        bottom = Math.max(bars.bottom, ime.bottom);
+      } else {
+        left = insets.getSystemWindowInsetLeft();
+        top = insets.getSystemWindowInsetTop();
+        right = insets.getSystemWindowInsetRight();
+        bottom = insets.getSystemWindowInsetBottom();
+      }
+      v.setPadding(left, top, right, bottom);
+      return insets;
+    });
+    root.requestApplyInsets();
+    return root;
   }
 
   private void showWebViewError(String text) {
@@ -773,6 +804,7 @@ public class MainActivity extends Activity {
     pendingLiveId = null; currentLiveId = null; liveGeneration.incrementAndGet(); allowBackgroundLive=false; stopService(new Intent(this,LiveVoiceService.class));
     if (audioCapture != null) audioCapture.stop();
     HttpsURLConnection connection = liveConnection; liveConnection = null; if (connection != null) connection.disconnect();
+    WakeWordService.poke(this);
   }
   private void provisionLive(String id) { provisionLive(id, false); }
   private void provisionLive(String id, boolean renew) {
@@ -793,7 +825,7 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a live voice call: reply in one short spoken sentence (about 15 words) unless the user asks for detail, never chat or add filler, use the mobile_action tool for device tasks, and never invent a result. Messages stay drafts until the user confirms send. For call, set recipient to the name exactly as spoken in Bengali script or Latin letters, including nicknames; do not translate, respell or invent a number — the phone matches contacts phonetically. If several people could match, wait for the phone confirmation instead of guessing. To open an app, call mobile_action with action open_app and the short name the user said (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo are all resolved on the phone); never say you cannot open apps. If the result says not_installed, read its suggestions back honestly."));
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a live voice call: reply in one crisp spoken sentence (about 12–15 words) unless the user asks for detail, never add filler, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo)."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",
@@ -844,15 +876,16 @@ public class MainActivity extends Activity {
     foreground=false;AiTaskEvents.visible=false;super.onPause();boolean keep=allowBackgroundLive;
     if(web!=null){web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:"+keep+",permissionPrompt:"+(pendingLiveId!=null)+"}}))",null);if(!keep)web.onPause();}
     if(pendingLiveId==null&&!keep)cancelLive();/* TTS intentionally not stopped on pause: read-aloud must finish in background; stopSpeech()/onDestroy still stop it. */
+    if(!keep)WakeWordService.poke(this);
   }
   @Override protected void onResume() {
     foreground=true;AiTaskEvents.visible=true;super.onResume();AiTaskCoordinator.recover(this);if(pendingUiAction!=null){Runnable action=pendingUiAction;pendingUiAction=null;action.run();}if(pendingLiveId!=null&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)provisionLive(pendingLiveId);
     if(web!=null){web.onResume();emit(json("type", "state", "state", state()));web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:true,backgroundLive:"+allowBackgroundLive+"}}))",null);}
     if(pendingAutoVoice&&web!=null)emit(json("type","auto-voice"));
-    if(JarvisPrefs.wakeWord(this)&&!WakeWordService.running)WakeWordService.start(this);
+    if(JarvisPrefs.wakeWord(this)){if(!WakeWordService.running)WakeWordService.start(this); else WakeWordService.poke(this);}
     if(web!=null&&MessageAutomationService.available()!=lastAccessibility){lastAccessibility=MessageAutomationService.available();emit(json("type","permissions","state",state()));}
   }
-  @Override protected void onStop(){super.onStop();if(shownOverLock){shownOverLock=false;setShowWhenLocked(false);setTurnScreenOn(false);getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}if(!allowBackgroundLive&&pendingLiveId==null){cancelLive();if(web!=null)web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false}}))",null);}}
+  @Override protected void onStop(){super.onStop();if(shownOverLock){shownOverLock=false;setShowWhenLocked(false);setTurnScreenOn(false);getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}if(!allowBackgroundLive&&pendingLiveId==null){cancelLive();if(web!=null)web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false}}))",null);WakeWordService.poke(this);}}
   @Override protected void onDestroy() {
     pendingUiAction=null;if(mobileActions!=null)mobileActions.close();
     if(stopLiveRegistered){try{unregisterReceiver(stopLiveReceiver);}catch(IllegalArgumentException ignored){}stopLiveRegistered=false;}
