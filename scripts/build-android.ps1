@@ -15,16 +15,16 @@ Set-Location -LiteralPath $projectRoot
 $env:JAVA_HOME = $JavaRoot
 & npm.cmd exec -- vite build --config vite.mobile.config.ts
 if ($LASTEXITCODE -ne 0) { throw 'Mobile asset build failed.' }
-$assetRoot = Join-Path $projectRoot 'android\app\src\main\assets'
+$assetRoot = Join-Path $projectRoot 'app\src\main\assets'
 New-Item -ItemType Directory -Path $assetRoot -Force | Out-Null
 # The 3D android companion is generated from bundled Three.js geometry; no external model files are required.
 & node.exe --import tsx scripts/export-mobile-personality.ts
 if ($LASTEXITCODE -ne 0) { throw 'Shared personality export failed.' }
-$buildRoot = Join-Path $projectRoot ('android\app\build\local-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$buildRoot = Join-Path $projectRoot ('app\build\local-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $classes = Join-Path $buildRoot 'classes'
 $dex = Join-Path $buildRoot 'dex'
 New-Item -ItemType Directory -Path $classes,$dex -Force | Out-Null
-$sourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'android\app\src\main\java') -Recurse -Filter '*.java' | ForEach-Object FullName)
+$sourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'app\src\main\java') -Recurse -Filter '*.java' | ForEach-Object FullName)
 & (Join-Path $javaBin 'javac.exe') -encoding UTF-8 -source 8 -target 8 -classpath $androidJar -d $classes $sourceFiles
 if ($LASTEXITCODE -ne 0) { throw 'Android Java compilation failed.' }
 $classesJar = Join-Path $buildRoot 'classes.jar'
@@ -37,7 +37,7 @@ $resRoot = Join-Path $buildRoot 'res'
 New-Item -ItemType Directory -Path (Join-Path $resRoot 'drawable') -Force | Out-Null
 Copy-Item -LiteralPath 'build\icon.png' -Destination (Join-Path $resRoot 'drawable\vishal_jarvis_icon.png')
 foreach ($folder in @('xml', 'values')) {
-  $manifestRes = Join-Path $projectRoot "android\app\src\main\res\$folder"
+  $manifestRes = Join-Path $projectRoot "app\src\main\res\$folder"
   if (Test-Path -LiteralPath $manifestRes) {
     New-Item -ItemType Directory -Path (Join-Path $resRoot $folder) -Force | Out-Null
     Copy-Item -Path (Join-Path $manifestRes '*.xml') -Destination (Join-Path $resRoot $folder)
@@ -48,7 +48,7 @@ $compiledResources = Join-Path $buildRoot 'resources.zip'
 if ($LASTEXITCODE -ne 0) { throw 'Android icon resource compilation failed.' }
 # Gradle owns applicationId; aapt2's legacy standalone path needs a package on a temporary manifest.
 $legacyManifest = Join-Path $buildRoot 'AndroidManifest.xml'
-(Get-Content -LiteralPath 'android\app\src\main\AndroidManifest.xml' -Raw).Replace('<manifest ', '<manifest package="com.myraa.mobile" ') | Set-Content -LiteralPath $legacyManifest -Encoding utf8
+(Get-Content -LiteralPath 'app\src\main\AndroidManifest.xml' -Raw).Replace('<manifest ', '<manifest package="com.myraa.mobile" ') | Set-Content -LiteralPath $legacyManifest -Encoding utf8
 & (Join-Path $toolsRoot 'aapt2.exe') link --manifest $legacyManifest -I $androidJar -A $assetRoot --min-sdk-version 26 --target-sdk-version 35 -o $unsigned $compiledResources
 if ($LASTEXITCODE -ne 0) { throw 'Android asset packaging failed.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -78,7 +78,7 @@ if (-not (Test-Path -LiteralPath $keyStore)) {
   if ($LASTEXITCODE -ne 0) { throw 'Local development signing key creation failed.' }
 }
 New-Item -ItemType Directory -Path 'artifacts\android' -Force | Out-Null
-$manifestText = Get-Content -LiteralPath 'android\app\src\main\AndroidManifest.xml' -Raw
+$manifestText = Get-Content -LiteralPath 'app\src\main\AndroidManifest.xml' -Raw
 $versionName = if ($manifestText -match 'android:versionName="([0-9.]+)"') { $Matches[1] } else { '1.5.1' }
 $apk = Join-Path $projectRoot "artifacts\android\Vishal-Jarvis-$versionName-debug.apk"
 & (Join-Path $toolsRoot 'apksigner.bat') sign --ks $keyStore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $apk $aligned
