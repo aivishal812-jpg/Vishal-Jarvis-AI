@@ -107,7 +107,7 @@ for (const prose of ['আজ আবহাওয়া কেমন?', 'how are y
 
 const declared = MOBILE_TOOL.parameters.properties.action.enum as string[];
 // Read the Java declaration directly so the two lists can never silently drift apart.
-const javaSource = readFileSync(new URL('../android/app/src/main/java/com/myraa/mobile/MobileTools.java', import.meta.url), 'utf8');
+const javaSource = readFileSync(new URL('../app/src/main/java/com/myraa/mobile/MobileTools.java', import.meta.url), 'utf8');
 const enumBlock = javaSource.slice(javaSource.indexOf('"enum", new JSONArray()'), javaSource.indexOf('"description", "Which Android action'));
 const javaMirror = [...enumBlock.matchAll(/\.put\("([a-z_]+)"\)/g)].map(m => m[1]);
 if (JSON.stringify(declared) !== JSON.stringify(javaMirror)) {
