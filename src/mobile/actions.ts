@@ -27,24 +27,28 @@ export type MobileAction =
   | { action: 'get_weather' | 'daily_briefing'; city?: string }
   | { action: 'set_busy_mode'; enabled: boolean; autoReply?: boolean; text?: string }
   | { action: 'reply_notification'; text: string; recipient?: string; app?: string }
-  | { action: 'lock_screen' };
+  | { action: 'lock_screen' }
+  | { action: 'research_knowledge'; query: string }
+  | { action: 'read_screen'; url?: string }
+  | { action: 'install_app'; app: string };
 
 const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'search_web', 'call', 'send_message',
   'cancel_send', 'sim_info', 'set_flashlight', 'open_wifi_settings', 'open_settings_panel', 'set_alarm',
   'set_timer', 'create_event', 'navigate_to', 'share_text', 'copy_text', 'media_control', 'set_volume',
   'device_status', 'list_apps', 'open_camera', 'set_reminder', 'list_reminders', 'cancel_reminder', 'save_note',
   'list_notes', 'delete_note', 'read_notifications', 'clear_notifications', 'read_calendar', 'get_weather', 'daily_briefing',
-  'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification', 'lock_screen'];
+  'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification', 'lock_screen',
+  'research_knowledge', 'read_screen', 'install_app'];
 
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
   name: 'mobile_action',
-  description: 'Work the user\'s Android phone directly through supported actions: open installed apps, open an https page, play a song, album, artist, video or channel directly in a music app (YouTube, YouTube Music, Spotify, Prime Music, Gaana, JioSaavn), search YouTube or the web, place a phone call directly on Android\'s default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone\'s SIMs, toggle the flashlight, open Wi-Fi and system panels (or panel="home" to go directly to the phone Home screen), set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read live current local time, date and device status (device_status — ALWAYS call this when asked what time it is right now), list installed apps, open the camera, lock the phone screen (lock_screen), set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user\'s recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.',
+  description: 'Work the user\'s Android phone and internal intelligence engine directly through supported actions: research any person, topic, general knowledge, live news, cricket/sports scores, live currency/crypto exchange rates, or math/percentage/GST/unit conversions INTERNALLY inside Jarvis\'s brain without opening Chrome (research_knowledge), read and summarize/translate whatever is currently visible on the phone screen or at an https:// webpage URL (read_screen), open installed apps, download and install apps directly from Google Play Store (install_app), open an https page, play a song, album, artist, video or channel directly in Spotify, YouTube Music, YouTube, Prime Music, Gaana or JioSaavn (play_media), search YouTube or open Chrome web search ONLY when the user explicitly asks to open a browser, place a phone call directly on Android\'s default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone\'s SIMs, toggle the flashlight, open Wi-Fi and system panels (or panel="home" to go directly to the phone Home screen), set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read live current local time, date and device status (device_status — ALWAYS call this when asked what time it is right now), list installed apps, open the camera, lock the phone screen (lock_screen), set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user\'s recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.',
   parameters: { type: 'OBJECT', properties: {
     action: { type: 'STRING', enum: ACTION_ENUM, description: 'Which Android action to perform.' },
-    app: { type: 'STRING', description: 'For send_message: whatsapp (default), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: youtube, youtube_music, spotify, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise so Android picks the best installed one.' },
-    url: { type: 'STRING', description: 'A complete https:// page address explicitly given or implied by the user. Only for open_url.' },
-    query: { type: 'STRING', description: 'For play_media: the song, album, artist, video or channel exactly as the user said it, for example “Millionaire” or “Triggered Insaan”. For search_youtube and search_web: the exact search text asked for.' },
+    app: { type: 'STRING', description: 'For install_app: the name of the app to download/install from Google Play Store (e.g. Instagram, Spotify, Telegram). For send_message: whatsapp (default), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: spotify, youtube_music, youtube, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise so Android picks the best installed one.' },
+    url: { type: 'STRING', description: 'A complete https:// page address explicitly given or implied by the user. Used by open_url (to launch browser) or read_screen (to read and summarize a webpage internally without opening a browser).' },
+    query: { type: 'STRING', description: 'For research_knowledge: the person, topic, question, live news/score, currency rate, or math/percentage/unit conversion to look up internally inside Jarvis\'s brain. For play_media: the song, album, artist, video or channel exactly as the user said it. For search_youtube and search_web: the exact search text asked for.' },
     recipient: { type: 'STRING', description: 'Whom to call or message: the name exactly as spoken in Bengali script or Latin letters, including nicknames (for example বাবা, লাবণ্য, Labanya, Labonno), or the exact chosen saved name after needs_disambiguation. Do not translate, respell or invent a number. Or a full phone number with country code, or the exact @username for Telegram, Instagram or Messenger. Used by call and send_message.' },
     sim: { type: 'STRING', description: 'Optional SIM slot, "1" or "2". Omit to use Android\'s default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2. Used by call and by send_message with app sms.' },
     confirm: { type: 'BOOLEAN', description: 'Optional for send_message: omit or true to send immediately in one step; pass false only if the user explicitly asked for a draft without sending.' },
@@ -78,7 +82,7 @@ export const MOBILE_TOOL = {
 
 export const REMEMBER_TOOL = {
   name: 'remember_fact',
-  description: 'Save one durable fact or preference about the user so future conversations can use it, for example their name, city, favourite language, or a standing routine. Only call this when the user asks you to remember something or states a lasting preference. Never store API keys, passwords, OTPs, card numbers or other secrets. Keep the fact under 240 characters, in the user\'s own words.',
+  description: 'Proactively save one durable personal fact, relationship, or preference about the user whenever they mention it in conversation (for example their name, city, a friend/relative\'s name and relation like "রাহুল আমার কলেজের বন্ধু", favourite food/language, or a standing routine), even if they didn\'t explicitly say "remember this". Never store API keys, passwords, OTPs, card numbers or other secrets. Keep the fact under 240 characters, in the user\'s own words.',
   parameters: { type: 'OBJECT', properties: {
     fact: { type: 'STRING', description: 'Short, self-contained fact to remember. One sentence.' },
   }, required: ['fact'] },
@@ -128,18 +132,19 @@ function normalizeAppName(value: string): string {
 /** Which music app the user named, if any. */
 const PLAY_APPS: Record<string, string> = {
   'youtube music': 'youtube_music', 'yt music': 'youtube_music',
-  'youtube': 'youtube', 'you tube': 'youtube',
+  'ইউটিউব মিউজিক': 'youtube_music', 'ইউ টিউব মিউজিক': 'youtube_music', 'यूट्यूब म्यूजिक': 'youtube_music',
+  'youtube': 'youtube', 'you tube': 'youtube', 'ইউটিউব': 'youtube', 'यूट्यूब': 'youtube',
   'spotify': 'spotify', 'স্পটিফাই': 'spotify', 'स्पॉटिफ़ाई': 'spotify',
   'prime music': 'prime_music', 'amazon prime music': 'prime_music', 'amazon music': 'prime_music',
   'gaana': 'gaana', 'গানা': 'gaana', 'गाना': 'gaana',
-  'jiosaavn': 'jiosaavn', 'jio saavn': 'jiosaavn', 'saavn': 'jiosaavn',
+  'jiosaavn': 'jiosaavn', 'jio saavn': 'jiosaavn', 'saavn': 'jiosaavn', 'জিওসাভন': 'jiosaavn',
 };
 const APP_NAMES = Object.keys(PLAY_APPS).sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-const PLAY_VERBS_ONLY = /^(?:play|chalao|chala\s*do|bajao|play\s*koro|চালাও|বাজাও|শোনাও|দেখাও|চালিয়ে\s*দাও|চালু\s*করো)$/iu;
-const NOT_MEDIA = /^(?:on|in|from|via|for|a|an|the|some|my|me|গান|ভিডিও|সঙ্গীত|মিউজিক|music|song|songs|video|something|anything|it|that|this|এটা|ওটা|চালাও|বাজাও|শোনাও|দেখাও|chalao|bajao|play\s*koro)$/iu;
+const PLAY_VERBS_ONLY = /^(?:play|chalao|chala\s*do|bajao|play\s*koro|চালাও|বাজাও|বাজিয়ে\s*দাও|শোনাও|দেখাও|চালিয়ে\s*দাও|চালু\s*করো)$/iu;
+const NOT_MEDIA = /^(?:on|in|from|via|for|a|an|the|some|my|me|গান|ভিডিও|সঙ্গীত|মিউজিক|music|song|songs|video|something|anything|it|that|this|এটা|ওটা|চালাও|বাজাও|বাজিয়ে\s*দাও|শোনাও|দেখাও|chalao|bajao|play\s*koro)$/iu;
 const DEVICE_THING = /(flashlight|torch|ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|wifi|wi-?fi|ওয়াই.?ফাই|bluetooth|ব্লুটুথ|camera|ক্যামেরা|settings|সেটিংস|alarm|অ্যালার্ম|আলার্ম|timer|টাইমার|volume|ভলিউম|airplane|ডাটা)/iu;
 const MEDIA_NOUN = /(?:\s*(?:-?(?:এর|ের)|er))?\s*(?:গান|ভিডিও|সঙ্গীত|video|song|music|gaan)?\s*(?:টি|টা|ta|ti)?$/iu;
-const PLAY_VERB = /^(.*?)\s*(?:টি|টা)?\s*(?:চালাও|চালিয়ে\s*দাও|চালু\s*করো|বাজাও|শোনাও|দেখাও|শুনতে\s*চাই|দেখতে\s*চাই|play\s*koro|play\s*kar(?:o|do)?|chalao|chala\s*do|bajao|baja\s*do)$/iu;
+const PLAY_VERB = /^(.*?)\s*(?:টি|টা)?\s*(?:চালাও|চালিয়ে\s*দাও|চালু\s*করো|বাজাও|বাজিয়ে\s*দাও|শোনাও|দেখাও|শুনতে\s*চাই|দেখতে\s*চাই|play\s*koro|play\s*kar(?:o|do)?|chalao|chala\s*do|bajao|baja\s*do)$/iu;
 
 function usablePlayQuery(value: string): string {
   let query = value.trim();
@@ -155,7 +160,7 @@ function usablePlayQuery(value: string): string {
   return NOT_MEDIA.test(query) || DEVICE_THING.test(query) ? '' : query;
 }
 
-/** “play Millionaire on Spotify”, “Triggered Insaan er video chalao”, “Spotify e Millionaire chalao”… */
+/** “play Millionaire on Spotify”, “স্পটিফাই থেকে কেশরিয়া গানটা বাজাও”, “ইউটিউব মিউজিক থেকে অরিজিৎ সিং-এর গান বাজাও”… */
 export function parsePlayMedia(input: string): MobileAction | null {
   const text = input.trim().replace(/[.!?।]+$/u, '').trim();
   const english = /^(?:please\s+)?(?:play|stream)\s+(.+)$/i.exec(text);
@@ -179,11 +184,11 @@ export function parsePlayMedia(input: string): MobileAction | null {
   if (verb) {
     let rest = verb[1].trim();
     let app: string | undefined;
-    const tail = new RegExp(`^(.*?)\\s+(?:on|in|from)\\s+(${APP_NAMES})$`, 'iu').exec(rest);
+    const tail = new RegExp(`^(.*?)\\s+(?:on|in|from|theke|থেকে)\\s+(${APP_NAMES})$`, 'iu').exec(rest);
     if (tail) { rest = tail[1].trim(); app = PLAY_APPS[tail[2].trim().toLowerCase()]; }
-    const prefix = new RegExp(`^(${APP_NAMES})\\s*(?:-?এ|ে|তে|te|e|on|in)?\\s+(.+)$`, 'iu').exec(rest);
+    const prefix = new RegExp(`^(${APP_NAMES})(?:\\s*-?(?:এ|ে|তে)|\\s+(?:থেকে|theke|te|e|on|in|from))?\\s+(.+)$`, 'iu').exec(rest);
     if (prefix) { rest = prefix[2].trim(); app = PLAY_APPS[prefix[1].trim().toLowerCase()]; }
-    const around = new RegExp(`^(.+?)\\s+(?:(${APP_NAMES})\\s*(?:-?এ|ে|তে|te|e|on|in))$`, 'iu').exec(rest);
+    const around = new RegExp(`^(.+?)\\s+(${APP_NAMES})(?:\\s*-?(?:এ|ে|তে)|\\s+(?:থেকে|theke|te|e|on|in|from))$`, 'iu').exec(rest);
     if (around) { rest = around[1].trim(); app = PLAY_APPS[around[2].trim().toLowerCase()]; }
     const query = usablePlayQuery(rest);
     if (query) return { action: 'play_media', query, ...(app ? { app } : {}) };
@@ -260,6 +265,15 @@ export function parseMobileAction(input: string): MobileAction | null {
   match = /^(?:send\s+)?(?:message|msg|text)\s+(.+?)\s+(?:on|using|to)\s+(?:whatsapp|wp|wa)\s*[:,]\s*(.+)$/is.exec(text) || /^(?:whatsapp|wp|wa)\s+(?:message|msg)(?:\s+to)?\s+(.+?)\s*:\s*(.+)$/is.exec(text);
   if (match) return { action: 'send_message', app: 'whatsapp', recipient: match[1].trim(), text: match[2].trim() };
   const openText = text.replace(/[.!?।]+$/u, '');
+  const installMatch = /^(?:download|install)\s+(.+?)(?:\s+(?:app|application))?(?:\s+from\s+(?:google\s+)?play\s*store)?$/i.exec(openText)
+    || /^(?:from\s+(?:google\s+)?play\s*store\s+)?(?:download|install)\s+(.+?)(?:\s+(?:app|application))?$/i.exec(openText)
+    || /^(?:(?:google\s+|গুগল\s+)?(?:play\s*store|প্লে\s*স্টোর)\s*(?:থেকে|theke|se|সে)\s+)?(.+?)\s*(?:অ্যাপ(?:টা|টি)?|app(?:\s*ta)?)?\s*(?:ডাউনলোড|ইনস্টল|ইন্সটল|download|install)\s*(?:করো|কর|করে\s*দাও|দাও|koro|karo|kore\s*dao|kar\s*do)$/iu.exec(openText);
+  if (installMatch) {
+    const rawInstall = normalizeAppName(installMatch[1].replace(/\s*(?:টা|টি|ta|ti)$/u, ''));
+    if (rawInstall && !/^(?:it|that|this|app|the\s+app|এটা|ওটা|এই|এই\s+অ্যাপ|অ্যাপ)$/iu.test(rawInstall)) {
+      return { action: 'install_app', app: rawInstall };
+    }
+  }
   if (/^(?:go\s+(?:back\s+)?(?:to\s+)?(?:the\s+|my\s+)?home(?:\s*screen)?|open\s+(?:the\s+|my\s+)?home\s*screen|show\s+(?:the\s+|my\s+)?home\s*screen|home\s*screen(?:\s*-?এ|\s+e|\s+te)?\s*(?:চলে\s*আসো|আসো|যাও|চলো|খোলো|নিয়ে\s*চলো|চলে\s*যাও)|(?:আমার\s+)?হোম\s*স্ক্রিন(?:ে|েতে)?\s*(?:চলে\s*আসো|আসো|যাও|চলো|খোলো|নিয়ে\s*চলো|চলে\s*যাও)|হোমে\s*(?:চলে\s*আসো|আসো|যাও|চলো|চলে\s*যাও))$/iu.test(openText)) {
     return { action: 'open_settings_panel', panel: 'home' };
   }
@@ -319,6 +333,9 @@ export function describeAction(action: string, args: Record<string, unknown>): s
     case 'set_busy_mode': return args.enabled === false ? 'Turning Busy Mode off' : 'Turning Busy Mode on';
     case 'reply_notification': return `Replying${first('recipient') ? ` to ${first('recipient')}` : ''}`;
     case 'lock_screen': return 'Locking the phone screen';
+    case 'research_knowledge': return `Researching “${first('query')}” in Jarvis brain`;
+    case 'read_screen': return first('url') ? 'Reading webpage content' : 'Reading visible screen text';
+    case 'install_app': return `Downloading ${first('app')} from Play Store`;
     default: return 'Working on your phone';
   }
 }

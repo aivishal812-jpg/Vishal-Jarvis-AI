@@ -55,6 +55,9 @@ public class MainActivity extends Activity {
   private SpeechRecognizer liveRecognizer;
   private volatile boolean nativeLiveActive;
   private volatile boolean nativeLiveThinking;
+  private volatile long ttsBargeInStartedAt;
+  private volatile int ttsBargeInFrames;
+  private volatile boolean ttsBargeInTriggered;
   private String pendingLiveId;
   private String currentLiveId;
   private AudioCaptureEngine audioCapture;
@@ -121,8 +124,8 @@ public class MainActivity extends Activity {
     prefs = getSharedPreferences("myraa.mobile.v1", MODE_PRIVATE);
     AiTaskEvents.attach(taskListener);
     AiTaskCoordinator.recover(this);
-    getWindow().setStatusBarColor(Color.rgb(5,8,15));
-    getWindow().setNavigationBarColor(Color.rgb(5,8,15));
+    getWindow().setStatusBarColor(Color.BLACK);
+    getWindow().setNavigationBarColor(Color.BLACK);
     try { personality = new String(readLimited(getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
     catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali. Be honest about your capabilities."; }
     tts = new TextToSpeech(this, status -> {
@@ -135,9 +138,13 @@ public class MainActivity extends Activity {
           if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null && !livePaused) {
             final String activeId = currentLiveId;
             final int gen = liveGeneration.get();
-            mainHandler.postDelayed(() -> {
-              if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
-            }, 260);
+            mainHandler.post(() -> {
+              if (audioCapture != null) audioCapture.stop();
+              if (ttsBargeInTriggered) return;
+              mainHandler.postDelayed(() -> {
+                if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
+              }, 220);
+            });
           }
         }
         @Override public void onError(String id) {
@@ -146,9 +153,13 @@ public class MainActivity extends Activity {
           if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null && !livePaused) {
             final String activeId = currentLiveId;
             final int gen = liveGeneration.get();
-            mainHandler.postDelayed(() -> {
-              if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
-            }, 260);
+            mainHandler.post(() -> {
+              if (audioCapture != null) audioCapture.stop();
+              if (ttsBargeInTriggered) return;
+              mainHandler.postDelayed(() -> {
+                if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
+              }, 220);
+            });
           } else {
             error("tts", "The installed speech engine could not speak. Text remains available.", null);
           }
@@ -235,7 +246,7 @@ public class MainActivity extends Activity {
     } catch (RuntimeException error) {
       showWebViewError("Android WebView could not start. Check that Android System WebView is installed and enabled, then tap to retry."); return;
     }
-    web.setBackgroundColor(Color.rgb(5,8,15));
+    web.setBackgroundColor(Color.BLACK);
     WebSettings settings = web.getSettings();
     settings.setJavaScriptEnabled(true);
     settings.setTextZoom(Math.max(85, Math.min(140, prefs.getInt("textScale", 100))));
@@ -322,7 +333,7 @@ public class MainActivity extends Activity {
   private FrameLayout wrapWebWithInsets(WebView view) {
     if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
     FrameLayout root = new FrameLayout(this);
-    root.setBackgroundColor(Color.rgb(5, 8, 15));
+    root.setBackgroundColor(Color.BLACK);
     root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     root.setOnApplyWindowInsetsListener((v, insets) -> {
       int left = 0, top = 0, right = 0, bottom = 0;
@@ -546,7 +557,7 @@ public class MainActivity extends Activity {
       runOnUiThread(()->{
         String act="";
         try{act=new JSONObject(args).optString("action","");}catch(JSONException ignored){}
-        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen").contains(act);
+        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen","research_knowledge","read_screen").contains(act);
         if(!foreground&&!LiveVoiceService.overlayVisible&&!(allowBackgroundLive&&bgSafe)){emit(json("type","mobile-action-result","id",id,"result",json("status","permission_required","message","Bring Vishal Jarvis back to the front, or allow Floating controls in Settings → Permissions, so it can switch apps for you.")));return;}
         if(isFinishing()){emit(json("type","mobile-action-result","id",id,"result",json("status","unavailable","message","Vishal Jarvis is closing. Open it again and repeat the request.")));return;}
         if(!foreground&&"send_message".equals(act)){
@@ -887,8 +898,50 @@ public class MainActivity extends Activity {
   private void emit(JSONObject event) { runOnUiThread(() -> { if (web != null && !isFinishing()) web.evaluateJavascript("window.MyraaEvents&&window.MyraaEvents(" + event.toString() + ")", null); }); }
   private void error(String service, String message, String id) { JSONObject value = json("type", "error", "service", service, "message", message); if (id != null) try { value.put("id", id); } catch (JSONException ignored) {} emit(value); }
 
+  private static double pcmRms(byte[] pcm) {
+    if (pcm == null || pcm.length < 2) return 0.0;
+    int samples = pcm.length / 2;
+    double sum = 0.0;
+    for (int i = 0; i < samples; i++) {
+      short sample = (short) ((pcm[i * 2] & 0xFF) | (pcm[i * 2 + 1] << 8));
+      double norm = sample / 32768.0;
+      sum += norm * norm;
+    }
+    return Math.sqrt(sum / samples);
+  }
+
   private void emitNativeAudio(byte[] pcm, boolean speech) {
-    if (livePaused || web == null || isFinishing() || audioEmitBusy) return;
+    if (livePaused || web == null || isFinishing()) return;
+    if (nativeLiveActive) {
+      if (AiTaskEvents.speaking && !ttsBargeInTriggered && currentLiveId != null) {
+        long elapsed = System.currentTimeMillis() - ttsBargeInStartedAt;
+        if (elapsed >= 260) {
+          if (speech && pcmRms(pcm) >= 0.026) {
+            int frames = ++ttsBargeInFrames;
+            if (frames >= 5) {
+              ttsBargeInTriggered = true;
+              ttsBargeInFrames = 0;
+              final String activeId = currentLiveId;
+              final int gen = liveGeneration.get();
+              runOnUiThread(() -> {
+                if (!nativeLiveActive || livePaused || !activeId.equals(currentLiveId)) return;
+                if (tts != null) {
+                  try { tts.stop(); } catch (RuntimeException ignored) { }
+                }
+                AiTaskEvents.speaking = false;
+                if (audioCapture != null) audioCapture.stop();
+                emit(json("type", "speech", "active", false));
+                listenNativeVoice(activeId, gen);
+              });
+            }
+          } else {
+            ttsBargeInFrames = Math.max(0, ttsBargeInFrames - 1);
+          }
+        }
+      }
+      return;
+    }
+    if (audioEmitBusy) return;
     audioEmitBusy = true;
     final String payload = Base64.encodeToString(pcm, Base64.NO_WRAP);
     runOnUiThread(() -> {
@@ -1000,6 +1053,7 @@ public class MainActivity extends Activity {
   private void listenNativeVoice(String id, int mine) {
     if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
     if (!foreground && !allowBackgroundLive) { cancelLive(); return; }
+    if (audioCapture != null && audioCapture.isRunning()) audioCapture.stop();
     stopNativeRecognizer();
     emit(json("type", "live-native", "id", id, "state", "listening", "backgroundLive", allowBackgroundLive));
     liveRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
@@ -1129,12 +1183,18 @@ public class MainActivity extends Activity {
         }, 1200);
         return;
       }
+      ttsBargeInStartedAt = System.currentTimeMillis();
+      ttsBargeInFrames = 0;
+      ttsBargeInTriggered = false;
       tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "bn-IN")));
       String limited = clean.substring(0, Math.min(clean.length(), TextToSpeech.getMaxSpeechInputLength()));
       if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "myraa-live-voice") == TextToSpeech.ERROR) {
         mainHandler.postDelayed(() -> {
           if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
         }, 1200);
+      } else if (audioCapture != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        // Run AEC-backed microphone monitor while TTS is speaking so the user can interrupt mid-sentence (barge-in).
+        audioCapture.start();
       }
     });
   }

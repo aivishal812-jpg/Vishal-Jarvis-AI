@@ -26,7 +26,7 @@ final class ProActions {
   static final int CALENDAR_REQUEST = 94;
   static final String[] ACTIONS = { "set_reminder", "list_reminders", "cancel_reminder", "save_note", "list_notes", "delete_note",
     "read_notifications", "clear_notifications", "read_calendar", "get_weather", "daily_briefing", "ring_phone", "open_jarvis_settings",
-    "set_busy_mode", "reply_notification" };
+    "set_busy_mode", "reply_notification", "research_knowledge", "read_screen" };
   private final Activity activity;
   private final Finisher done;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -61,8 +61,46 @@ final class ProActions {
       case "open_jarvis_settings": activity.startActivity(new Intent(activity, ProSettingsActivity.class)); done.finish(id, "opened", "Opened Jarvis Pro settings.", null); break;
       case "set_busy_mode": setBusyMode(id, args); break;
       case "reply_notification": replyNotification(id, args); break;
+      case "research_knowledge": researchKnowledge(id, args); break;
+      case "read_screen": readScreen(id, args); break;
       default: done.finish(id, "unsupported", "That Pro action is unavailable.", null);
     }
+  }
+
+  private void researchKnowledge(String id, JSONObject args) {
+    String query = args.optString("query", args.optString("text", "")).trim();
+    if (query.isEmpty()) {
+      done.finish(id, "invalid", "What topic, person, news or calculation should I look up?", null);
+      return;
+    }
+    network.execute(() -> {
+      JSONObject data = KnowledgeClient.research(query);
+      String summary = data.optString("summary", "Research completed.");
+      main.post(() -> done.finish(id, "info", summary, data));
+    });
+  }
+
+  private void readScreen(String id, JSONObject args) {
+    String url = args.optString("url", "").trim();
+    if (!url.isEmpty()) {
+      network.execute(() -> {
+        JSONObject page = KnowledgeClient.readWebpage(url);
+        main.post(() -> {
+          if (!page.optBoolean("ok")) {
+            done.finish(id, "failed", page.optString("error", "Could not read that webpage."), page);
+          } else {
+            done.finish(id, "info", "Webpage (" + page.optString("title") + "): " + page.optString("text"), page);
+          }
+        });
+      });
+      return;
+    }
+    JSONObject screen = MessageAutomationService.readScreenText();
+    if (!screen.optBoolean("ok")) {
+      done.finish(id, screen.optString("status", "unavailable"), screen.optString("message", "Could not read screen text."), screen);
+      return;
+    }
+    done.finish(id, "info", "Visible screen text (" + screen.optString("packageName") + "):\n" + screen.optString("text"), screen);
   }
 
   // ------------------------------------------------------------ reminders

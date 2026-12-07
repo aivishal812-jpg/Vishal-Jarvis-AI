@@ -50,7 +50,7 @@ public final class VoiceCommandActivity extends Activity {
   /** Safe to run while the phone stays locked; everything else asks the user to unlock first. */
   private static final Set<String> SAFE_WHEN_LOCKED = new HashSet<>(Arrays.asList(
     "set_flashlight", "set_volume", "media_control", "device_status", "get_weather", "set_reminder",
-    "ring_phone", "set_busy_mode", "reply_notification", "read_notifications"));
+    "ring_phone", "set_busy_mode", "reply_notification", "read_notifications", "research_knowledge", "read_screen"));
   private static final int MAX_FOLLOW_UPS = 3;
 
   private final Handler ui = new Handler(Looper.getMainLooper());
@@ -63,6 +63,10 @@ public final class VoiceCommandActivity extends Activity {
   private String waitingToSpeak;
   private int followUps;
   private MobileActions actions;
+  private AudioCaptureEngine bargeInCapture;
+  private volatile long bargeInStartedAt;
+  private volatile int bargeInFrames;
+  private volatile boolean bargeInTriggered;
   private volatile HttpsURLConnection connection;
   private volatile boolean cancelled;
 
@@ -71,19 +75,67 @@ public final class VoiceCommandActivity extends Activity {
     void done(JSONObject v) { value = v; latch.countDown(); }
   }
 
+  private static double pcmRms(byte[] pcm) {
+    if (pcm == null || pcm.length < 2) return 0.0;
+    int samples = pcm.length / 2;
+    double sum = 0.0;
+    for (int i = 0; i < samples; i++) {
+      short sample = (short) ((pcm[i * 2] & 0xFF) | (pcm[i * 2 + 1] << 8));
+      double norm = sample / 32768.0;
+      sum += norm * norm;
+    }
+    return Math.sqrt(sum / samples);
+  }
+
   @Override protected void onCreate(Bundle state) {
     super.onCreate(state);
     active = true;
     if (JarvisPrefs.lockScreen(this)) { setShowWhenLocked(true); setTurnScreenOn(true); }
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     buildCard();
+    bargeInCapture = new AudioCaptureEngine(this, new AudioCaptureEngine.Listener() {
+      @Override public void onAudio(byte[] pcm, boolean speech) {
+        if (closed || !AiTaskEvents.speaking || bargeInTriggered) return;
+        if (System.currentTimeMillis() - bargeInStartedAt < 260) return;
+        if (speech && pcmRms(pcm) >= 0.026) {
+          if (++bargeInFrames >= 5) {
+            bargeInTriggered = true;
+            bargeInFrames = 0;
+            ui.post(() -> {
+              if (closed) return;
+              if (tts != null) { try { tts.stop(); } catch (RuntimeException ignored) { } }
+              AiTaskEvents.speaking = false;
+              if (bargeInCapture != null) bargeInCapture.stop();
+              followUps++;
+              listen();
+            });
+          }
+        } else {
+          bargeInFrames = Math.max(0, bargeInFrames - 1);
+        }
+      }
+      @Override public void onDiagnostics(JSONObject d) { }
+      @Override public void onError(String m) { }
+    });
     tts = new TextToSpeech(this, status -> {
       ttsReady = status == TextToSpeech.SUCCESS;
       if (ttsReady) {
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
           @Override public void onStart(String id) { AiTaskEvents.speaking = true; }
-          @Override public void onDone(String id) { AiTaskEvents.speaking = false; ui.post(VoiceCommandActivity.this::afterSpeech); }
-          @Override public void onError(String id) { AiTaskEvents.speaking = false; ui.post(VoiceCommandActivity.this::afterSpeech); }
+          @Override public void onDone(String id) {
+            AiTaskEvents.speaking = false;
+            ui.post(() -> {
+              if (bargeInCapture != null) bargeInCapture.stop();
+              if (!bargeInTriggered) afterSpeech();
+            });
+          }
+          @Override public void onError(String id) {
+            AiTaskEvents.speaking = false;
+            ui.post(() -> {
+              if (bargeInCapture != null) bargeInCapture.stop();
+              if (!bargeInTriggered) afterSpeech();
+            });
+          }
         });
       }
       String pending = waitingToSpeak; waitingToSpeak = null;
@@ -138,6 +190,7 @@ public final class VoiceCommandActivity extends Activity {
 
   private void listen() {
     if (closed) return;
+    if (bargeInCapture != null && bargeInCapture.isRunning()) bargeInCapture.stop();
     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       say("মাইক্রোফোনের অনুমতি দিন।", "Please allow the microphone."); return;
     }
@@ -296,7 +349,14 @@ public final class VoiceCommandActivity extends Activity {
     }
     tts.setLanguage(Locale.forLanguageTag(JarvisPrefs.get(this).getString("language", "bn-IN")));
     String limited = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength()));
-    if (limited.isEmpty() || tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "jarvis-voice") == TextToSpeech.ERROR) ui.postDelayed(this::afterSpeech, 1500);
+    bargeInStartedAt = System.currentTimeMillis();
+    bargeInFrames = 0;
+    bargeInTriggered = false;
+    if (limited.isEmpty() || tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "jarvis-voice") == TextToSpeech.ERROR) {
+      ui.postDelayed(this::afterSpeech, 1500);
+    } else if (bargeInCapture != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+      bargeInCapture.start();
+    }
   }
 
   private static String clean(String text) {
@@ -314,6 +374,7 @@ public final class VoiceCommandActivity extends Activity {
   private void close() {
     if (closed) return;
     closed = true; cancelled = true;
+    if (bargeInCapture != null) bargeInCapture.stop();
     HttpsURLConnection c = connection; if (c != null) try { c.disconnect(); } catch (RuntimeException ignored) { }
     releaseRecognizer();
     finish();
@@ -331,6 +392,7 @@ public final class VoiceCommandActivity extends Activity {
 
   @Override protected void onDestroy() {
     active = false; closed = true; cancelled = true;
+    if (bargeInCapture != null) bargeInCapture.stop();
     releaseRecognizer();
     BeepMuter.unmuteLater(500);
     if (tts != null) { try { tts.stop(); tts.shutdown(); } catch (RuntimeException ignored) { } }

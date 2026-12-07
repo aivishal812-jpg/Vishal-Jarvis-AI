@@ -64,9 +64,14 @@ public final class MobileActions {
     {"ক্লক","clock"},{"ঘড়ি","clock"},{"घड़ी","clock"},
     {"ফাইলস","files"},{"ফাইল","files"},{"फाइल","files"},
     {"ক্রোম","chrome"},{"গুগল ক্রোম","chrome"},
-    {"স্পটিফাই","spotify"},{"गाना","gaana"},{"গানা","gaana"}
+    {"স্পটিফাই","spotify"},{"ইউটিউব মিউজিক","youtube music"},{"ইউ টিউব মিউজিক","youtube music"},
+    {"স্ন্যাপচ্যাট","snapchat"},{"ফ্লিপকার্ট","flipkart"},{"অ্যামাজন","amazon"},
+    {"জোমাটো","zomato"},{"সুইগি","swiggy"},{"পেটিএম","paytm"},{"ফোনপে","phonepe"},
+    {"গুগল পে","google pay"},{"নেটফ্লিক্স","netflix"},{"হটস্টার","hotstar"},
+    {"गाना","gaana"},{"গানা","gaana"},{"জিওসাভন","jiosaavn"}
   };
-  private static final String[] PLAYER_ORDER={"youtube_music","youtube","spotify","prime_music","gaana","jiosaavn"};
+  private static final String[] PLAYER_ORDER={"spotify","youtube_music","youtube","prime_music","gaana","jiosaavn"};
+  static final Map<String,String> KNOWN_PLAY_PACKAGES=new LinkedHashMap<>();
   static{
     PLAYERS.put("youtube","com.google.android.youtube");
     PLAYERS.put("youtube_music","com.google.android.apps.youtube.music");
@@ -74,6 +79,61 @@ public final class MobileActions {
     PLAYERS.put("prime_music","com.amazon.mp3");
     PLAYERS.put("gaana","com.gaana");
     PLAYERS.put("jiosaavn","com.jio.media.ondemand");
+
+    KNOWN_PLAY_PACKAGES.put("whatsapp","com.whatsapp");
+    KNOWN_PLAY_PACKAGES.put("whatsapp business","com.whatsapp.w4b");
+    KNOWN_PLAY_PACKAGES.put("instagram","com.instagram.android");
+    KNOWN_PLAY_PACKAGES.put("facebook","com.facebook.katana");
+    KNOWN_PLAY_PACKAGES.put("messenger","com.facebook.orca");
+    KNOWN_PLAY_PACKAGES.put("telegram","org.telegram.messenger");
+    KNOWN_PLAY_PACKAGES.put("snapchat","com.snapchat.android");
+    KNOWN_PLAY_PACKAGES.put("spotify","com.spotify.music");
+    KNOWN_PLAY_PACKAGES.put("youtube","com.google.android.youtube");
+    KNOWN_PLAY_PACKAGES.put("youtube music","com.google.android.apps.youtube.music");
+    KNOWN_PLAY_PACKAGES.put("yt music","com.google.android.apps.youtube.music");
+    KNOWN_PLAY_PACKAGES.put("prime music","com.amazon.mp3");
+    KNOWN_PLAY_PACKAGES.put("gaana","com.gaana");
+    KNOWN_PLAY_PACKAGES.put("jiosaavn","com.jio.media.ondemand");
+    KNOWN_PLAY_PACKAGES.put("twitter","com.twitter.android");
+    KNOWN_PLAY_PACKAGES.put("x","com.twitter.android");
+    KNOWN_PLAY_PACKAGES.put("threads","com.instagram.barcelona");
+    KNOWN_PLAY_PACKAGES.put("flipkart","com.flipkart.android");
+    KNOWN_PLAY_PACKAGES.put("amazon","in.amazon.mShop.android.shopping");
+    KNOWN_PLAY_PACKAGES.put("zomato","com.application.zomato");
+    KNOWN_PLAY_PACKAGES.put("swiggy","in.swiggy.android");
+    KNOWN_PLAY_PACKAGES.put("blinkit","com.grofers.customerapp");
+    KNOWN_PLAY_PACKAGES.put("paytm","net.one97.paytm");
+    KNOWN_PLAY_PACKAGES.put("phonepe","com.phonepe.app");
+    KNOWN_PLAY_PACKAGES.put("google pay","com.google.android.apps.nbu.paisa.user");
+    KNOWN_PLAY_PACKAGES.put("gpay","com.google.android.apps.nbu.paisa.user");
+    KNOWN_PLAY_PACKAGES.put("netflix","com.netflix.mediaclient");
+    KNOWN_PLAY_PACKAGES.put("hotstar","in.startv.hotstar");
+    KNOWN_PLAY_PACKAGES.put("jiocinema","com.jio.media.ondemand");
+    KNOWN_PLAY_PACKAGES.put("prime video","com.amazon.avod.thirdpartyclient");
+    KNOWN_PLAY_PACKAGES.put("truecaller","com.truecaller");
+    KNOWN_PLAY_PACKAGES.put("uber","com.ubercab");
+    KNOWN_PLAY_PACKAGES.put("ola","com.olacabs.customer");
+    KNOWN_PLAY_PACKAGES.put("rapido","com.rapido.passenger");
+    KNOWN_PLAY_PACKAGES.put("canva","com.canva.editor");
+    KNOWN_PLAY_PACKAGES.put("capcut","com.lemon.lvoverseas");
+    KNOWN_PLAY_PACKAGES.put("bgmi","com.pubg.imobile");
+    KNOWN_PLAY_PACKAGES.put("free fire","com.dts.freefiremax");
+    KNOWN_PLAY_PACKAGES.put("ludo king","com.ludo.king");
+    KNOWN_PLAY_PACKAGES.put("discord","com.discord");
+    KNOWN_PLAY_PACKAGES.put("chatgpt","com.openai.chatgpt");
+    KNOWN_PLAY_PACKAGES.put("grok","ai.x.grok");
+    KNOWN_PLAY_PACKAGES.put("linkedin","com.linkedin.android");
+    KNOWN_PLAY_PACKAGES.put("duolingo","com.duolingo");
+    KNOWN_PLAY_PACKAGES.put("shazam","com.shazam.android");
+    KNOWN_PLAY_PACKAGES.put("vlc","org.videolan.vlc");
+    KNOWN_PLAY_PACKAGES.put("mx player","com.mxtech.videoplayer.ad");
+    KNOWN_PLAY_PACKAGES.put("pinterest","com.pinterest");
+    KNOWN_PLAY_PACKAGES.put("reddit","com.reddit.frontpage");
+    KNOWN_PLAY_PACKAGES.put("zoom","us.zoom.videomeetings");
+    KNOWN_PLAY_PACKAGES.put("google meet","com.google.android.apps.meetings");
+    KNOWN_PLAY_PACKAGES.put("chrome","com.android.chrome");
+    KNOWN_PLAY_PACKAGES.put("gmail","com.google.android.gm");
+    KNOWN_PLAY_PACKAGES.put("maps","com.google.android.apps.maps");
   }
 
   public interface Result { void complete(String id,JSONObject result); }
@@ -301,7 +361,8 @@ public final class MobileActions {
       if("list_apps".equals(action)){listApps(id);return;}
       if("open_camera".equals(action)){openCamera(id);return;}
       if("lock_screen".equals(action)){lockScreen(id);return;}
-      finish(id,"unsupported","Supported actions: open apps, open a web page, search YouTube/web, play a song or video in YouTube, YouTube Music, Spotify, Prime Music, Gaana or JioSaavn, call a number or saved contact (direct call, optional SIM), send WhatsApp/Telegram/Instagram/Messenger/SMS messages after confirmation, flashlight, Wi-Fi and system panels, alarms, timers, calendar events, navigation, share, copy, media and volume control, device status, SIM info, installed apps, lock screen, reminders, notes, notifications, calendar, weather, daily briefing and find-my-phone.");
+      if("install_app".equals(action)){installApp(id,args);return;}
+      finish(id,"unsupported","Supported actions: open apps, install/download apps from Play Store, open a web page, search YouTube/web, play a song or video in Spotify, YouTube Music, YouTube, Prime Music, Gaana or JioSaavn, call a number or saved contact (direct call, optional SIM), send WhatsApp/Telegram/Instagram/Messenger/SMS messages after confirmation, flashlight, Wi-Fi and system panels, alarms, timers, calendar events, navigation, share, copy, media and volume control, device status, SIM info, installed apps, lock screen, reminders, notes, notifications, calendar, weather, daily briefing and find-my-phone.");
     }catch(IllegalArgumentException e){finish(id,"invalid",e.getMessage());}catch(Exception e){finish(id,"failed","Android could not complete this action. Nothing was sent.");}
   }
 
@@ -680,8 +741,71 @@ public final class MobileActions {
     Intent intent=web(url);boolean opened=launcher.open(intent);
     finish(id,opened?"opened":"unavailable",opened?"Opened the link in your browser.":"No browser could open that link.");
   }
+  static String resolvePlayerKey(String raw){
+    String v=normalize(raw);
+    if(v.isEmpty())return "";
+    if(PLAYERS.containsKey(v))return v;
+    if(v.equals("youtube music")||v.equals("yt music")||v.equals("youtubemusic")||v.contains("ইউটিউব মিউজিক")||v.contains("ইউ টিউব মিউজিক")||v.contains("यूट्यूब म्यूजिक"))return "youtube_music";
+    if(v.equals("spotify")||v.contains("স্পটিফাই")||v.contains("स्पॉटिफ़ाई"))return "spotify";
+    if(v.equals("youtube")||v.equals("you tube")||v.contains("ইউটিউব")||v.contains("यूट्यूब"))return "youtube";
+    if(v.equals("prime music")||v.equals("amazon music")||v.equals("amazon prime music"))return "prime_music";
+    if(v.equals("gaana")||v.contains("গানা")||v.contains("गाना"))return "gaana";
+    if(v.equals("jiosaavn")||v.equals("jio saavn")||v.equals("saavn")||v.contains("জিওসাভন"))return "jiosaavn";
+    return v;
+  }
+
+  static String resolvePlayPackage(String rawName){
+    if(rawName==null)return null;
+    String cleaned=rawName.trim().replaceAll("(?iu)\\s+(?:app|application|অ্যাপ|एप|টা|টি)$","").trim();
+    for(String[] alias:APP_ALIASES){
+      if(cleaned.equalsIgnoreCase(alias[0])){cleaned=alias[1];break;}
+    }
+    String key=normalize(cleaned);
+    if(KNOWN_PLAY_PACKAGES.containsKey(key))return KNOWN_PLAY_PACKAGES.get(key);
+    return null;
+  }
+
+  private void installApp(String id,JSONObject args){
+    String raw=limit(args.optString("app",args.optString("query","")),100,"").trim();
+    if(raw.isEmpty()){finish(id,"invalid","কোন অ্যাপটা প্লে স্টোর থেকে ডাউনলোড করতে হবে বলো।");return;}
+    String displayName=raw.replaceAll("(?iu)\\s+(?:app|application|অ্যাপ|एप|টা|টি)$","").trim();
+    for(String[] alias:APP_ALIASES){
+      if(displayName.equalsIgnoreCase(alias[0])){displayName=alias[1];break;}
+    }
+    final String targetApp=displayName;
+    String knownPkg=resolvePlayPackage(targetApp);
+    if((knownPkg!=null&&launcher.installed(knownPkg))||launcher.app(targetApp)!=null){
+      finish(id,"already_installed",targetApp+" আগে থেকেই তোমার ফোনে ইনস্টল করা আছে।",json("app",targetApp,"package",knownPkg==null?"":knownPkg));
+      return;
+    }
+    boolean playStoreInstalled=launcher.installed("com.android.vending");
+    MessageAutomationService svc=MessageAutomationService.get();
+    if(svc!=null&&playStoreInstalled){
+      svc.installFromPlayStore(targetApp,knownPkg,(st,msg)->finish(id,st,msg,json("app",targetApp,"package",knownPkg==null?"":knownPkg)));
+      return;
+    }
+    String marketUri=knownPkg!=null
+      ?"market://details?id="+Uri.encode(knownPkg)
+      :"market://search?q="+Uri.encode(displayName)+"&c=apps";
+    Intent market=new Intent(Intent.ACTION_VIEW,Uri.parse(marketUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if(playStoreInstalled)market.setPackage("com.android.vending");
+    boolean opened=launcher.open(market);
+    if(!opened){
+      String webUri=knownPkg!=null
+        ?"https://play.google.com/store/apps/details?id="+Uri.encode(knownPkg)
+        :"https://play.google.com/store/search?q="+Uri.encode(displayName)+"&c=apps";
+      opened=launcher.open(new Intent(Intent.ACTION_VIEW,Uri.parse(webUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+    if(opened){
+      String hint=svc==null?" অটোমেটিক Install ক্লিক করার জন্য Settings → Permissions থেকে Accessibility অন করে রাখো।":"";
+      finish(id,"opened","প্লে স্টোরে "+displayName+" খুলে দিয়েছি।"+hint,json("app",displayName,"package",knownPkg==null?"":knownPkg));
+    }else{
+      finish(id,"unavailable","Google Play Store খোলা যায়নি।");
+    }
+  }
+
   private void playMedia(String id,JSONObject args){
-    String query=limit(args.optString("query"),200,""),app=normalize(args.optString("app"));
+    String query=limit(args.optString("query"),200,""),app=resolvePlayerKey(args.optString("app"));
     if(query.isEmpty()){finish(id,"invalid","Say the song, video or channel to play, for example “play Millionaire on Spotify”.");return;}
     if(!app.isEmpty()&&!PLAYERS.containsKey(app)){
       finish(id,"invalid","Music apps I can start: "+playerNames()+". Say one of them, or just name a song and I will use the best match.");return;
@@ -700,48 +824,63 @@ public final class MobileActions {
       return;
     }
     if(!launcher.installed(PLAYERS.get(app))){
-      finish(id,"not_installed",appLabel(app)+" is not installed on this phone.",json("guidance","install_music_app"));
+      finish(id,"not_installed",appLabel(app)+" is not installed on this phone. Ask me to download it from Play Store if you want.",json("guidance","install_music_app"));
       return;
     }
     play(id,app,query);
   }
   /** True when a player accepted the query. Reports a direct start and a search-screen open differently. */
   private boolean play(String id,String app,String query){
+    String pkg=PLAYERS.get(app);
     Intent browse=browseIntent(app,query);
     if(browse!=null&&launcher.open(browse)){
-      finish(id,"play_started","Asked "+appLabel(app)+" to play “"+query+"”."+playHint(app),json("player",appLabel(app),"query",query,"mode","direct"));
+      if(MessageAutomationService.get()!=null&&("spotify".equals(app)||"youtube_music".equals(app))){
+        MessageAutomationService.get().assistMediaPlayback(pkg,query);
+      }
+      finish(id,"play_started",appLabel(app)+"-এ “"+query+"” বাজানো শুরু করছি।"+playHint(app),json("player",appLabel(app),"query",query,"mode","direct"));
       return true;
     }
     Intent fallback=searchScreen(app,query);
     if(fallback!=null&&launcher.open(fallback)){
-      finish(id,"play_started","Opened "+appLabel(app)+" with a search for “"+query+"”. If a list appears, tap the song or video to start it.",json("player",appLabel(app),"query",query,"mode","search"));
+      if(MessageAutomationService.get()!=null&&("spotify".equals(app)||"youtube_music".equals(app))){
+        MessageAutomationService.get().assistMediaPlayback(pkg,query);
+      }
+      finish(id,"play_started",appLabel(app)+"-এ “"+query+"” খুলে বাজানোর চেষ্টা করছি।",json("player",appLabel(app),"query",query,"mode","search"));
       return true;
     }
     return false;
   }
   private static String playHint(String app){
-    if(app.equals("spotify"))return " If nothing starts, open Spotify once and sign in, then ask again.";
     if(app.equals("gaana")||app.equals("jiosaavn"))return " If nothing starts, open the app once and try again.";
     return "";
   }
-  /** Android's standard media-browse intent, pinned to one player. */
+  /** Android's standard media-browse intent, pinned to one player for direct auto-playback. */
   private Intent browseIntent(String app,String query){
-    Intent browse=new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+    String pkg=PLAYERS.get(app);
+    Intent universal=new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+      .putExtra(MediaStore.EXTRA_MEDIA_FOCUS,"vnd.android.cursor.item/*")
+      .putExtra(MediaStore.EXTRA_MEDIA_TITLE,query)
+      .putExtra(SearchManager.QUERY,query)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if(pkg!=null&&!pkg.isEmpty())universal.setPackage(pkg);
+    if(universal.resolveActivity(activity.getPackageManager())!=null)return universal;
+
+    Intent audio=new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
       .putExtra(MediaStore.EXTRA_MEDIA_FOCUS,MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
       .putExtra(MediaStore.EXTRA_MEDIA_TITLE,query)
-      .putExtra(SearchManager.QUERY,query);
-    String pkg=PLAYERS.get(app);
-    if(pkg!=null&&!pkg.isEmpty())browse.setPackage(pkg);
-    return browse.resolveActivity(activity.getPackageManager())==null?null:browse;
+      .putExtra(SearchManager.QUERY,query)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if(pkg!=null&&!pkg.isEmpty())audio.setPackage(pkg);
+    return audio.resolveActivity(activity.getPackageManager())==null?null:audio;
   }
   /** The player's own search screen, used only when it cannot start playback directly. */
   private Intent searchScreen(String app,String query){
     String encoded=Uri.encode(query);
-    if(app.equals("spotify"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://open.spotify.com/search/"+encoded)).setPackage(PLAYERS.get(app));
-    if(app.equals("youtube_music"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://music.youtube.com/search?q="+encoded)).setPackage(PLAYERS.get(app));
-    if(app.equals("youtube"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/results").buildUpon().appendQueryParameter("search_query",query).build()).setPackage(PLAYERS.get(app));
-    if(app.equals("gaana"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://gaana.com/search/"+encoded)).setPackage(PLAYERS.get(app));
-    if(app.equals("jiosaavn"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.jiosaavn.com/search/"+encoded)).setPackage(PLAYERS.get(app));
+    if(app.equals("spotify"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://open.spotify.com/search/"+encoded)).setPackage(PLAYERS.get(app)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if(app.equals("youtube_music"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://music.youtube.com/search?q="+encoded)).setPackage(PLAYERS.get(app)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if(app.equals("youtube"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/results").buildUpon().appendQueryParameter("search_query",query).build()).setPackage(PLAYERS.get(app)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if(app.equals("gaana"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://gaana.com/search/"+encoded)).setPackage(PLAYERS.get(app)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    if(app.equals("jiosaavn"))return new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.jiosaavn.com/search/"+encoded)).setPackage(PLAYERS.get(app)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
     return null;
   }
   private static String playerNames(){

@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-  android:packageNames="com.whatsapp,com.whatsapp.w4b,org.telegram.messenger,org.telegram.plus,com.instagram.android,com.facebook.orca"
   android:description="@string/accessibility_service_description"
   android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
   android:accessibilityFeedbackType="feedbackGeneric"

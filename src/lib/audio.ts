@@ -337,11 +337,12 @@ export class MyraaAudioSession {
   private readonly voiceThreshold = 0.02;
   private readonly voiceStartFrames = 2;
   private readonly voiceStopDelayMs = 500;
-  private readonly bargeInGuardMs = 700;
-  private readonly bargeInStartFrames = 4;
-  private readonly bargeInVoiceThreshold = 0.045;
+  private readonly bargeInGuardMs = 260;
+  private readonly bargeInStartFrames = 3;
+  private readonly bargeInVoiceThreshold = 0.026;
   private readonly bargeInSustainMs = 350;
   private bargeInSince = 0;
+  private bargeInPreRoll: string[] = [];
   private nativeSpeechHint = false;
   
   // State Callbacks
@@ -417,10 +418,23 @@ export class MyraaAudioSession {
     // mid-response -- the confirmed "voice cuts off after the first
     // sentence" bug. Only genuine user speech (barge-in) is forwarded while
     // the model is speaking. The native speech hint alone never forwards.
+    const wasOutputActive = this.currentState === 'speaking' || this.outputActive();
+    if (wasOutputActive && !this.userSpeaking) {
+      this.bargeInPreRoll.push(base64);
+      if (this.bargeInPreRoll.length > 24) this.bargeInPreRoll.shift();
+    }
     const shouldForward = this.updateVoiceActivity(floats);
     void speechHint;
     if (shouldForward && this.ws && this.ws.readyState === WebSocket.OPEN && this.currentState !== 'disconnected' && this.currentState !== 'connecting') {
+      if (this.bargeInPreRoll.length > 0) {
+        const preRoll = this.bargeInPreRoll.splice(0);
+        for (const chunk of preRoll) {
+          if (chunk !== base64) this.ws.send(JSON.stringify({ audio: chunk }));
+        }
+      }
       this.ws.send(JSON.stringify({ audio: base64 }));
+    } else if (!wasOutputActive && this.bargeInPreRoll.length > 0) {
+      this.bargeInPreRoll = [];
     }
   }
 
@@ -662,14 +676,23 @@ export class MyraaAudioSession {
             
             const channelData = e.inputBuffer.getChannelData(0);
             const enhanced = this.browserEnhancer.process(channelData);
-            const shouldForwardMicrophone = this.updateVoiceActivity(enhanced.output) || enhanced.speech;
-            if (!shouldForwardMicrophone) return;
-            
-            // Convert to base64 Int16 Little Endian PCM
             const pcmBuffer = floatTo16BitPCM(enhanced.output);
             const base64 = base64ArrayBuffer(pcmBuffer);
-            
+            const wasOutputActive = this.currentState === "speaking" || this.outputActive();
+            if (wasOutputActive && !this.userSpeaking) {
+              this.bargeInPreRoll.push(base64);
+              if (this.bargeInPreRoll.length > 16) this.bargeInPreRoll.shift();
+            }
+            const shouldForwardMicrophone = this.updateVoiceActivity(enhanced.output) || (!wasOutputActive && enhanced.speech);
+            if (!shouldForwardMicrophone) return;
+
             if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+              if (this.bargeInPreRoll.length > 0) {
+                const preRoll = this.bargeInPreRoll.splice(0);
+                for (const chunk of preRoll) {
+                  if (chunk !== base64) this.ws.send(JSON.stringify({ audio: chunk }));
+                }
+              }
               this.ws.send(JSON.stringify({ audio: base64 }));
             }
           };
@@ -988,6 +1011,7 @@ export class MyraaAudioSession {
     this.player?.dispose();
     this.player = null;
     this.preContextChunks = [];
+    this.bargeInPreRoll = [];
     this.deferredDisconnect = false;
     this.pitchShifter = null;
     this.userSpeaking = false;

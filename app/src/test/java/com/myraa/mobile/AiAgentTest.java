@@ -50,7 +50,42 @@ public class AiAgentTest {
     assertEquals("object", params.getString("type"));
     org.json.JSONObject actionProp = params.getJSONObject("properties").getJSONObject("action");
     assertEquals("string", actionProp.getString("type"));
-    assertEquals(39, actionProp.getJSONArray("enum").length());
+    assertEquals(42, actionProp.getJSONArray("enum").length());
+  }
+  @Test public void resolvesPlayStorePackagesAndMusicPlayersAcrossBengaliAndEnglish() {
+    assertEquals("com.instagram.android", MobileActions.resolvePlayPackage("Instagram"));
+    assertEquals("com.instagram.android", MobileActions.resolvePlayPackage("ইনস্টাগ্রাম"));
+    assertEquals("com.spotify.music", MobileActions.resolvePlayPackage("স্পটিফাই"));
+    assertEquals("com.google.android.apps.youtube.music", MobileActions.resolvePlayPackage("YouTube Music"));
+    assertEquals("com.google.android.apps.youtube.music", MobileActions.resolvePlayPackage("ইউটিউব মিউজিক"));
+    assertEquals("org.telegram.messenger", MobileActions.resolvePlayPackage("টেলিগ্রাম"));
+
+    assertEquals("spotify", MobileActions.resolvePlayerKey("Spotify"));
+    assertEquals("spotify", MobileActions.resolvePlayerKey("স্পটিফাই"));
+    assertEquals("youtube_music", MobileActions.resolvePlayerKey("YouTube Music"));
+    assertEquals("youtube_music", MobileActions.resolvePlayerKey("ইউটিউব মিউজিক"));
+    assertEquals("youtube_music", MobileActions.resolvePlayerKey("yt music"));
+  }
+  @Test public void evaluatesBrainMathPercentagesGstAndUnitConversionsWithBengaliDigits() {
+    String gst = KnowledgeClient.evaluateMathOrConversion("১৫০০ টাকার ১৮% GST কত?");
+    assertTrue(gst.contains("270"));
+    assertTrue(gst.contains("1770"));
+
+    String arith = KnowledgeClient.evaluateMathOrConversion("(25 * 4) + 50");
+    assertEquals("(25 * 4) + 50 = 150", arith);
+
+    String unit = KnowledgeClient.evaluateMathOrConversion("10 km to miles");
+    assertTrue(unit.contains("6.21"));
+
+    String clean = KnowledgeClient.cleanSearchQuery("রবীন্দ্রনাথ ঠাকুরের ব্যাপারে বলো?");
+    assertFalse(clean.isEmpty());
+  }
+  @Test public void autoExtractsDurablePersonalFactsAndRefusesQuestionsOrSecrets() {
+    assertEquals("রাহুল আমার কলেজের বন্ধু", MemoryStore.extractPersonalFact("রাহুল আমার কলেজের বন্ধু"));
+    assertEquals("আমার বাড়ি কলকাতায়", MemoryStore.extractPersonalFact("আমার বাড়ি কলকাতায়"));
+    assertEquals("Rahul is my college friend", MemoryStore.extractPersonalFact("Rahul is my college friend"));
+    assertNull(MemoryStore.extractPersonalFact("রবীন্দ্রনাথ ঠাকুর কে ছিলেন?"));
+    assertNull(MemoryStore.extractPersonalFact("My API key is AIzaSy123456"));
   }
   @Test public void answersLocalTimeQueriesAccuratelyInBengaliAndEnglish() {
     java.util.TimeZone ist = java.util.TimeZone.getTimeZone("Asia/Kolkata");
