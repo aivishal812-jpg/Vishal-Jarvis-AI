@@ -38,7 +38,7 @@ const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'se
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
   name: 'mobile_action',
-  description: 'Work the user\'s Android phone directly through supported actions: open installed apps, open an https page, play a song, album, artist, video or channel directly in a music app (YouTube, YouTube Music, Spotify, Prime Music, Gaana, JioSaavn), search YouTube or the web, place a phone call directly on Android\'s default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone\'s SIMs, toggle the flashlight, open Wi-Fi and system panels, set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read device status, list installed apps, open the camera, set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user\'s recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.',
+  description: 'Work the user\'s Android phone directly through supported actions: open installed apps, open an https page, play a song, album, artist, video or channel directly in a music app (YouTube, YouTube Music, Spotify, Prime Music, Gaana, JioSaavn), search YouTube or the web, place a phone call directly on Android\'s default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone\'s SIMs, toggle the flashlight, open Wi-Fi and system panels (or panel="home" to go directly to the phone Home screen), set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read live current local time, date and device status (device_status — ALWAYS call this when asked what time it is right now), list installed apps, open the camera, set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user\'s recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.',
   parameters: { type: 'OBJECT', properties: {
     action: { type: 'STRING', enum: ACTION_ENUM, description: 'Which Android action to perform.' },
     app: { type: 'STRING', description: 'For send_message: whatsapp (default), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: youtube, youtube_music, spotify, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise so Android picks the best installed one.' },
@@ -258,6 +258,9 @@ export function parseMobileAction(input: string): MobileAction | null {
   match = /^(?:send\s+)?(?:message|msg|text)\s+(.+?)\s+(?:on|using|to)\s+(?:whatsapp|wp|wa)\s*[:,]\s*(.+)$/is.exec(text) || /^(?:whatsapp|wp|wa)\s+(?:message|msg)(?:\s+to)?\s+(.+?)\s*:\s*(.+)$/is.exec(text);
   if (match) return { action: 'send_message', app: 'whatsapp', recipient: match[1].trim(), text: match[2].trim() };
   const openText = text.replace(/[.!?।]+$/u, '');
+  if (/^(?:go\s+(?:back\s+)?(?:to\s+)?(?:the\s+|my\s+)?home(?:\s*screen)?|open\s+(?:the\s+|my\s+)?home\s*screen|show\s+(?:the\s+|my\s+)?home\s*screen|home\s*screen(?:\s*-?এ|\s+e|\s+te)?\s*(?:চলে\s*আসো|আসো|যাও|চলো|খোলো|নিয়ে\s*চলো|চলে\s*যাও)|(?:আমার\s+)?হোম\s*স্ক্রিন(?:ে|েতে)?\s*(?:চলে\s*আসো|আসো|যাও|চলো|খোলো|নিয়ে\s*চলো|চলে\s*যাও)|হোমে\s*(?:চলে\s*আসো|আসো|যাও|চলো|চলে\s*যাও))$/iu.test(openText)) {
+    return { action: 'open_settings_panel', panel: 'home' };
+  }
   // "open YouTube and play lofi" must open YouTube, not try to launch "YouTube and play lofi".
   const combined = /^(?:open|launch|start|খোলো|খুলে\s*দাও|ওপেন\s*করো)\s+(.+?)\s+(?:and|then|ar|আর|এবং|তারপর)\s+(.+)$/iu.exec(openText);
   if (combined && normalizeAppName(combined[1])) return { action: 'open_app', app: normalizeAppName(combined[1]) };
@@ -286,7 +289,7 @@ export function describeAction(action: string, args: Record<string, unknown>): s
     case 'sim_info': return 'Reading the phone SIMs';
     case 'set_flashlight': return args.enabled ? 'Turning the flashlight on' : 'Turning the flashlight off';
     case 'open_wifi_settings': return 'Opening Internet settings';
-    case 'open_settings_panel': return `Opening ${first('panel')} settings`;
+    case 'open_settings_panel': return first('panel') === 'home' ? 'Going to the Home screen' : `Opening ${first('panel')} settings`;
     case 'set_alarm': return `Setting an alarm for ${String(args.hour).padStart(2, '0')}:${String(args.minute).padStart(2, '0')}`;
     case 'set_timer': return `Setting a timer for ${first('seconds')} seconds`;
     case 'create_event': return `Opening calendar for “${first('title')}”`;

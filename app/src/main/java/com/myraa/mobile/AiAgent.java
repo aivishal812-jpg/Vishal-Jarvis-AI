@@ -40,7 +40,7 @@ final class AiAgent {
   AiAgent(Context context, String id, Listener listener) {
     this.app = context.getApplicationContext(); this.taskId = id; this.listener = listener; this.store = AiTaskStore.get(app);
   }
-  static boolean needsResearch(String text) { return text != null && RESEARCH.matcher(text).find(); }
+  static boolean needsResearch(String text) { return text != null && !MobileTools.isLocalTimeQuery(text) && RESEARCH.matcher(text).find(); }
   static boolean retryable(Exception error) {
     if (error instanceof GeminiAccess.Failure) {
       int status = ((GeminiAccess.Failure) error).status;
@@ -60,6 +60,11 @@ final class AiAgent {
   String run(AiTaskStore.Task task) throws Exception {
     check();
     SharedPreferences prefs = app.getSharedPreferences("myraa.mobile.v1", Context.MODE_PRIVATE);
+    String quickTime = MobileTools.localTimeReply(task.prompt, prefs.getString("language", "bn-IN"), System.currentTimeMillis(), java.util.TimeZone.getDefault());
+    if (quickTime != null) {
+      listener.event(json("type", "delta", "id", taskId, "text", quickTime));
+      return quickTime;
+    }
     String key = CredentialVault.read(prefs);
     if (key.isEmpty()) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini, Grok or Groq API key in Settings.");
     String model = prefs.getString("model", "gemini-3.5-flash").trim();

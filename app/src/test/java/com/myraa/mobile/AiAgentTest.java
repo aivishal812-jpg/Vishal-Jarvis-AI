@@ -52,4 +52,24 @@ public class AiAgentTest {
     assertEquals("string", actionProp.getString("type"));
     assertEquals(38, actionProp.getJSONArray("enum").length());
   }
+  @Test public void answersLocalTimeQueriesAccuratelyInBengaliAndEnglish() {
+    java.util.TimeZone ist = java.util.TimeZone.getTimeZone("Asia/Kolkata");
+    java.util.Calendar cal = java.util.Calendar.getInstance(ist);
+    cal.set(2026, java.util.Calendar.DECEMBER, 6, 21, 54, 0);
+    long nightMs = cal.getTimeInMillis();
+
+    assertEquals("এখন রাত ৯টা ৫৪ মিনিট বাজে।", MobileTools.localTimeReply("এখন বাজছে কটা", "bn-IN", nightMs, ist));
+    assertEquals("এখন রাত ৯টা ৫৪ মিনিট বাজে।", MobileTools.localTimeReply("টাইম কটা বাজে?", "bn-IN", nightMs, ist));
+    assertEquals("এখন রাত ৯টা ৫৪ মিনিট বাজে।", MobileTools.localTimeReply("এখন কটা বাজে", "bn-IN", nightMs, ist));
+    assertEquals("এখন রাত ৯টা ৫৪ মিনিট বাজে।", MobileTools.localTimeReply("ekhon kota baje", "bn-IN", nightMs, ist));
+    assertEquals("It is 9:54 PM right now.", MobileTools.localTimeReply("what time is it?", "bn-IN", nightMs, ist));
+    assertFalse(AiAgent.needsResearch("what is the current time"));
+    assertNull(MobileTools.localTimeReply("what time is it in London?", "bn-IN", nightMs, ist));
+    assertNull(MobileTools.localTimeReply("লন্ডনে এখন কটা বাজে", "bn-IN", nightMs, ist));
+
+    cal.set(2026, java.util.Calendar.DECEMBER, 6, 12, 0, 0);
+    assertEquals("দুপুর ১২টা", MobileTools.formatTimeBn(cal.getTimeInMillis(), ist));
+    cal.set(2026, java.util.Calendar.DECEMBER, 6, 8, 15, 0);
+    assertEquals("সকাল ৮টা ১৫ মিনিট", MobileTools.formatTimeBn(cal.getTimeInMillis(), ist));
+  }
 }

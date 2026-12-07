@@ -2,20 +2,112 @@ package com.myraa.mobile;
 
 import org.json.*;
 import java.text.SimpleDateFormat;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.regex.Pattern;
 
 /** One source of truth for the Android agent's tool schema and system prompt.
  *  The same declarations are mirrored in src/mobile/actions.ts for Gemini Live. */
 public final class MobileTools {
   public static final String ACTION = "mobile_action";
   public static final String REMEMBER = "remember_fact";
+  private static final Pattern LOCAL_TIME_QUERY = Pattern.compile(
+    "(?iu)^(?:(?:hey\\s+)?(?:vishal\\s+)?jarvis[,\\s:]+)?(?:"
+    + "(?:আচ্ছা\\s+|বলো\\s+তো\\s+|বলো\\s+|একটু\\s+বলো\\s+)?(?:এখন\\s+)?(?:ঠিক\\s+)?(?:কটা|কয়টা|কয়টা)\\s*(?:বাজে|বাজছে|বাজলো|হলো|হল)(?:\\s*এখন)?"
+    + "|(?:আচ্ছা\\s+|বলো\\s+তো\\s+|বলো\\s+|একটু\\s+বলো\\s+)?(?:এখন\\s+)?(?:বাজছে|বাজে)\\s*(?:কটা|কয়টা|কয়টা)"
+    + "|(?:আচ্ছা\\s+|বলো\\s+তো\\s+|বলো\\s+|একটু\\s+বলো\\s+)?(?:এখন\\s+)?(?:ঠিক\\s+)?(?:টাইম|সময়|সময়)(?:\\s*টা)?\\s*(?:কটা|কয়টা|কয়টা|কত)(?:\\s*(?:বাজে|বাজছে|বাজলো|হলো|হল))?(?:\\s*এখন)?"
+    + "|(?:আচ্ছা\\s+|বলো\\s+তো\\s+|বলো\\s+|একটু\\s+বলো\\s+)?(?:এখনকার\\s+|এখন\\s+)?(?:সঠিক\\s+)?(?:টাইম|সময়|সময়)(?:\\s*টা)?\\s*(?:বলো|বলুন|জানাও|দেখাও|কত)"
+    + "|(?:ekhon|akhon|now)?\\s*(?:time\\s+)?(?:kota|koyta|koita|koto)\\s*(?:baje|bajche|bajlo|holo)(?:\\s+ekhon)?"
+    + "|(?:ekhon|akhon)\\s+(?:bajche\\s+(?:kota|koyta|koita)|time\\s+koto|somoy\\s+koto|shomoy\\s+koto)"
+    + "|(?:time\\s+(?:kota|koto)\\s*(?:baje|bajche)?|somoy\\s+koto|shomoy\\s+koto)"
+    + "|(?:अभी\\s+)?(?:कितने\\s*बजे\\s*हैं?|क्या\\s*टाइम\\s*(?:हुआ\\s*है|है)|समय\\s*क्या\\s*(?:हुआ\\s*है|है)|टाइम\\s*कितना\\s*(?:हुआ\\s*है|है))"
+    + "|(?:please\\s+|can\\s+you\\s+|could\\s+you\\s+)?(?:tell\\s+me\\s+)?(?:what(?:'s|\\s+is)\\s+(?:the\\s+)?(?:current\\s+|local\\s+)?time(?:\\s+(?:is\\s+it|now|right\\s+now))?|what\\s+time\\s+is\\s+it(?:\\s+(?:now|right\\s+now))?|(?:the\\s+)?current\\s+time(?:\\s+please)?)"
+    + ")[?!।.\\s]*$");
+
+  public static String toBengaliDigits(int value) {
+    String raw = String.valueOf(value);
+    StringBuilder out = new StringBuilder(raw.length());
+    for (int i = 0; i < raw.length(); i++) {
+      char c = raw.charAt(i);
+      if (c >= '0' && c <= '9') out.append((char) ('০' + (c - '0')));
+      else out.append(c);
+    }
+    return out.toString();
+  }
+
+  public static String formatTime12h(long epochMs, TimeZone zone) {
+    SimpleDateFormat fmt = new SimpleDateFormat("h:mm a", Locale.US);
+    fmt.setTimeZone(zone == null ? TimeZone.getDefault() : zone);
+    return fmt.format(new Date(epochMs));
+  }
+
+  public static String formatTime24h(long epochMs, TimeZone zone) {
+    SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.US);
+    fmt.setTimeZone(zone == null ? TimeZone.getDefault() : zone);
+    return fmt.format(new Date(epochMs));
+  }
+
+  public static String formatDateFull(long epochMs, TimeZone zone) {
+    SimpleDateFormat fmt = new SimpleDateFormat("EEEE, d MMMM yyyy", Locale.US);
+    fmt.setTimeZone(zone == null ? TimeZone.getDefault() : zone);
+    return fmt.format(new Date(epochMs));
+  }
+
+  public static String formatTimeBn(long epochMs, TimeZone zone) {
+    Calendar cal = Calendar.getInstance(zone == null ? TimeZone.getDefault() : zone);
+    cal.setTimeInMillis(epochMs);
+    int hour24 = cal.get(Calendar.HOUR_OF_DAY);
+    int minute = cal.get(Calendar.MINUTE);
+    int hour12 = hour24 % 12;
+    if (hour12 == 0) hour12 = 12;
+    String period;
+    if (hour24 >= 4 && hour24 < 6) period = "ভোর";
+    else if (hour24 >= 6 && hour24 < 12) period = "সকাল";
+    else if (hour24 >= 12 && hour24 < 16) period = "দুপুর";
+    else if (hour24 >= 16 && hour24 < 18) period = "বিকেল";
+    else if (hour24 >= 18 && hour24 < 20) period = "সন্ধ্যা";
+    else period = "রাত";
+    if (minute == 0) return period + " " + toBengaliDigits(hour12) + "টা";
+    return period + " " + toBengaliDigits(hour12) + "টা " + toBengaliDigits(minute) + " মিনিট";
+  }
+
+  public static boolean isLocalTimeQuery(String prompt) {
+    if (prompt == null) return false;
+    String clean = prompt.trim();
+    if (clean.isEmpty() || clean.length() > 100) return false;
+    return LOCAL_TIME_QUERY.matcher(clean).matches();
+  }
+
+  /** Instant, 100% accurate local clock answer for pure time questions (never stale, never UTC). */
+  public static String localTimeReply(String prompt, String language, long epochMs, TimeZone zone) {
+    if (!isLocalTimeQuery(prompt)) return null;
+    String clean = prompt.trim();
+    boolean hasBengali = false;
+    boolean hasDevanagari = false;
+    for (int i = 0; i < clean.length(); i++) {
+      char c = clean.charAt(i);
+      if (c >= '\u0980' && c <= '\u09FF') hasBengali = true;
+      else if (c >= '\u0900' && c <= '\u097F') hasDevanagari = true;
+    }
+    boolean isBanglish = clean.toLowerCase(Locale.ROOT).matches(".*\\b(ekhon|akhon|kota|koyta|koita|baje|bajche|bajlo|somoy|shomoy)\\b.*");
+    if (hasBengali || isBanglish) {
+      return "এখন " + formatTimeBn(epochMs, zone) + " বাজে।";
+    }
+    if (hasDevanagari) {
+      return "अभी " + formatTime12h(epochMs, zone) + " बजे हैं।";
+    }
+    if (language != null && language.startsWith("bn") && !clean.toLowerCase(Locale.ROOT).contains("what")) {
+      return "এখন " + formatTimeBn(epochMs, zone) + " বাজে।";
+    }
+    return "It is " + formatTime12h(epochMs, zone) + " right now.";
+  }
 
   public static JSONArray declarations() {
     JSONArray tools = new JSONArray();
     JSONObject action = function(ACTION,
-      "Work the user's Android phone directly through supported actions: open installed apps, open an https page, play a song, album, artist, video or channel directly in a music app (YouTube, YouTube Music, Spotify, Prime Music, Gaana or JioSaavn), search YouTube or the web, place a phone call directly on the default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone's SIMs, toggle the flashlight, open Wi-Fi and system panels, set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read device status, list installed apps, open the camera, set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user's recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.",
+      "Work the user's Android phone directly through supported actions: open installed apps, open an https page, play a song, album, artist, video or channel directly in a music app (YouTube, YouTube Music, Spotify, Prime Music, Gaana or JioSaavn), search YouTube or the web, place a phone call directly on the default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone's SIMs, toggle the flashlight, open Wi-Fi and system panels, set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read live current local time, date and device status (device_status), list installed apps, open the camera, set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user's recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.",
       json(
         "action", json("type", "STRING", "enum", new JSONArray()
           .put("open_app").put("open_url").put("play_media").put("search_youtube").put("search_web")
@@ -39,7 +131,7 @@ public final class MobileTools {
         "panel", json("type", "STRING", "enum", new JSONArray()
           .put("wifi").put("bluetooth").put("sound").put("display").put("battery").put("location")
           .put("apps").put("notifications").put("data").put("airplane").put("accessibility").put("nfc").put("home"),
-          "description", "Which system settings panel to open. Only for open_settings_panel."),
+          "description", "Which system panel to open, or \"home\" to exit the current app and take the user directly to their phone's main Home screen (launcher desktop). Only for open_settings_panel."),
         "hour", json("type", "INTEGER", "description", "Alarm hour on a 24-hour clock, 0-23. Only for set_alarm."),
         "minute", json("type", "INTEGER", "description", "Alarm minute, 0-59. Only for set_alarm."),
         "seconds", json("type", "INTEGER", "description", "Timer length in seconds, 1-86400. Only for set_timer."),
@@ -75,21 +167,26 @@ public final class MobileTools {
   }
 
   public static String systemPrompt(String personality, JSONArray memory) {
-    SimpleDateFormat full = new SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", Locale.US);
     TimeZone zone = TimeZone.getDefault();
-    full.setTimeZone(zone);
     long now = System.currentTimeMillis();
     StringBuilder prompt = new StringBuilder(personality == null ? "" : personality);
     prompt.append("\n\n## This session\n");
-    prompt.append("Local time: ").append(full.format(new Date(now))).append(" (").append(zone.getID()).append(").\n");
-    prompt.append("Current Unix epoch milliseconds: ").append(now).append(". Use this to compute beginTime and endTime for create_event and set_reminder.\n");
+    prompt.append("Session started at: ")
+      .append(formatDateFull(now, zone)).append(", ")
+      .append(formatTime12h(now, zone)).append(" (")
+      .append(formatTime24h(now, zone)).append(", ")
+      .append(formatTimeBn(now, zone)).append(") (")
+      .append(zone.getID()).append(").\n");
+    prompt.append("Current Unix epoch milliseconds at session start: ").append(now).append(". Use this to compute beginTime and endTime for create_event and set_reminder.\n");
+    prompt.append("IMPORTANT — LIVE CLOCK: Whenever the user asks what time it is right now (for example 'এখন বাজছে কটা', 'এখন কটা বাজে', 'টাইম কটা বাজে', 'সময় কত', 'what time is it'), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock right now, and reply using the exact time returned (timeBn / time12h). NEVER guess or read the stale session-start timestamp above.\n");
     prompt.append("You are Vishal Jarvis — an ultra-fast, high-intelligence voice-first Android assistant. Understand natural West Bengal Bengali, Banglish, Hindi and English effortlessly and execute intent immediately without extra questions.\n");
     prompt.append("\n## How to act (Fast & Decisive)\n");
     prompt.append("Whenever a request maps to a phone capability, invoke mobile_action IMMEDIATELY without asking permission or narrating steps beforehand, then confirm the real result in 2–6 natural spoken words. ");
     prompt.append("Infer implicit intent intelligently (for example, 'বাবাকে বল আমি ১০ মিনিটে আসছি' -> send_message on whatsapp to 'বাবা' with text 'আমি ১০ মিনিটে আসছি'; 'টর্চ জ্বালাও' -> set_flashlight enabled=true; 'বাইরে গরম কেমন' -> get_weather; 'সকাল ৬টায় তুলে দিও' -> set_alarm 6:00). ");
     prompt.append("Chain multiple actions seamlessly when the user asks for several things in one sentence. Never invent an action result, a permission grant, a sent message or a placed call. ");
     prompt.append("If a tool reports invalid, not_found, permission_required or unavailable, state the exact reason briefly and what to do.\n");
-    prompt.append("\n## Opening apps\n");
+    prompt.append("\n## Opening apps & Home screen\n");
+    prompt.append("When the user asks to go to the Home screen (for example 'হোম স্ক্রিনে চলে আসো', 'হোম স্ক্রিনে যাও', 'হোমে চলো', 'go to home screen'), immediately call open_settings_panel with panel='home' (or open_app with app='home screen') to return directly to the phone's main Home screen. ");
     prompt.append("When the user asks to open an app, always call open_app with the app's short name in the user's own words (for example \"YouTube\", \"WhatsApp\" or \"ইউটিউব\"). Do not ask which app first. If the result status is not_installed, read back the suggestions honestly.\n");
     prompt.append("\n## Music and video\n");
     prompt.append("When the user names a song, artist, album, video or channel and wants it played, use play_media with the exact words they said as query, and set app only when they named a player. Never ask which app first; Android picks the best installed player. Report exactly what the result status says.\n");

@@ -75,8 +75,20 @@ public class MainActivity extends Activity {
   private MobileActions mobileActions;
   private Runnable pendingUiAction;
   private boolean allowBackgroundLive;
+  private volatile boolean livePaused;
   private boolean stopLiveRegistered;
-  private final BroadcastReceiver stopLiveReceiver=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){cancelLive();if(web!=null)web.evaluateJavascript("window.dispatchEvent(new Event('myraa:stop-live'))",null);}};
+  private final BroadcastReceiver stopLiveReceiver = new BroadcastReceiver() {
+    @Override public void onReceive(Context context, Intent intent) {
+      String action = intent == null ? "" : String.valueOf(intent.getAction());
+      if (LiveVoiceService.PAUSE.equals(action)) {
+        boolean pause = intent.hasExtra("paused") ? intent.getBooleanExtra("paused", false) : !livePaused;
+        setLivePaused(pause);
+        return;
+      }
+      cancelLive();
+      if (web != null) web.evaluateJavascript("window.dispatchEvent(new Event('myraa:stop-live'))", null);
+    }
+  };
   private WebView web;
   private SharedPreferences prefs;
   private TextToSpeech tts;
@@ -120,22 +132,22 @@ public class MainActivity extends Activity {
         @Override public void onDone(String id) {
           AiTaskEvents.speaking = false;
           emit(json("type", "speech", "active", false));
-          if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null) {
+          if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null && !livePaused) {
             final String activeId = currentLiveId;
             final int gen = liveGeneration.get();
             mainHandler.postDelayed(() -> {
-              if (nativeLiveActive && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
+              if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
             }, 260);
           }
         }
         @Override public void onError(String id) {
           AiTaskEvents.speaking = false;
           emit(json("type", "speech", "active", false));
-          if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null) {
+          if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null && !livePaused) {
             final String activeId = currentLiveId;
             final int gen = liveGeneration.get();
             mainHandler.postDelayed(() -> {
-              if (nativeLiveActive && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
+              if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
             }, 260);
           } else {
             error("tts", "The installed speech engine could not speak. Text remains available.", null);
@@ -155,8 +167,10 @@ public class MainActivity extends Activity {
       public void onError(String message){emit(json("type","native-capture","ok",false,"message",message));}
     });
     if(!stopLiveRegistered){
-      if(Build.VERSION.SDK_INT>=33)registerReceiver(stopLiveReceiver,new IntentFilter(LiveVoiceService.STOP),Context.RECEIVER_NOT_EXPORTED);
-      else registerReceiver(stopLiveReceiver,new IntentFilter(LiveVoiceService.STOP));
+      IntentFilter liveFilter=new IntentFilter(LiveVoiceService.STOP);
+      liveFilter.addAction(LiveVoiceService.PAUSE);
+      if(Build.VERSION.SDK_INT>=33)registerReceiver(stopLiveReceiver,liveFilter,Context.RECEIVER_NOT_EXPORTED);
+      else registerReceiver(stopLiveReceiver,liveFilter);
       stopLiveRegistered=true;
     }
     createWebView();
@@ -530,14 +544,15 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void mobileAction(String id,String name,String args) {
       if(args==null||args.length()>10000)return;
       runOnUiThread(()->{
-        if(!foreground&&!LiveVoiceService.overlayVisible){emit(json("type","mobile-action-result","id",id,"result",json("status","permission_required","message","Bring Vishal Jarvis back to the front, or allow Floating controls in Settings → Permissions, so it can switch apps for you.")));return;}
+        String act="";
+        try{act=new JSONObject(args).optString("action","");}catch(JSONException ignored){}
+        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text").contains(act);
+        if(!foreground&&!LiveVoiceService.overlayVisible&&!(allowBackgroundLive&&bgSafe)){emit(json("type","mobile-action-result","id",id,"result",json("status","permission_required","message","Bring Vishal Jarvis back to the front, or allow Floating controls in Settings → Permissions, so it can switch apps for you.")));return;}
         if(isFinishing()){emit(json("type","mobile-action-result","id",id,"result",json("status","unavailable","message","Vishal Jarvis is closing. Open it again and repeat the request.")));return;}
-        try {
-          if(!foreground&&"send_message".equals(new JSONObject(args).optString("action"))){
-            if(pendingUiAction!=null){emit(json("type","mobile-action-result","id",id,"result",json("status","busy","message","Finish the current recipient selection first.")));return;}
-            pendingUiAction=()->mobileActions.execute(id,name,args);startActivity(new Intent(MainActivity.this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));return;
-          }
-        }catch(JSONException ignored){}
+        if(!foreground&&"send_message".equals(act)){
+          if(pendingUiAction!=null){emit(json("type","mobile-action-result","id",id,"result",json("status","busy","message","Finish the current recipient selection first.")));return;}
+          pendingUiAction=()->mobileActions.execute(id,name,args);startActivity(new Intent(MainActivity.this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));return;
+        }
         mobileActions.execute(id,name,args);
       });
     }
@@ -873,19 +888,42 @@ public class MainActivity extends Activity {
   private void error(String service, String message, String id) { JSONObject value = json("type", "error", "service", service, "message", message); if (id != null) try { value.put("id", id); } catch (JSONException ignored) {} emit(value); }
 
   private void emitNativeAudio(byte[] pcm, boolean speech) {
-    if (web == null || isFinishing() || audioEmitBusy) return;
+    if (livePaused || web == null || isFinishing() || audioEmitBusy) return;
     audioEmitBusy = true;
     final String payload = Base64.encodeToString(pcm, Base64.NO_WRAP);
     runOnUiThread(() -> {
       try {
-        if (web != null && !isFinishing()) {
+        if (web != null && !isFinishing() && !livePaused) {
           web.evaluateJavascript("window.MyraaNativeAudio&&window.MyraaNativeAudio('" + payload + "'," + (speech ? "true" : "false") + ")", unused -> audioEmitBusy = false);
         } else audioEmitBusy = false;
       } catch (RuntimeException ignored) { audioEmitBusy = false; }
     });
   }
+  private void setLivePaused(boolean pause) {
+    livePaused = pause;
+    runOnUiThread(() -> {
+      if (pause) {
+        stopNativeRecognizer();
+        BeepMuter.unmuteLater(300);
+        if (tts != null && AiTaskEvents.speaking) {
+          try { tts.stop(); } catch (RuntimeException ignored) { }
+          AiTaskEvents.speaking = false;
+        }
+        if (audioCapture != null) audioCapture.stop();
+      } else {
+        if (nativeLiveActive && currentLiveId != null && !nativeLiveThinking) {
+          listenNativeVoice(currentLiveId, liveGeneration.get());
+        } else if (currentLiveId != null && audioCapture != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+          audioCapture.start();
+        }
+      }
+      if (web != null && !isFinishing()) {
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:pause-live',{detail:{paused:" + (pause ? "true" : "false") + "}}))", null);
+      }
+    });
+  }
   private void cancelLive() {
-    pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false;
+    pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false; livePaused = false;
     liveGeneration.incrementAndGet(); allowBackgroundLive = false;
     runOnUiThread(() -> {
       stopNativeRecognizer();
@@ -902,7 +940,7 @@ public class MainActivity extends Activity {
   }
   private void provisionLive(String id) { provisionLive(id, false); }
   private void provisionLive(String id, boolean renew) {
-    pendingLiveId = null; currentLiveId = id; final int mine = liveGeneration.incrementAndGet();
+    pendingLiveId = null; currentLiveId = id; livePaused = false; final int mine = liveGeneration.incrementAndGet();
     if((foreground || renew)&&(Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)){
       try{startForegroundService(new Intent(this,LiveVoiceService.class));allowBackgroundLive=true;}catch(RuntimeException ignored){if(!renew)allowBackgroundLive=false;}
     }
@@ -925,7 +963,7 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a live voice call: reply in one crisp spoken sentence (about 12–15 words) unless the user asks for detail, never add filler, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo)."));
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a live voice call: reply in one crisp spoken sentence (about 12–15 words) unless the user asks for detail, never add filler, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR TIME: Whenever the user asks what time it is right now (এখন বাজছে কটা / এখন কটা বাজে / টাইম কটা বাজে / সময় কত / what time is it), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock — NEVER guess or read the stale session-start time. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo). If the user asks to go to the Home screen (হোম স্ক্রিনে চলে আসো / go to home screen), call open_settings_panel with panel='home'."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
@@ -960,7 +998,7 @@ public class MainActivity extends Activity {
   }
 
   private void listenNativeVoice(String id, int mine) {
-    if (!nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
+    if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
     if (!foreground && !allowBackgroundLive) { cancelLive(); return; }
     stopNativeRecognizer();
     emit(json("type", "live-native", "id", id, "state", "listening", "backgroundLive", allowBackgroundLive));
@@ -972,7 +1010,7 @@ public class MainActivity extends Activity {
       @Override public void onBufferReceived(byte[] buffer) { }
       @Override public void onEndOfSpeech() { BeepMuter.mute(MainActivity.this); }
       @Override public void onPartialResults(Bundle partialResults) {
-        if (!nativeLiveActive || liveGeneration.get() != mine) return;
+        if (livePaused || !nativeLiveActive || liveGeneration.get() != mine) return;
         String text = bestSpeechResult(partialResults);
         if (!text.isEmpty()) emit(json("type", "live-native", "id", id, "role", "user", "text", text, "partial", true));
       }
@@ -980,11 +1018,11 @@ public class MainActivity extends Activity {
       @Override public void onError(int err) {
         stopNativeRecognizer();
         BeepMuter.unmuteLater(400);
-        if (!nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
+        if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
         if (err == SpeechRecognizer.ERROR_NO_MATCH || err == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
             || err == SpeechRecognizer.ERROR_CLIENT || err == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
           mainHandler.postDelayed(() -> {
-            if (nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
+            if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
           }, 420);
         } else {
           cancelLive();
@@ -994,11 +1032,11 @@ public class MainActivity extends Activity {
       @Override public void onResults(Bundle results) {
         stopNativeRecognizer();
         BeepMuter.unmuteLater(400);
-        if (!nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
+        if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
         String text = bestSpeechResult(results);
         if (text.isEmpty()) {
           mainHandler.postDelayed(() -> {
-            if (nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
+            if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
           }, 320);
           return;
         }
@@ -1083,11 +1121,11 @@ public class MainActivity extends Activity {
   private void speakLiveText(String rawText, String id, int mine) {
     final String clean = rawText == null ? "" : rawText.replaceAll("[*_#`>|]+", "").replaceAll("\\[(.*?)\\]\\((.*?)\\)", "$1").replaceAll("\\s+", " ").trim();
     runOnUiThread(() -> {
-      if (!nativeLiveActive || liveGeneration.get() != mine) return;
+      if (livePaused || !nativeLiveActive || liveGeneration.get() != mine) return;
       BeepMuter.unmuteNow();
       if (!ttsReady || tts == null || clean.isEmpty()) {
         mainHandler.postDelayed(() -> {
-          if (nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
+          if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
         }, 1200);
         return;
       }
@@ -1095,7 +1133,7 @@ public class MainActivity extends Activity {
       String limited = clean.substring(0, Math.min(clean.length(), TextToSpeech.getMaxSpeechInputLength()));
       if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "myraa-live-voice") == TextToSpeech.ERROR) {
         mainHandler.postDelayed(() -> {
-          if (nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
+          if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
         }, 1200);
       }
     });

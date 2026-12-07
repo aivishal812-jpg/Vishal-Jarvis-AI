@@ -781,6 +781,18 @@ public final class MobileActions {
     Intent intent=Build.VERSION.SDK_INT>=29?new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY):new Intent(Settings.ACTION_WIFI_SETTINGS);
     boolean opened=launcher.open(intent);if(!opened&&Build.VERSION.SDK_INT>=29)opened=launcher.open(new Intent(Settings.ACTION_WIFI_SETTINGS));finish(id,opened?"settings_opened":"unavailable",opened?"Wi-Fi ও Internet প্যানেল খুলেছি। Android-এর নিয়মে এখানে Wi-Fi সুইচটি তোমাকেই অন করতে হবে।":"এই ফোনে Wi-Fi সেটিংস খোলা যায়নি।");
   }
+  private void goHomeScreen(String id){
+    boolean ok=false;
+    MessageAutomationService svc=MessageAutomationService.get();
+    if(svc!=null){
+      try{ok=svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);}catch(RuntimeException ignored){}
+    }
+    Intent home=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+      .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+    boolean launched=launcher.open(home);
+    ok=ok||launched;
+    finish(id,ok?"opened":"unavailable",ok?"হোম স্ক্রিনে নিয়ে এসেছি।":"হোম স্ক্রিনে যাওয়া যায়নি।",json("panel","home"));
+  }
   private void openPanel(String id,String raw){
     String panel=normalize(raw);
     Intent intent;
@@ -796,7 +808,7 @@ public final class MobileActions {
     else if(panel.equals("accessibility"))intent=new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
     else if(panel.equals("nfc"))intent=new Intent(Settings.ACTION_NFC_SETTINGS);
     else if(panel.equals("wifi")){openWifiSettings(id);return;}
-    else if(panel.equals("home"))intent=new Intent(Settings.ACTION_HOME_SETTINGS);
+    else if(panel.equals("home")||panel.equals("homescreen")||panel.equals("home_screen")||panel.equals("home screen")||panel.equals("launcher")){goHomeScreen(id);return;}
     else intent=new Intent(Settings.ACTION_SETTINGS);
     boolean opened=launcher.open(intent);
     finish(id,opened?"settings_opened":"unavailable",opened?"Opened the "+panel+" settings. Android does not let this app change that switch silently, so tap the control yourself.":"This device could not open those settings.");
@@ -890,6 +902,18 @@ public final class MobileActions {
   private void deviceStatus(String id){
     JSONObject data=new JSONObject();
     try{
+      long nowMs=System.currentTimeMillis();
+      java.util.TimeZone tz=java.util.TimeZone.getDefault();
+      String time12h=MobileTools.formatTime12h(nowMs,tz);
+      String time24h=MobileTools.formatTime24h(nowMs,tz);
+      String timeBn=MobileTools.formatTimeBn(nowMs,tz);
+      String dateFull=MobileTools.formatDateFull(nowMs,tz);
+      data.put("time12h",time12h);
+      data.put("time24h",time24h);
+      data.put("timeBn",timeBn);
+      data.put("date",dateFull);
+      data.put("timezone",tz.getID());
+      data.put("epochMs",nowMs);
       Intent battery=activity.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
       int level=battery==null?-1:battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
       int scale=battery==null?-1:battery.getIntExtra(BatteryManager.EXTRA_SCALE,-1);
@@ -919,6 +943,7 @@ public final class MobileActions {
       data.put("sdk",Build.VERSION.SDK_INT);
       data.put("appVersion",BuildInfo.VERSION);
       StringBuilder summary=new StringBuilder();
+      summary.append("Current local time: ").append(time12h).append(" (").append(time24h).append(", ").append(timeBn).append("), ").append(dateFull).append(". ");
       summary.append("Battery ").append(percent<0?"unknown":percent+"%").append(data.optBoolean("charging")?", charging":"").append(". ");
       summary.append("Network: ").append(network).append(". ");
       summary.append("Free storage: ").append(data.opt("freeStorageMb")).append(" MB. ");
@@ -964,6 +989,15 @@ public final class MobileActions {
     if(raw.isEmpty()){finish(id,"invalid","Say which app to open, for example “open YouTube”.");return;}
     String app=appQuery(raw);
     if(app.isEmpty()||app.matches("(?iu)it|that|this|app|the app")){finish(id,"invalid","Say the app's name as it appears on your home screen, for example YouTube, WhatsApp or Calculator.");return;}
+    if(Arrays.asList("home","home screen","homescreen","home page","হোম","হোম স্ক্রিন","হোমস্ক্রিন","হোম পেজ").contains(app)){
+      goHomeScreen(id);
+      return;
+    }
+    if(Arrays.asList("jarvis","vishal jarvis","জারভিস","বিশাল জারভিস").contains(app)){
+      boolean opened=launcher.open(new Intent(activity,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
+      finish(id,opened?"opened":"unavailable",opened?"Vishal Jarvis খোলা হয়েছে।":"Vishal Jarvis খোলা যায়নি।",json("app","vishal jarvis"));
+      return;
+    }
     Intent intent=null;
     if(Arrays.asList("wp","wa","whats app","whatsapp","व्हाट्सएप").contains(app)){
       String pkg=whatsapp();if(pkg==null){finish(id,"not_installed","WhatsApp is not installed on this Android device.");return;}

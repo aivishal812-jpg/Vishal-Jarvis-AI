@@ -1031,6 +1031,22 @@ window.addEventListener('myraa:lifecycle', event => {
   else { system?.stop(); waveform.stop(); } /* do not stop TTS/Live audio merely for backgrounding */
 });
 window.addEventListener('myraa:stop-live', () => { stopVoice(); notice('Live call stopped.'); });
+window.addEventListener('myraa:pause-live', event => {
+  const paused = !!(event as CustomEvent)?.detail?.paused;
+  if (paused) {
+    el('presence').textContent = 'Live · paused';
+    setStatus('Live call paused');
+    setStageState('idle');
+    system?.setFrameInput({ activity: 'idle', emotion: 'idle' });
+    notice('Live voice paused. Tap Resume on the floating pill to continue.');
+  } else {
+    el('presence').textContent = 'Live · listening to you';
+    setStatus('Live call in progress');
+    setStageState('listening');
+    system?.setFrameInput({ activity: 'listening' });
+    notice('Live voice resumed.');
+  }
+});
 window.addEventListener('pagehide', () => { stopVoice(); waveform.stop(); generation++; system?.dispose(); });
 window.addEventListener('online', () => { setStatus('Ready'); notice('Back online.'); });
 window.addEventListener('offline', () => { setStatus('Offline', true); notice('You are offline. Chat requests will be saved and retried when connected.'); });
