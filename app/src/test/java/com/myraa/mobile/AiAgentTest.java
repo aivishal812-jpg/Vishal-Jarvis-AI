@@ -50,7 +50,7 @@ public class AiAgentTest {
     assertEquals("object", params.getString("type"));
     org.json.JSONObject actionProp = params.getJSONObject("properties").getJSONObject("action");
     assertEquals("string", actionProp.getString("type"));
-    assertEquals(42, actionProp.getJSONArray("enum").length());
+    assertEquals(48, actionProp.getJSONArray("enum").length());
   }
   @Test public void resolvesPlayStorePackagesAndMusicPlayersAcrossBengaliAndEnglish() {
     assertEquals("com.instagram.android", MobileActions.resolvePlayPackage("Instagram"));
@@ -169,5 +169,85 @@ public class AiAgentTest {
     assertTrue(MobileActions.scoreAppCandidate("ইনশট", "InShot", "InShot", "com.camerasideas.instashot") >= 0.85);
     assertTrue(MobileActions.scoreAppCandidate("ফোন পে অ্যাপটি", "PhonePe", "PhonePe", "com.phonepe.app") >= 0.95);
     assertTrue(MobileActions.scoreAppCandidate("ফিজিক্সওয়ালা", "WhatsApp", "WhatsApp", "com.whatsapp") < 0.50);
+  }
+  @Test public void fullActionSchemaParityAndAuditGuards() throws Exception {
+    org.json.JSONArray fullDecls = MobileTools.declarations();
+    org.json.JSONArray compactTools = MobileTools.compactOpenAiTools();
+    org.json.JSONArray fullEnum = fullDecls.getJSONObject(0).getJSONObject("parameters")
+      .getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
+    org.json.JSONArray compactEnum = compactTools.getJSONObject(0).getJSONObject("function")
+      .getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
+    assertEquals(48, fullEnum.length());
+    assertEquals(fullEnum.length(), compactEnum.length());
+    java.util.Set<String> fullSet = new java.util.HashSet<>();
+    java.util.Set<String> compactSet = new java.util.HashSet<>();
+    for (int i = 0; i < fullEnum.length(); i++) {
+      fullSet.add(fullEnum.getString(i));
+      compactSet.add(compactEnum.getString(i));
+    }
+    assertEquals(fullSet, compactSet);
+    assertTrue(fullSet.contains("install_app"));
+    assertTrue(fullSet.contains("play_media"));
+    assertTrue(fullSet.contains("read_screen"));
+    assertTrue(fullSet.contains("research_knowledge"));
+    assertTrue(fullSet.contains("lock_screen"));
+    assertTrue(fullSet.contains("set_busy_mode"));
+    assertTrue(fullSet.contains("reply_notification"));
+    assertTrue(fullSet.contains("screen_action"));
+    assertTrue(fullSet.contains("open_canvas"));
+    assertTrue(fullSet.contains("vault_save"));
+    assertTrue(fullSet.contains("vault_query"));
+    assertTrue(fullSet.contains("vault_update"));
+    assertTrue(fullSet.contains("proactive_control"));
+    assertEquals("xyz.penpencil.physicswala", MobileActions.resolvePlayPackage("ফিজিক্সওয়ালা অ্যাপটি"));
+    assertEquals("com.spotify.music", MobileActions.resolvePlayPackage("স্পটিফাইটা"));
+    assertTrue(NoteStore.MAX_CHARS >= 12000);
+  }
+  @Test public void autopilotBlocksPaymentsPurchasesAndDeletions() {
+    assertTrue(AutopilotController.isSensitiveActionLabel("Pay ₹499"));
+    assertTrue(AutopilotController.isSensitiveActionLabel("Buy Now"));
+    assertTrue(AutopilotController.isSensitiveActionLabel("Place Order"));
+    assertTrue(AutopilotController.isSensitiveActionLabel("Confirm UPI Transfer"));
+    assertTrue(AutopilotController.isSensitiveActionLabel("পেমেন্ট করুন"));
+    assertTrue(AutopilotController.isSensitiveActionLabel("Delete Account"));
+    assertFalse(AutopilotController.isSensitiveActionLabel("Search"));
+    assertFalse(AutopilotController.isSensitiveActionLabel("Play"));
+    assertFalse(AutopilotController.isSensitiveActionLabel("Next"));
+  }
+  @Test public void knowledgeVaultTalliesFinancePhoneticsAndBlocksSecrets() throws Exception {
+    org.json.JSONArray records = new org.json.JSONArray()
+      .put(new org.json.JSONObject()
+        .put("id", "v-1").put("category", "finance").put("title", "রাহুলকে ধার দেওয়া")
+        .put("detail", "৫০০ টাকা ধার দিয়েছি").put("person", "রাহুল")
+        .put("amount", 500).put("direction", "lent").put("status", "open").put("at", 1700000000000L))
+      .put(new org.json.JSONObject()
+        .put("id", "v-2").put("category", "finance").put("title", "Rahul bus fare")
+        .put("detail", "Lent 200 rupees").put("person", "Rahul")
+        .put("amount", 200).put("direction", "lent").put("status", "open").put("at", 1700000005000L))
+      .put(new org.json.JSONObject()
+        .put("id", "v-3").put("category", "study").put("title", "Physics Electrochemistry")
+        .put("detail", "Revision pending").put("status", "open").put("at", 1700000010000L));
+
+    org.json.JSONObject rahulQuery = KnowledgeVaultStore.queryList(records, "", "finance", "Rahul", "open");
+    assertEquals(2, rahulQuery.getInt("count"));
+    assertEquals(700.0, rahulQuery.getDouble("totalAmount"), 0.01);
+    assertEquals(700.0, rahulQuery.getDouble("lentTotal"), 0.01);
+
+    org.json.JSONObject studyQuery = KnowledgeVaultStore.queryList(records, "Electrochemistry", "study", "", "");
+    assertEquals(1, studyQuery.getInt("count"));
+
+    assertTrue(KnowledgeVaultStore.looksSecret("My API key is AIzaSyABCDEF1234567890XYZ"));
+    assertTrue(KnowledgeVaultStore.looksSecret("Card 4532 1111 2222 3333"));
+    assertTrue(KnowledgeVaultStore.looksSecret("OTP is 482910"));
+    assertFalse(KnowledgeVaultStore.looksSecret("রাহুলকে ৫০০ টাকা ধার দিয়েছি"));
+    assertEquals("finance", KnowledgeVaultStore.inferCategory("৫০০ টাকা খরচ হয়েছে", true));
+    assertEquals("study", KnowledgeVaultStore.inferCategory("Physics chapter 4 revision", false));
+  }
+  @Test public void proactiveUrgentNotificationTriageFiltersPromosAndFlagsUrgent() {
+    assertTrue(JarvisNotificationListener.isUrgentNotification("com.whatsapp", "Maa", "তাড়াতাড়ি কল করো", false, true));
+    assertTrue(JarvisNotificationListener.isUrgentNotification("com.whatsapp", "Rahul", "Hey are you free?", false, true));
+    assertTrue(JarvisNotificationListener.isUrgentNotification("com.google.android.dialer", "Incoming call", "Dad", true, false));
+    assertFalse(JarvisNotificationListener.isUrgentNotification("com.flipkart.android", "Big Sale", "Flat 50% off offer today!", false, false));
+    assertFalse(JarvisNotificationListener.isUrgentNotification("com.whatsapp", "College Group (5 messages)", "Someone: ok", false, true));
   }
 }

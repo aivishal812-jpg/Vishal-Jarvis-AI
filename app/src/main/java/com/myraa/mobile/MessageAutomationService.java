@@ -62,11 +62,18 @@ public final class MessageAutomationService extends AccessibilityService {
 
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final ExecutorService screenshotExecutor = Executors.newSingleThreadExecutor();
+  private final AutopilotController autopilot = new AutopilotController();
   private Job job;
   private boolean tickScheduled;
   private PlayStoreJob playStoreJob;
   private boolean playStoreTickScheduled;
   private MediaAssistJob mediaAssistJob;
+
+  public static JSONObject executeScreenAction(JSONObject args) {
+    MessageAutomationService svc = instance;
+    if (svc == null) return new AutopilotController().execute(null, args);
+    return svc.autopilot.execute(svc, args);
+  }
 
   private static final class Job {
     final String packageName, label, text;
@@ -411,6 +418,7 @@ public final class MessageAutomationService extends AccessibilityService {
   @Override public boolean onUnbind(Intent intent) {
     if (job != null) finish("cancelled", "Direct sending stopped.");
     if (playStoreJob != null) finishPlayStore("cancelled", "Play Store download stopped.");
+    autopilot.hideStopPill();
     mediaAssistJob = null;
     instance = null;
     return super.onUnbind(intent);
@@ -419,6 +427,7 @@ public final class MessageAutomationService extends AccessibilityService {
   @Override public void onDestroy() {
     if (job != null) finish("cancelled", "Direct sending stopped.");
     if (playStoreJob != null) finishPlayStore("cancelled", "Play Store download stopped.");
+    autopilot.hideStopPill();
     mediaAssistJob = null;
     instance = null;
     super.onDestroy();
@@ -599,6 +608,7 @@ public final class MessageAutomationService extends AccessibilityService {
   public void cancel(String reason) {
     if (job != null) finish("cancelled", reason == null ? "Sending cancelled." : reason);
     if (playStoreJob != null) finishPlayStore("cancelled", reason == null ? "Download cancelled." : reason);
+    autopilot.hideStopPill();
     mediaAssistJob = null;
   }
 

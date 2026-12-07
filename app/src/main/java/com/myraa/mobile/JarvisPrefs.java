@@ -15,6 +15,7 @@ final class JarvisPrefs {
   static final String BUSY_MODE = "pro.busyMode";
   static final String BUSY_AUTO_REPLY = "pro.busyAutoReply";
   static final String BUSY_REPLY_TEXT = "pro.busyReplyText";
+  static final String PROACTIVE_MODE = "pro.proactiveMode";
   static final String DEFAULT_BUSY_REPLY = "আমি এখন একটু ব্যস্ত আছি, একটু পরে কথা বলছি।";
   static final String EXTRA_FROM_WAKE = "com.myraa.mobile.FROM_WAKE";
   static final String EXTRA_AUTO_VOICE = "com.myraa.mobile.AUTO_VOICE";
@@ -25,6 +26,7 @@ final class JarvisPrefs {
   static boolean secureActions(Context c) { return get(c).getBoolean(SECURE_ACTIONS, false); }
   static boolean busyMode(Context c) { return get(c).getBoolean(BUSY_MODE, false); }
   static boolean busyAutoReply(Context c) { return get(c).getBoolean(BUSY_AUTO_REPLY, false); }
+  static boolean proactiveMode(Context c) { return get(c).getBoolean(PROACTIVE_MODE, true); }
   static String busyReplyText(Context c) {
     String v = get(c).getString(BUSY_REPLY_TEXT, DEFAULT_BUSY_REPLY);
     return v == null || v.trim().isEmpty() ? DEFAULT_BUSY_REPLY : v.trim();

@@ -30,7 +30,13 @@ export type MobileAction =
   | { action: 'lock_screen' }
   | { action: 'research_knowledge'; query: string }
   | { action: 'read_screen'; url?: string }
-  | { action: 'install_app'; app: string };
+  | { action: 'install_app'; app: string }
+  | { action: 'screen_action'; operation: 'inspect' | 'tap' | 'type' | 'scroll_down' | 'scroll_up' | 'back' | 'stop'; target?: string; text?: string; elementIndex?: number; submit?: boolean; confirm?: boolean }
+  | { action: 'open_canvas'; kind: 'code' | 'html' | 'flashcards' | 'quiz' | 'chart'; title?: string; language?: string; text?: string; items?: string }
+  | { action: 'vault_save'; category?: string; title?: string; text?: string; person?: string; amount?: number; direction?: string; status?: string; tags?: string }
+  | { action: 'vault_query'; query?: string; category?: string; person?: string; status?: string }
+  | { action: 'vault_update'; vaultId: string; status?: string; delete?: boolean }
+  | { action: 'proactive_control'; mode?: 'status' | 'toggle'; enabled?: boolean };
 
 const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'search_web', 'call', 'send_message',
   'cancel_send', 'sim_info', 'set_flashlight', 'open_wifi_settings', 'open_settings_panel', 'set_alarm',
@@ -38,34 +44,35 @@ const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'se
   'device_status', 'list_apps', 'open_camera', 'set_reminder', 'list_reminders', 'cancel_reminder', 'save_note',
   'list_notes', 'delete_note', 'read_notifications', 'clear_notifications', 'read_calendar', 'get_weather', 'daily_briefing',
   'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification', 'lock_screen',
-  'research_knowledge', 'read_screen', 'install_app'];
+  'research_knowledge', 'read_screen', 'install_app',
+  'screen_action', 'open_canvas', 'vault_save', 'vault_query', 'vault_update', 'proactive_control'];
 
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
   name: 'mobile_action',
-  description: 'Work the user\'s Android phone and internal intelligence engine directly through supported actions: research any person, topic, general knowledge, live news, cricket/sports scores, live currency/crypto exchange rates, or math/percentage/GST/unit conversions INTERNALLY inside Jarvis\'s brain without opening Chrome (research_knowledge), read and summarize/translate whatever is currently visible on the phone screen or at an https:// webpage URL (read_screen), open installed apps, download and install apps directly from Google Play Store (install_app), open an https page, play a song, album, artist, video or channel directly in Spotify, YouTube Music, YouTube, Prime Music, Gaana or JioSaavn (play_media), search YouTube or open Chrome web search ONLY when the user explicitly asks to open a browser, place a phone call directly on Android\'s default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone\'s SIMs, toggle the flashlight, open Wi-Fi and system panels (or panel="home" to go directly to the phone Home screen), set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read live current local time, date and device status (device_status — ALWAYS call this when asked what time it is right now), list installed apps, open the camera, lock the phone screen (lock_screen), set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user\'s recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.',
+  description: 'Work the user\'s Android phone and internal intelligence engine directly through supported actions: Autonomous Phone Agent multi-step screen control (screen_action: inspect/tap/type/scroll_down/scroll_up/back/stop with payment safety guard), Live Interactive HUD Canvas Lab (open_canvas: syntax-highlighted code, runnable HTML/CSS/JS preview, interactive study flashcards, MCQ quiz, visual charts), Super-Memory Knowledge Vault (vault_save, vault_query, vault_update for finance totals, study progress, people, promises & dates), Proactive Brain situational digest & toggle (proactive_control), internal research (research_knowledge), screen & webpage reader (read_screen), open/install apps (open_app, install_app), direct media playback (play_media), calls, one-step messaging, reminders, notes, calendar, weather, briefing, and device controls. Never invent success: report the returned status truthfully.',
   parameters: { type: 'OBJECT', properties: {
     action: { type: 'STRING', enum: ACTION_ENUM, description: 'Which Android action to perform.' },
     app: { type: 'STRING', description: 'For install_app: the name of the app to download/install from Google Play Store (e.g. Instagram, Spotify, Telegram). For send_message: whatsapp (default), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: spotify, youtube_music, youtube, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise so Android picks the best installed one.' },
     url: { type: 'STRING', description: 'A complete https:// page address explicitly given or implied by the user. Used by open_url (to launch browser) or read_screen (to read and summarize a webpage internally without opening a browser).' },
-    query: { type: 'STRING', description: 'For research_knowledge: the person, topic, question, live news/score, currency rate, or math/percentage/unit conversion to look up internally inside Jarvis\'s brain. For play_media: the song, album, artist, video or channel exactly as the user said it. For search_youtube and search_web: the exact search text asked for.' },
-    recipient: { type: 'STRING', description: 'Whom to call or message: the name exactly as spoken in Bengali script or Latin letters, including nicknames (for example বাবা, লাবণ্য, Labanya, Labonno), or the exact chosen saved name after needs_disambiguation. Do not translate, respell or invent a number. Or a full phone number with country code, or the exact @username for Telegram, Instagram or Messenger. Used by call and send_message.' },
-    sim: { type: 'STRING', description: 'Optional SIM slot, "1" or "2". Omit to use Android\'s default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2. Used by call and by send_message with app sms.' },
-    confirm: { type: 'BOOLEAN', description: 'Optional for send_message: omit or true to send immediately in one step; pass false only if the user explicitly asked for a draft without sending.' },
-    enabled: { type: 'BOOLEAN', description: 'For set_flashlight: true turns the flashlight on, false turns it off. For set_busy_mode: true turns Busy Mode on, false turns Busy Mode off.' },
+    query: { type: 'STRING', description: 'For research_knowledge: the person, topic, question, live news/score, currency rate, or math/percentage/unit conversion. For vault_query: search terms. For play_media: song/artist/video. For search_youtube and search_web: search text.' },
+    recipient: { type: 'STRING', description: 'Whom to call or message: the name exactly as spoken in Bengali script or Latin letters, including nicknames, or the exact chosen saved name after needs_disambiguation. Or a phone number / @username.' },
+    sim: { type: 'STRING', description: 'Optional SIM slot, "1" or "2". Omit to use Android\'s default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2.' },
+    confirm: { type: 'BOOLEAN', description: 'For send_message: omit or true to send immediately; false only for draft. For screen_action: true only after explicit user confirmation for a sensitive/payment tap.' },
+    enabled: { type: 'BOOLEAN', description: 'For set_flashlight, set_busy_mode, or proactive_control: true turns on, false turns off.' },
     autoReply: { type: 'BOOLEAN', description: 'Optional for set_busy_mode: true enables automatic background replies to incoming personal messages while in Busy Mode.' },
     panel: { type: 'STRING', enum: ['wifi', 'bluetooth', 'sound', 'display', 'battery', 'location', 'apps', 'notifications', 'data', 'airplane', 'accessibility', 'nfc', 'home'], description: 'Which system settings panel to open. Only for open_settings_panel.' },
     hour: { type: 'INTEGER', description: 'Alarm hour on a 24-hour clock, 0-23. Only for set_alarm.' },
     minute: { type: 'INTEGER', description: 'Alarm minute, 0-59. Only for set_alarm.' },
     seconds: { type: 'INTEGER', description: 'Timer length in seconds, 1-86400. Only for set_timer.' },
     label: { type: 'STRING', description: 'Short label for an alarm or timer.' },
-    title: { type: 'STRING', description: 'Calendar event title. Only for create_event.' },
+    title: { type: 'STRING', description: 'Calendar event title, Jarvis Canvas HUD title (open_canvas), or Knowledge Vault title (vault_save).' },
     beginTime: { type: 'NUMBER', description: 'Event start as Unix epoch milliseconds in the device time zone. Only for create_event.' },
     endTime: { type: 'NUMBER', description: 'Event end as Unix epoch milliseconds. Defaults to one hour after the start. Only for create_event.' },
     location: { type: 'STRING', description: 'Optional place for a calendar event.' },
     description: { type: 'STRING', description: 'Optional notes for a calendar event.' },
     destination: { type: 'STRING', description: 'Place or address to show in Maps. Only for navigate_to.' },
-    text: { type: 'STRING', description: 'The exact text: the full message body for send_message or reply_notification (supports full-length detailed essays, formal emails, or complete self-verified multi-line code up to 16000 chars — never shorten or summarize requested essays, emails, or code), custom auto-reply message for set_busy_mode, the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel.' },
+    text: { type: 'STRING', description: 'Full message body (essays, formal emails, verified code up to 16000 chars), auto-reply, copy/share/note/reminder text, screen_action(type) text, vault_save detail, or open_canvas code/HTML content.' },
     atTime: { type: 'NUMBER', description: 'For set_reminder: when it should fire, as Unix epoch milliseconds computed from the local time. Use either atTime or inMinutes.' },
     inMinutes: { type: 'INTEGER', description: 'For set_reminder: fire this many minutes from now (1-525600).' },
     repeat: { type: 'STRING', enum: ['none', 'daily', 'weekly'], description: 'For set_reminder: repeat schedule. Default none.' },
@@ -76,7 +83,21 @@ export const MOBILE_TOOL = {
     limit: { type: 'INTEGER', description: 'For read_notifications: how many to read, 1-20. Default 8.' },
     command: { type: 'STRING', enum: ['play_pause', 'next', 'previous'], description: 'Media key to send. Only for media_control.' },
     level: { type: 'INTEGER', description: 'Target media volume as a percentage, 0-100. Only for set_volume.' },
-    direction: { type: 'STRING', enum: ['up', 'down'], description: 'Raise or lower media volume by one step. Only for set_volume when level is absent.' },
+    direction: { type: 'STRING', description: 'For set_volume: up or down. For vault_save finance records: lent, borrowed, spent, or received.' },
+    operation: { type: 'STRING', enum: ['inspect', 'tap', 'type', 'scroll_down', 'scroll_up', 'back', 'stop'], description: 'For screen_action (Autopilot): inspect elements, tap button, type text, scroll_down, scroll_up, go back, or stop.' },
+    target: { type: 'STRING', description: 'For screen_action(tap/type): visible button label or input box hint.' },
+    elementIndex: { type: 'INTEGER', description: 'For screen_action(tap): element index returned by screen_action(inspect).' },
+    submit: { type: 'BOOLEAN', description: 'For screen_action(type): press Enter/Search after typing (default true).' },
+    kind: { type: 'STRING', enum: ['code', 'html', 'flashcards', 'quiz', 'chart'], description: 'For open_canvas: code, html (live runnable preview), flashcards, quiz, or chart.' },
+    language: { type: 'STRING', description: 'For open_canvas(code): programming language name.' },
+    items: { type: 'STRING', description: 'For open_canvas(flashcards/quiz/chart): JSON array string.' },
+    category: { type: 'STRING', enum: ['finance', 'study', 'people', 'promises', 'dates', 'preferences', 'general', 'all'], description: 'For vault_save/vault_query: Super-Memory Vault category.' },
+    person: { type: 'STRING', description: 'For vault_save/vault_query: associated person name.' },
+    amount: { type: 'NUMBER', description: 'For vault_save(finance): numeric monetary amount.' },
+    status: { type: 'STRING', enum: ['open', 'done', 'settled', 'all'], description: 'For vault_save/vault_query/vault_update: record status.' },
+    vaultId: { type: 'STRING', description: 'For vault_update: vault record id.' },
+    delete: { type: 'BOOLEAN', description: 'For vault_update: true deletes the record.' },
+    mode: { type: 'STRING', enum: ['status', 'toggle'], description: 'For proactive_control: status or toggle.' },
   }, required: ['action'] },
 };
 
@@ -225,6 +246,11 @@ export function parseMobileAction(input: string): MobileAction | null {
   if (/^(?:open\s+)?jarvis\s+(?:pro\s+)?settings$/i.test(text)) return { action: 'open_jarvis_settings' };
   if (/^(?:turn\s+on\s+|enable\s+|start\s+)?(?:busy\s*mode|বিজি\s*মোড)(?:\s*(?:on|enable|অন|চালু))?(?:\s*(?:করো|কর|দাও|koro|karo))?$/iu.test(text)) return { action: 'set_busy_mode', enabled: true };
   if (/^(?:turn\s+off\s+|disable\s+|stop\s+)?(?:busy\s*mode|বিজি\s*মোড)\s*(?:off|disable|অফ|বন্ধ)(?:\s*(?:করো|কর|দাও|koro|karo))?$/iu.test(text) || /^(?:turn\s+off|disable|stop|বন্ধ\s*করো|অফ\s*করো)\s+(?:busy\s*mode|বিজি\s*মোড)$/iu.test(text)) return { action: 'set_busy_mode', enabled: false };
+  if (/^(?:turn\s+on\s+|enable\s+)?(?:proactive\s*mode|প্রো[- ]?অ্যাক্টিভ\s*মোড)(?:\s*(?:on|enable|অন|চালু))?(?:\s*(?:করো|কর|দাও))?$/iu.test(text)) return { action: 'proactive_control', mode: 'toggle', enabled: true };
+  if (/^(?:turn\s+off\s+|disable\s+)?(?:proactive\s*mode|প্রো[- ]?অ্যাক্টিভ\s*মোড)\s*(?:off|disable|অফ|বন্ধ)(?:\s*(?:করো|কর|দাও))?$/iu.test(text)) return { action: 'proactive_control', mode: 'toggle', enabled: false };
+  if (/^(?:scroll\s+down|নিচে\s+স্ক্রল\s*(?:করো|কর)?|নীচে\s+স্ক্রল\s*(?:করো|কর)?)$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'screen_action', operation: 'scroll_down' };
+  if (/^(?:scroll\s+up|উপরে\s+স্ক্রল\s*(?:করো|কর)?)$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'screen_action', operation: 'scroll_up' };
+  if (/^(?:stop\s+autopilot|অটোপাইলট\s*(?:বন্ধ|থামাও)\s*(?:করো|কর)?)$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'screen_action', operation: 'stop' };
   if (/^(?:lock\s+(?:my\s+|the\s+)?(?:phone|screen|device)|turn\s+off\s+(?:my\s+|the\s+)?screen|screen\s+off|(?:my\s+)?(?:phone|screen)(?:\s*ta)?\s+(?:lock|bondho)\s*(?:koro|karo|kore\s*dao|kar\s*do)?|(?:আমার\s+)?(?:ফোন(?:টা)?|স্ক্রিন(?:টা)?|মোবাইল(?:টা)?)\s*(?:লক|বন্ধ)\s*(?:করো|কর|করে\s*দাও|দাও)?|(?:मेरा\s+)?(?:फोन|स्क्रीन|मोबाइल)\s*(?:लॉक|बंद)\s*(?:करो|कर\s*दो))$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'lock_screen' };
   const remindIn = /^remind\s+me\s+in\s+(\d{1,4})\s*(m|min|mins|minute|minutes|h|hr|hour|hours)\s+(?:to\s+)?(.{1,300})$/i.exec(text);
   if (remindIn) {
@@ -345,6 +371,12 @@ export function describeAction(action: string, args: Record<string, unknown>): s
     case 'research_knowledge': return `Researching “${first('query')}” in Jarvis brain`;
     case 'read_screen': return first('url') ? 'Reading webpage content' : 'Reading visible screen text';
     case 'install_app': return `Downloading ${first('app')} from Play Store`;
+    case 'screen_action': return `Autopilot: ${first('operation') || 'inspect'}${first('target') ? ` “${first('target')}”` : ''}`;
+    case 'open_canvas': return `Opening Jarvis Canvas: ${first('title') || first('kind') || 'Lab'}`;
+    case 'vault_save': return `Saving to Knowledge Vault: ${first('title') || first('category') || 'memory'}`;
+    case 'vault_query': return `Searching Knowledge Vault${first('person') ? ` for ${first('person')}` : ''}`;
+    case 'vault_update': return args.delete ? 'Removing Knowledge Vault record' : 'Updating Knowledge Vault';
+    case 'proactive_control': return args.mode === 'toggle' ? (args.enabled === false ? 'Turning Proactive Brain off' : 'Turning Proactive Brain on') : 'Checking Proactive status';
     default: return 'Working on your phone';
   }
 }

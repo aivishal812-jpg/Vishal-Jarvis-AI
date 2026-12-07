@@ -28,7 +28,7 @@ final class AiAgent {
     void event(JSONObject event);
     JSONObject tool(String name, JSONObject args);
   }
-  private static final int MAX_ROUNDS = 5, MAX_CALLS = 4, MAX_HISTORY = 40;
+  private static final int MAX_ROUNDS = 9, MAX_CALLS = 4, MAX_HISTORY = 40;
   private static final Pattern RESEARCH = Pattern.compile(
     "(?iu)(\\b(research|look\\s*up|web\\s*search|search\\s+the\\s+(web|internet)|latest|breaking|news|today|current|currently|recent|weather|forecast|stock\\s+price|exchange\\s+rate|live\\s+score)\\b|খবর|আজকের|আজকে|সর্বশেষ|সাম্প্রতিক|আবহাওয়া|আবহাওয়া|অনলাইনে|ইন্টারনেটে|ওয়েবে|ওয়েবে|গবেষণা|তাজা খবর|समाचार|ताज़ा|आज का|मौसम|इंटरनेट पर|वेब पर)");
   private static final Pattern CODING_REQUEST = Pattern.compile(
@@ -179,6 +179,7 @@ final class AiAgent {
   }
   String run(AiTaskStore.Task task) throws Exception {
     check();
+    AutopilotController.clearAbort();
     SharedPreferences prefs = app.getSharedPreferences("myraa.mobile.v1", Context.MODE_PRIVATE);
     String quickTime = MobileTools.localTimeReply(task.prompt, prefs.getString("language", "bn-IN"), System.currentTimeMillis(), java.util.TimeZone.getDefault());
     if (quickTime != null) {
@@ -234,6 +235,10 @@ final class AiAgent {
     String instruction = GeminiAccess.PROVIDER_GROQ.equals(provider)
       ? MobileTools.compactSystemPrompt(personality, memory)
       : MobileTools.systemPrompt(personality, memory);
+    String vaultSnippet = KnowledgeVaultStore.promptSnippet(app, GeminiAccess.PROVIDER_GROQ.equals(provider) ? 6 : 12);
+    if (!vaultSnippet.isEmpty()) {
+      instruction += "\n## Super-Memory Knowledge Vault (Latest)\n" + vaultSnippet;
+    }
     String inlineCalc = KnowledgeClient.evaluateMathOrConversion(task.prompt);
     if (!inlineCalc.isEmpty()) {
       instruction += "\n## Verified Brain Calculation\nExact computed result for the user's query: " + inlineCalc + "\nUse this exact number in your reply without opening Calculator or Chrome.";

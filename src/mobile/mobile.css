@@ -826,6 +826,122 @@ dialog input:not([type=checkbox]):not([type=range]):focus,dialog select:focus{
 
 #diagnostics{overflow-wrap:anywhere;font-family:var(--mono);font-size:10px}
 
+/* Proactive Brain Floating Liquid-Glass Nudge Card */
+.proactive-card{
+  position:fixed;
+  left:14px;right:14px;top:calc(var(--safe-top) + 64px);
+  max-width:420px;margin:0 auto;z-index:26;
+  padding:13px 15px;border-radius:22px;
+  background:var(--sheet-bg);
+  border:1px solid var(--line-strong);
+  backdrop-filter:blur(26px) saturate(165%);
+  -webkit-backdrop-filter:blur(26px) saturate(165%);
+  box-shadow:0 16px 38px rgba(0,0,0,.36),inset 0 1px 0 rgba(255,255,255,.24);
+  display:flex;flex-direction:column;gap:8px;
+  opacity:0;transform:translateY(-12px) scale(.97);pointer-events:none;
+  transition:opacity .24s ease,transform .24s cubic-bezier(.22,1,.36,1);
+}
+.proactive-card.show{opacity:1;transform:translateY(0) scale(1);pointer-events:auto}
+.proactive-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.proactive-title{font-size:12px;font-weight:700;letter-spacing:.3px;color:var(--accent);text-transform:uppercase}
+.proactive-msg{font-size:13.5px;line-height:1.45;color:var(--text)}
+.proactive-actions{display:flex;gap:8px;justify-content:flex-end}
+.proactive-actions button{font-size:12px;padding:7px 14px;border-radius:999px;min-height:36px}
+
+/* Super-Memory Knowledge Vault Tabs & Rich Cards */
+.vault-tabs{
+  display:flex;gap:6px;overflow-x:auto;padding:2px 0 10px;
+  scrollbar-width:none;
+}
+.vault-tabs::-webkit-scrollbar{display:none}
+.vault-tab{
+  flex:none;font-size:12px;font-weight:600;
+  padding:7px 13px;border-radius:999px;min-height:34px;
+  border:1px solid var(--line);background:var(--sheet-field);color:var(--text-dim);
+}
+.vault-tab.active{
+  background:var(--accent);color:var(--accent-ink);border-color:transparent;
+  box-shadow:0 4px 12px var(--accent-glow);
+}
+.vault-summary{
+  font-size:12px;font-weight:600;color:var(--accent);
+  background:var(--accent-soft);border:1px solid var(--line-strong);
+  border-radius:14px;padding:8px 12px;margin:0 0 10px;
+}
+.vault-summary[hidden]{display:none}
+.vault-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.vault-item-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.vault-cat-badge{
+  font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;
+  padding:2px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent);
+}
+.vault-amt-badge{
+  font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;
+  background:rgba(34,197,94,.16);color:#22c55e;
+}
+.vault-item-title{font-size:13.5px;font-weight:600;color:var(--text);overflow-wrap:anywhere}
+.vault-item-sub{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.vault-item-done .vault-item-title{text-decoration:line-through;opacity:.65}
+.vault-item-actions{display:flex;align-items:center;gap:2px;flex:none}
+.vault-check-btn{
+  width:34px!important;height:34px!important;font-size:14px;font-weight:700;
+  border-radius:50%!important;color:var(--accent)!important;
+}
+
+/* Live Interactive Jarvis Canvas HUD */
+#canvas-dialog{max-height:88dvh}
+.canvas-head-left{display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap}
+.canvas-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 12px}
+.canvas-btn{font-size:12px;font-weight:600;padding:8px 14px;border-radius:999px;min-height:38px}
+.canvas-body{display:flex;flex-direction:column;gap:10px}
+.canvas-code-wrap{border-radius:16px;overflow:hidden;border:1px solid var(--line-strong);background:rgba(6,10,18,.82)}
+:root[data-theme="light"] .canvas-code-wrap{background:rgba(28,24,20,.94)}
+.canvas-code-meta{
+  font-size:11px;font-weight:650;letter-spacing:.5px;color:#93c5fd;
+  padding:8px 13px;border-bottom:1px solid rgba(255,255,255,.10);
+}
+.canvas-code{
+  margin:0;padding:13px;overflow:auto;max-height:52dvh;
+  font-family:var(--mono);font-size:12.5px;line-height:1.55;color:#e6edf7;
+  white-space:pre;tab-size:2;user-select:text;-webkit-user-select:text;
+}
+.tok-kw{color:#7dd3fc;font-weight:600}
+.tok-str{color:#86efac}
+.tok-num{color:#fcd34d}
+.tok-comment{color:#94a3b8;font-style:italic}
+.canvas-iframe{
+  width:100%;height:52dvh;border:1px solid var(--line-strong);border-radius:16px;
+  background:#ffffff;
+}
+.canvas-counter{font-size:12px;font-weight:650;color:var(--accent);letter-spacing:.3px}
+.canvas-flash-stage{display:flex;flex-direction:column;gap:12px}
+.canvas-flashcard{
+  width:100%;min-height:200px;padding:22px 18px;border-radius:22px;
+  border:1.2px solid var(--line-strong);background:var(--sheet-card);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  text-align:center;box-shadow:inset 0 1px 0 rgba(255,255,255,.22);
+  transition:transform .22s ease,border-color .22s ease;
+}
+.canvas-flashcard.flipped{border-color:var(--accent);background:var(--accent-soft)}
+.canvas-side-tag{font-size:10.5px;font-weight:750;letter-spacing:1px;color:var(--accent)}
+.canvas-flash-text{font-size:17px;font-weight:600;line-height:1.48;color:var(--text);overflow-wrap:anywhere}
+.canvas-quiz{display:flex;flex-direction:column;gap:11px}
+.canvas-quiz-q{margin:0;font-size:16px;font-weight:620;line-height:1.45;color:var(--text)}
+.canvas-quiz-opts{display:flex;flex-direction:column;gap:8px}
+.canvas-quiz-opt{
+  text-align:left;padding:12px 14px;border-radius:15px;font-size:13.5px;line-height:1.4;
+  border:1px solid var(--line);background:var(--sheet-card);color:var(--text);
+}
+.canvas-quiz-opt.correct{border-color:#22c55e;background:rgba(34,197,94,.16);color:#22c55e;font-weight:650}
+.canvas-quiz-opt.wrong{border-color:#ef4444;background:rgba(239,68,68,.16);color:#ef4444}
+.canvas-quiz-explain{
+  margin:0;padding:10px 13px;border-radius:14px;font-size:12.5px;line-height:1.45;
+  background:var(--sheet-field);border:1px solid var(--line);color:var(--text-dim);
+}
+.canvas-chart-wrap{
+  padding:14px;border-radius:18px;border:1px solid var(--line);background:var(--sheet-card);
+}
+
 :root[data-motion="reduced"] *,
 :root[data-motion="reduced"] *::before,
 :root[data-motion="reduced"] *::after{

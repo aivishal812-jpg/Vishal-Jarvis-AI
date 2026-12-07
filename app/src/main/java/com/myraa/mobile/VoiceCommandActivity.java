@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -50,7 +51,8 @@ public final class VoiceCommandActivity extends Activity {
   /** Safe to run while the phone stays locked; everything else asks the user to unlock first. */
   private static final Set<String> SAFE_WHEN_LOCKED = new HashSet<>(Arrays.asList(
     "set_flashlight", "set_volume", "media_control", "device_status", "get_weather", "set_reminder",
-    "ring_phone", "set_busy_mode", "reply_notification", "read_notifications", "research_knowledge", "read_screen"));
+    "ring_phone", "set_busy_mode", "reply_notification", "read_notifications", "research_knowledge", "read_screen",
+    "vault_save", "vault_query", "vault_update", "proactive_control"));
   private static final int MAX_FOLLOW_UPS = 3;
 
   private final Handler ui = new Handler(Looper.getMainLooper());
@@ -223,6 +225,8 @@ public final class VoiceCommandActivity extends Activity {
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
       .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try { BeepMuter.mute(this); recognizer.startListening(intent); } catch (RuntimeException e) { say("মাইক্রোফোন চালু হলো না।", "The microphone could not start."); }
   }
@@ -348,11 +352,16 @@ public final class VoiceCommandActivity extends Activity {
       ui.postDelayed(this::afterSpeech, 2500); return;
     }
     tts.setLanguage(Locale.forLanguageTag(JarvisPrefs.get(this).getString("language", "bn-IN")));
+    tts.setSpeechRate(1.12f);
+    Bundle params = new Bundle();
+    int vol = JarvisPrefs.get(this).getInt("voiceVolume", 165);
+    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, vol <= 0 ? 0f : Math.min(1.0f, vol / 100f));
+    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
     String limited = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength()));
     bargeInStartedAt = System.currentTimeMillis();
     bargeInFrames = 0;
     bargeInTriggered = false;
-    if (limited.isEmpty() || tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "jarvis-voice") == TextToSpeech.ERROR) {
+    if (limited.isEmpty() || tts.speak(limited, TextToSpeech.QUEUE_FLUSH, params, "jarvis-voice") == TextToSpeech.ERROR) {
       ui.postDelayed(this::afterSpeech, 1500);
     } else if (bargeInCapture != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
       bargeInCapture.start();

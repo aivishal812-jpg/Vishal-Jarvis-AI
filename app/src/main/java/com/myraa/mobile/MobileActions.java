@@ -817,11 +817,7 @@ public final class MobileActions {
 
   static String resolvePlayPackage(String rawName){
     if(rawName==null)return null;
-    String cleaned=rawName.trim().replaceAll("(?iu)\\s+(?:app|application|অ্যাপ|एप|টা|টি)$","").trim();
-    for(String[] alias:APP_ALIASES){
-      if(cleaned.equalsIgnoreCase(alias[0])){cleaned=alias[1];break;}
-    }
-    String key=normalize(cleaned);
+    String key=appQuery(rawName);
     if(KNOWN_PLAY_PACKAGES.containsKey(key))return KNOWN_PLAY_PACKAGES.get(key);
     return null;
   }
@@ -829,10 +825,8 @@ public final class MobileActions {
   private void installApp(String id,JSONObject args){
     String raw=limit(args.optString("app",args.optString("query","")),100,"").trim();
     if(raw.isEmpty()){finish(id,"invalid","কোন অ্যাপটা প্লে স্টোর থেকে ডাউনলোড করতে হবে বলো।");return;}
-    String displayName=raw.replaceAll("(?iu)\\s+(?:app|application|অ্যাপ|एप|টা|টি)$","").trim();
-    for(String[] alias:APP_ALIASES){
-      if(displayName.equalsIgnoreCase(alias[0])){displayName=alias[1];break;}
-    }
+    String displayName=appQuery(raw);
+    if(displayName.isEmpty())displayName=raw;
     final String targetApp=displayName;
     String knownPkg=resolvePlayPackage(targetApp);
     if((knownPkg!=null&&launcher.installed(knownPkg))||launcher.app(targetApp)!=null){

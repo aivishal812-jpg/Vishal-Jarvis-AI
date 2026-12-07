@@ -122,6 +122,7 @@ public class MainActivity extends Activity {
   private int rendererFailures;
   private boolean safeGraphics;
   private String personality;
+  private ProactiveMonitor proactiveMonitor;
 
   @Override public void onCreate(Bundle saved) {
     super.onCreate(saved);
@@ -187,8 +188,18 @@ public class MainActivity extends Activity {
       ActionWaiter waiter=actionWaiters.remove(id);
       if(waiter!=null)waiter.complete(result);
       emit(json("type","mobile-action-result","id",id,"result",result));
+      if(result!=null){
+        String st=result.optString("status","");
+        if("canvas_opened".equals(st)&&result.optJSONObject("data")!=null){
+          emit(json("type","canvas","payload",result.optJSONObject("data")));
+        }else if("vault_saved".equals(st)||"vault_updated".equals(st)||"proactive_changed".equals(st)){
+          emit(json("type","memory","status",st,"state",state(),"message",result.optString("message","")));
+        }
+      }
     });
     mobileActions.setSpeech(this::speakText);
+    proactiveMonitor=new ProactiveMonitor(this, payload -> emit(payload));
+    proactiveMonitor.start();
     audioCapture=new AudioCaptureEngine(this,new AudioCaptureEngine.Listener(){
       public void onAudio(byte[] pcm,boolean speech){emitNativeAudio(pcm,speech);}
       public void onDiagnostics(JSONObject diagnostics){emit(json("type","native-capture","ok",true,"diagnostics",diagnostics));}
@@ -466,13 +477,15 @@ public class MainActivity extends Activity {
       "safeGraphics", safeGraphics,
       "pendingTasks", AiTaskStore.get(this).pendingCount(),
       "floatingControlsAllowed", Settings.canDrawOverlays(this), "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"),
-      "permissions", permissions, "memory", memoryArray());
+      "permissions", permissions, "memory", memoryArray(), "vault", KnowledgeVaultStore.all(this));
     try {
       value.put("pro", json("wakeWord", JarvisPrefs.wakeWord(this), "wakeStatus", WakeWordService.lastStatus,
         "busyMode", JarvisPrefs.busyMode(this), "busyAutoReply", JarvisPrefs.busyAutoReply(this),
+        "proactiveMode", JarvisPrefs.proactiveMode(this),
         "secureActions", JarvisPrefs.secureActions(this), "notificationAccess", JarvisNotificationListener.enabled(this),
         "calendar", granted(Manifest.permission.READ_CALENDAR), "homeCity", JarvisPrefs.homeCity(this),
         "fallbackModel", JarvisPrefs.fallbackModel(this), "reminders", ReminderStore.all(this).length(), "notes", NoteStore.all(this).length(),
+        "vaultCount", KnowledgeVaultStore.all(this).length(),
         "imageAttached", ImageAttachment.hasStaged()));
     } catch (JSONException ignored) { }
 
@@ -636,7 +649,7 @@ public class MainActivity extends Activity {
       runOnUiThread(()->{
         String act="";
         try{act=new JSONObject(args).optString("action","");}catch(JSONException ignored){}
-        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen","research_knowledge","read_screen").contains(act);
+        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen","research_knowledge","read_screen","screen_action","open_canvas","vault_save","vault_query","vault_update","proactive_control").contains(act);
         if(!foreground&&!LiveVoiceService.overlayVisible&&!(allowBackgroundLive&&bgSafe)){emit(json("type","mobile-action-result","id",id,"result",json("status","permission_required","message","Bring Vishal Jarvis back to the front, or allow Floating controls in Settings → Permissions, so it can switch apps for you.")));return;}
         if(isFinishing()){emit(json("type","mobile-action-result","id",id,"result",json("status","unavailable","message","Vishal Jarvis is closing. Open it again and repeat the request.")));return;}
         if(!foreground&&"send_message".equals(act)){
@@ -698,6 +711,29 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void clearMemory() {
       MemoryStore.clear(MainActivity.this);
       emit(json("type", "memory", "status", "cleared", "state", state(), "message", "All remembered facts were deleted."));
+    }
+    @JavascriptInterface public String saveVaultItem(String rawJson) {
+      try {
+        JSONObject rec = KnowledgeVaultStore.save(MainActivity.this, new JSONObject(rawJson));
+        emit(json("type", "memory", "status", "vault_saved", "state", state(), "message", "Saved to Super-Memory Vault."));
+        return json("ok", true, "record", rec).toString();
+      } catch (Exception e) {
+        String msg = e.getMessage() == null ? "Could not save vault item." : e.getMessage();
+        emit(json("type", "memory", "status", "rejected", "state", state(), "message", msg));
+        return json("ok", false, "message", msg).toString();
+      }
+    }
+    @JavascriptInterface public void deleteVaultItem(String id) {
+      boolean removed = KnowledgeVaultStore.remove(MainActivity.this, id);
+      emit(json("type", "memory", "status", removed ? "vault_updated" : "unchanged", "state", state(), "message", removed ? "Vault entry deleted." : "Entry already gone."));
+    }
+    @JavascriptInterface public void toggleVaultStatus(String id, String status) {
+      boolean ok = KnowledgeVaultStore.updateStatus(MainActivity.this, id, status);
+      emit(json("type", "memory", "status", ok ? "vault_updated" : "unchanged", "state", state(), "message", ok ? "Vault updated." : "Entry not found."));
+    }
+    @JavascriptInterface public void setProactiveMode(boolean enabled) {
+      prefs.edit().putBoolean(JarvisPrefs.PROACTIVE_MODE, enabled).apply();
+      emit(json("type", "state", "state", state()));
     }
     @JavascriptInterface public void copyText(String text) {
       String body = text == null ? "" : text;
@@ -901,8 +937,9 @@ public class MainActivity extends Activity {
             if (failure instanceof GeminiAccess.Failure) {
               GeminiAccess.Failure issue = (GeminiAccess.Failure)failure;
               SharedPreferences.Editor edit = prefs.edit().putString("providerErrorCode", issue.code);
-              boolean transientStatus = issue.status == 408 || issue.status == 409 || issue.status == 429 || issue.status >= 500;
-              if (!transientStatus) edit.putLong("keyVerifiedAt", 0);
+              boolean authError = issue.status == 401 || issue.status == 403
+                || "API_KEY_INVALID".equals(issue.code) || "INVALID_KEY".equals(issue.code) || "AUTH_ERROR".equals(issue.code);
+              if (authError) edit.putLong("keyVerifiedAt", 0);
               edit.commit();
             }
             AiTaskStore.Task failed = store.find(id);
@@ -1383,6 +1420,7 @@ public class MainActivity extends Activity {
   @Override protected void onStop(){super.onStop();if(shownOverLock){shownOverLock=false;setShowWhenLocked(false);setTurnScreenOn(false);getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}if(!allowBackgroundLive&&pendingLiveId==null){cancelLive();safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false}}))");WakeWordService.poke(this);}}
   @Override protected void onDestroy() {
     pendingUiAction=null;if(mobileActions!=null)mobileActions.close();
+    if(proactiveMonitor!=null){proactiveMonitor.stop();proactiveMonitor=null;}
     if(stopLiveRegistered){try{unregisterReceiver(stopLiveReceiver);}catch(IllegalArgumentException ignored){}stopLiveRegistered=false;}
     cancelLive(); liveNetwork.shutdownNow();
     synchronized (settingsLock) { settingsGeneration.incrementAndGet(); if (settingsConnection != null) settingsConnection.disconnect(); }

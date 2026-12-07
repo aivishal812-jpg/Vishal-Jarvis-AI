@@ -4,16 +4,26 @@ import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction } from './actions';
 import { LiveCloudOrb } from './LiveCloudOrb';
 import { ICONS, type StageActivityState } from './visualizer';
+import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
 
 interface MemoryFact { id: string; text: string; at: number }
+interface VaultItem {
+  id: string; category: string; title: string; detail?: string; person?: string;
+  amount?: number; direction?: string; status?: string; tags?: string; at?: number;
+}
 interface PermissionState { microphone: boolean; contacts: boolean; camera: boolean; notifications: boolean; overlay: boolean; phone?: boolean; sms?: boolean; accessibility?: boolean }
 interface Turn { role: string; text: string; at?: number }
 interface AppState {
   history: Turn[]; model: string; provider?: string; liveModel?: string; quality: string; language: string;
   keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
-  ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; permissions?: PermissionState;
+  ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; permissions?: PermissionState;
   textScale?: number; voiceVolume?: number; safeGraphics?: boolean; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
   lastFailedTask?: {id: string; text: string; message: string};
+  pro?: {
+    wakeWord?: boolean; wakeStatus?: string; busyMode?: boolean; busyAutoReply?: boolean; proactiveMode?: boolean;
+    secureActions?: boolean; notificationAccess?: boolean; calendar?: boolean; homeCity?: string;
+    fallbackModel?: string; reminders?: number; notes?: number; vaultCount?: number; imageAttached?: boolean;
+  };
 }
 interface Bridge {
   getState(): string; configure(json: string): void; checkConnection(json: string): void; chat(text: string, id: string): void;
@@ -22,6 +32,8 @@ interface Bridge {
   clearHistory(): void; clearKey(): void; openSettings(): void; mobileAction(id: string, name: string, args: string): void;
   openFloatingSettings(): void; cancelMobileAction(id: string): void; rememberFact(text: string): string;
   deleteFact(id: string): void; clearMemory(): void; copyText(text: string): void; shareText(text: string): void;
+  saveVaultItem?(json: string): string; deleteVaultItem?(id: string): void; toggleVaultStatus?(id: string, status: string): void;
+  setProactiveMode?(enabled: boolean): void;
   requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
 }
@@ -47,6 +59,9 @@ let liveSession: MyraaAudioSession | null = null;
 let nativeLiveActive = false;
 let lastAudioDiag: Record<string, unknown> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let proactiveTimer: ReturnType<typeof setTimeout> | undefined;
+let activeVaultTab = 'all';
+let canvasHud: JarvisCanvas | null = null;
 
 const actionRequests = new Map<string, { resolve: (result: any) => void; timer: ReturnType<typeof setTimeout> }>();
 
@@ -196,6 +211,17 @@ app.innerHTML = `
 
   <div id="notice" class="toast" role="status" aria-live="polite"></div>
 
+  <aside id="proactive-card" class="proactive-card" role="status" aria-live="polite">
+    <div class="proactive-head">
+      <span id="proactive-title" class="proactive-title">Proactive Jarvis</span>
+    </div>
+    <div id="proactive-msg" class="proactive-msg"></div>
+    <div class="proactive-actions">
+      <button type="button" id="proactive-dismiss">Dismiss</button>
+      <button type="button" id="proactive-cta" class="primary">Open</button>
+    </div>
+  </aside>
+
   <dialog id="settings-panel" aria-label="Settings">
     <div class="sheet-handle" aria-hidden="true"></div>
     <form method="dialog" class="dialog-heading"><h2>Settings</h2><button aria-label="Close settings" value="close">${ICONS.close}</button></form>
@@ -268,7 +294,8 @@ app.innerHTML = `
 
     <details>
       <summary>Jarvis Pro</summary>
-      <p class="muted">Wake word "Hey Jarvis", Busy Mode, reminders, notes, notification reading, weather, daily briefing and fingerprint lock.</p>
+      <p class="muted">Autopilot, Interactive Canvas, Proactive Brain, Super-Memory Vault, Busy Mode, reminders, notes, weather &amp; daily briefing.</p>
+      <label class="check"><input id="proactive-toggle" type="checkbox" checked> Proactive Brain (smart battery, audio &amp; urgent alerts)</label>
       <p class="muted" id="pro-status"></p>
       <div class="button-row"><button id="pro-settings" class="primary">Open Jarvis Pro settings</button></div>
     </details>
@@ -283,13 +310,34 @@ app.innerHTML = `
     </details>
   </dialog>
 
-  <dialog id="memory-dialog" aria-label="Memory">
+  <dialog id="memory-dialog" aria-label="Memory & Knowledge Vault">
     <div class="sheet-handle" aria-hidden="true"></div>
-    <form method="dialog" class="dialog-heading"><h2>Memory</h2><button aria-label="Close memory" value="close">${ICONS.close}</button></form>
-    <p class="muted">Things Jarvis remembers about you. Stored privately on this device.</p>
-    <div class="memory-add"><input id="memory-input-2" maxlength="240" placeholder="Add a fact or preference"><button id="memory-add-2">Remember</button></div>
+    <form method="dialog" class="dialog-heading"><h2>Memory &amp; Vault</h2><button aria-label="Close memory" value="close">${ICONS.close}</button></form>
+    <div id="vault-tabs" class="vault-tabs" role="tablist" aria-label="Memory categories">
+      <button type="button" class="vault-tab active" data-cat="all">All</button>
+      <button type="button" class="vault-tab" data-cat="finance">Finance</button>
+      <button type="button" class="vault-tab" data-cat="study">Study</button>
+      <button type="button" class="vault-tab" data-cat="people">People</button>
+      <button type="button" class="vault-tab" data-cat="promises">Promises</button>
+      <button type="button" class="vault-tab" data-cat="facts">Quick Facts</button>
+    </div>
+    <div id="vault-summary" class="vault-summary" hidden></div>
+    <div class="memory-add"><input id="memory-input-2" maxlength="240" placeholder="Add a fact, expense, study chapter or promise"><button id="memory-add-2">Save</button></div>
     <ul id="memory-list-2" class="memory-list"></ul>
     <p id="memory-status" class="muted" role="status"></p>
+  </dialog>
+
+  <dialog id="canvas-dialog" aria-label="Jarvis Interactive Canvas">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <form method="dialog" class="dialog-heading">
+      <div class="canvas-head-left">
+        <h2 id="canvas-title">Jarvis Canvas</h2>
+        <span id="canvas-badge" class="pill">LAB</span>
+      </div>
+      <button aria-label="Close canvas" value="close">${ICONS.close}</button>
+    </form>
+    <div id="canvas-toolbar" class="canvas-toolbar"></div>
+    <div id="canvas-body" class="canvas-body"></div>
   </dialog>
 `;
 
@@ -329,7 +377,7 @@ function providerName(provider?: string, model?: string): string {
   if (p === 'gemini') return 'Google Gemini';
   const m = (model || '').toLowerCase();
   if (m.startsWith('grok')) return 'xAI Grok';
-  if (m.startsWith('llama') || m.startsWith('meta-llama/') || m.startsWith('qwen') || m.startsWith('deepseek') || m.startsWith('mixtral')) return 'Groq';
+  if (m.startsWith('llama') || m.startsWith('meta-llama/') || m.startsWith('qwen') || m.startsWith('deepseek') || m.startsWith('mixtral') || m.startsWith('openai/') || m.startsWith('moonshotai/') || m.startsWith('gemma')) return 'Groq';
   return 'Google Gemini';
 }
 
@@ -352,21 +400,23 @@ function isModelForProvider(provider: 'grok' | 'groq' | 'gemini', model: string)
 
 function renderMemory() {
   const facts = state.memory || [];
-  el('memory-count').textContent = String(facts.length);
+  const vault = state.vault || [];
+  const totalCount = facts.length + vault.length;
+  el('memory-count').textContent = String(totalCount);
   const inlineCount = document.getElementById('memory-count-inline');
-  if (inlineCount) inlineCount.textContent = String(facts.length);
+  if (inlineCount) inlineCount.textContent = String(totalCount);
   const badge = el('memory-badge');
-  badge.textContent = String(facts.length);
-  for (const id of ['memory-list', 'memory-list-2']) {
-    const list = el(id);
-    list.replaceChildren();
-    if (!facts.length) {
-      const empty = document.createElement('li');
-      empty.className = 'muted';
-      empty.textContent = 'Nothing remembered yet.';
-      list.appendChild(empty);
-      continue;
-    }
+  badge.textContent = String(totalCount);
+
+  // Settings quick facts list
+  const settingsList = el('memory-list');
+  settingsList.replaceChildren();
+  if (!facts.length) {
+    const empty = document.createElement('li');
+    empty.className = 'muted';
+    empty.textContent = 'Nothing remembered yet.';
+    settingsList.appendChild(empty);
+  } else {
     for (const fact of facts) {
       const item = document.createElement('li');
       const text = document.createElement('span');
@@ -376,8 +426,100 @@ function renderMemory() {
       remove.setAttribute('aria-label', `Forget: ${fact.text}`);
       remove.onclick = () => bridge?.deleteFact(fact.id);
       item.append(text, remove);
-      list.appendChild(item);
+      settingsList.appendChild(item);
     }
+  }
+
+  // Memory & Knowledge Vault dialog list (filtered by activeVaultTab)
+  const list2 = el('memory-list-2');
+  const summaryEl = el('vault-summary');
+  list2.replaceChildren();
+  const filteredVault = activeVaultTab === 'facts' ? []
+    : activeVaultTab === 'all' ? [...vault].reverse()
+    : [...vault].reverse().filter(v => (v.category || 'general') === activeVaultTab);
+  const showFacts = activeVaultTab === 'all' || activeVaultTab === 'facts';
+
+  if (activeVaultTab === 'finance') {
+    const total = filteredVault.reduce((s, r) => s + (typeof r.amount === 'number' ? r.amount : 0), 0);
+    const lent = filteredVault.filter(r => r.direction === 'lent').reduce((s, r) => s + (r.amount || 0), 0);
+    const spent = filteredVault.filter(r => r.direction === 'spent').reduce((s, r) => s + (r.amount || 0), 0);
+    if (filteredVault.length > 0 && total > 0) {
+      summaryEl.hidden = false;
+      summaryEl.textContent = `Finance Vault · ${filteredVault.length} records · Total ₹${Math.round(total)}${lent > 0 ? ` · Lent ₹${Math.round(lent)}` : ''}${spent > 0 ? ` · Spent ₹${Math.round(spent)}` : ''}`;
+    } else {
+      summaryEl.hidden = true;
+    }
+  } else {
+    summaryEl.hidden = true;
+  }
+
+  for (const rec of filteredVault) {
+    const item = document.createElement('li');
+    if (rec.status === 'done' || rec.status === 'settled') item.className = 'vault-item-done';
+    const mainCol = document.createElement('div');
+    mainCol.className = 'vault-item-main';
+    const top = document.createElement('div');
+    top.className = 'vault-item-top';
+    const cat = document.createElement('span');
+    cat.className = 'vault-cat-badge';
+    cat.textContent = rec.category || 'general';
+    top.appendChild(cat);
+    if (typeof rec.amount === 'number') {
+      const amt = document.createElement('span');
+      amt.className = 'vault-amt-badge';
+      amt.textContent = `₹${Math.round(rec.amount)}${rec.direction ? ` · ${rec.direction}` : ''}`;
+      top.appendChild(amt);
+    }
+    const title = document.createElement('div');
+    title.className = 'vault-item-title';
+    title.textContent = rec.person ? `${rec.person} — ${rec.title}` : rec.title;
+    mainCol.append(top, title);
+    if (rec.detail && rec.detail !== rec.title) {
+      const sub = document.createElement('div');
+      sub.className = 'vault-item-sub';
+      sub.textContent = rec.detail;
+      mainCol.appendChild(sub);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'vault-item-actions';
+    const toggle = document.createElement('button');
+    toggle.className = 'vault-check-btn';
+    toggle.textContent = (rec.status === 'done' || rec.status === 'settled') ? '↺' : '✓';
+    toggle.setAttribute('aria-label', 'Toggle status');
+    toggle.onclick = () => {
+      const nextStatus = (rec.status === 'done' || rec.status === 'settled') ? 'open' : (rec.category === 'finance' ? 'settled' : 'done');
+      bridge?.toggleVaultStatus?.(rec.id, nextStatus);
+    };
+    const del = document.createElement('button');
+    del.innerHTML = ICONS.close;
+    del.setAttribute('aria-label', `Delete ${rec.title}`);
+    del.onclick = () => bridge?.deleteVaultItem?.(rec.id);
+    actions.append(toggle, del);
+    item.append(mainCol, actions);
+    list2.appendChild(item);
+  }
+
+  if (showFacts) {
+    for (const fact of facts) {
+      const item = document.createElement('li');
+      const text = document.createElement('span');
+      text.textContent = fact.text;
+      const remove = document.createElement('button');
+      remove.innerHTML = ICONS.close;
+      remove.setAttribute('aria-label', `Forget: ${fact.text}`);
+      remove.onclick = () => bridge?.deleteFact(fact.id);
+      item.append(text, remove);
+      list2.appendChild(item);
+    }
+  }
+
+  if (!list2.childElementCount) {
+    const empty = document.createElement('li');
+    empty.className = 'muted';
+    empty.textContent = activeVaultTab === 'all'
+      ? 'Nothing saved yet. Tell Jarvis any fact, expense, study chapter or promise!'
+      : `No entries in ${activeVaultTab} yet.`;
+    list2.appendChild(empty);
   }
 }
 
@@ -417,6 +559,7 @@ function refreshSettings() {
   el<HTMLSelectElement>('quality').value = state.quality;
   el<HTMLSelectElement>('language').value = state.language;
   el<HTMLInputElement>('spoken').checked = state.spokenReplies === true;
+  el<HTMLInputElement>('proactive-toggle').checked = state.pro?.proactiveMode !== false;
   el<HTMLSelectElement>('text-size').value = String(state.textScale || 100);
   el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · com.myraa.mobile`.trim();
   refreshKeyStatus();
@@ -534,9 +677,18 @@ window.MyraaEvents = event => {
     vibe(6);
     return;
   }
+  if (event.type === 'canvas' && event.payload) {
+    vibe([10, 28, 10]);
+    canvasHud?.open(event.payload as Partial<CanvasPayload>);
+    return;
+  }
+  if (event.type === 'proactive-alert') {
+    showProactiveAlert(event);
+    return;
+  }
   if (event.type === 'tool-result') {
     const result = event.result || {};
-    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed'].includes(result.status);
+    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'vault_saved', 'vault_updated', 'proactive_changed'].includes(result.status);
     if (!good && result.message) toast(result.message, 3400);
     return;
   }
@@ -816,11 +968,65 @@ el('android-settings').onclick = () => bridge?.openSettings();
 el('floating-settings').onclick = () => bridge?.openFloatingSettings();
 
 el('memory-add').onclick = () => { remember(el<HTMLInputElement>('memory-input').value); el<HTMLInputElement>('memory-input').value = ''; };
-el('memory-add-2').onclick = () => { remember(el<HTMLInputElement>('memory-input-2').value); el<HTMLInputElement>('memory-input-2').value = ''; };
-for (const id of ['memory-input', 'memory-input-2']) {
-  el<HTMLInputElement>(id).addEventListener('keydown', event => {
-    if ((event as KeyboardEvent).key === 'Enter') { event.preventDefault(); remember(el<HTMLInputElement>(id).value); el<HTMLInputElement>(id).value = ''; }
-  });
+function saveMemoryOrVault(raw: string) {
+  const clean = raw.trim();
+  if (!clean) return;
+  if (activeVaultTab !== 'all' && activeVaultTab !== 'facts' && bridge?.saveVaultItem) {
+    const amountMatch = /(?:₹|rs\.?\s*|টাকা\s*)(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:টাকা|rs|inr)/i.exec(clean);
+    const amount = amountMatch ? Number(amountMatch[1] || amountMatch[2]) : undefined;
+    const payload: Record<string, unknown> = { category: activeVaultTab, title: clean, detail: clean };
+    if (amount !== undefined && !Number.isNaN(amount)) payload.amount = amount;
+    bridge.saveVaultItem(JSON.stringify(payload));
+    return;
+  }
+  remember(clean);
+}
+el('memory-add-2').onclick = () => { saveMemoryOrVault(el<HTMLInputElement>('memory-input-2').value); el<HTMLInputElement>('memory-input-2').value = ''; };
+el<HTMLInputElement>('memory-input').addEventListener('keydown', event => {
+  if ((event as KeyboardEvent).key === 'Enter') { event.preventDefault(); remember(el<HTMLInputElement>('memory-input').value); el<HTMLInputElement>('memory-input').value = ''; }
+});
+el<HTMLInputElement>('memory-input-2').addEventListener('keydown', event => {
+  if ((event as KeyboardEvent).key === 'Enter') { event.preventDefault(); saveMemoryOrVault(el<HTMLInputElement>('memory-input-2').value); el<HTMLInputElement>('memory-input-2').value = ''; }
+});
+for (const tab of document.querySelectorAll<HTMLButtonElement>('#vault-tabs .vault-tab')) {
+  tab.onclick = () => {
+    activeVaultTab = tab.dataset.cat || 'all';
+    for (const t of document.querySelectorAll<HTMLButtonElement>('#vault-tabs .vault-tab')) {
+      t.classList.toggle('active', t === tab);
+    }
+    renderMemory();
+  };
+}
+el<HTMLInputElement>('proactive-toggle').addEventListener('change', () => {
+  const on = el<HTMLInputElement>('proactive-toggle').checked;
+  bridge?.setProactiveMode?.(on);
+  toast(on ? 'Proactive Brain enabled.' : 'Proactive Brain paused.', 2000);
+});
+function showProactiveAlert(ev: { title?: string; message?: string; ctaAction?: string; ctaLabel?: string }) {
+  const card = el('proactive-card');
+  el('proactive-title').textContent = ev.title || 'Proactive Jarvis';
+  el('proactive-msg').textContent = ev.message || '';
+  const cta = el('proactive-cta');
+  cta.textContent = ev.ctaLabel || 'Open';
+  cta.onclick = () => {
+    card.classList.remove('show');
+    clearTimeout(proactiveTimer);
+    if (ev.ctaAction === 'battery') {
+      void runMobileAction('mobile_action', { action: 'open_settings_panel', panel: 'battery' });
+    } else if (ev.ctaAction === 'read_notifications') {
+      void runMobileAction('mobile_action', { action: 'read_notifications', limit: 5 });
+    } else if (ev.ctaAction === 'play_music') {
+      void runMobileAction('mobile_action', { action: 'open_app', app: 'spotify' });
+    }
+  };
+  el('proactive-dismiss').onclick = () => {
+    card.classList.remove('show');
+    clearTimeout(proactiveTimer);
+  };
+  card.classList.add('show');
+  vibe([10, 35, 10]);
+  clearTimeout(proactiveTimer);
+  proactiveTimer = setTimeout(() => card.classList.remove('show'), 10000);
 }
 el('memory-clear').onclick = () => { if (confirm('Forget every remembered fact?')) bridge?.clearMemory(); };
 
@@ -924,10 +1130,14 @@ applyVoiceVolume(currentVoiceVolume(), false);
 const reduceMotion = localStorage.getItem(MOTION_KEY) === 'true';
 el<HTMLInputElement>('reduce-motion').checked = reduceMotion;
 document.documentElement.dataset.motion = reduceMotion ? 'reduced' : 'full';
+canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
+  onCopy: text => { bridge?.copyText(text); toast('Copied to clipboard.', 1800); },
+  onShare: text => { bridge?.shareText(text); },
+});
 refreshSettings();
 initOrb();
 {
-  const pro = (state as any).pro;
-  if (pro) el('pro-status').textContent = `Wake word: ${pro.wakeWord ? 'on' : 'off'} · Busy Mode: ${pro.busyMode ? (pro.busyAutoReply ? 'on (auto-reply)' : 'on') : 'off'} · Notifications: ${pro.notificationAccess ? 'on' : 'off'} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;
+  const pro = state.pro;
+  if (pro) el('pro-status').textContent = `Wake word: ${pro.wakeWord ? 'on' : 'off'} · Proactive: ${pro.proactiveMode !== false ? 'on' : 'off'} · Busy Mode: ${pro.busyMode ? (pro.busyAutoReply ? 'on (auto-reply)' : 'on') : 'off'} · Vault: ${pro.vaultCount ?? 0} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;
 }
 setTimeout(autoVoice, 900);

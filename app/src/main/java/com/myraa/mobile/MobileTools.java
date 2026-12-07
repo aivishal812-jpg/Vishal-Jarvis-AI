@@ -119,15 +119,16 @@ public final class MobileTools {
           .put("set_reminder").put("list_reminders").put("cancel_reminder").put("save_note").put("list_notes").put("delete_note")
           .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
           .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification").put("lock_screen")
-          .put("research_knowledge").put("read_screen").put("install_app"),
+          .put("research_knowledge").put("read_screen").put("install_app")
+          .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control"),
           "description", "Which Android action to perform."),
         "app", json("type", "STRING", "description", "For install_app: the name of the app to download/install from Google Play Store (e.g. Instagram, Spotify, Telegram, Flipkart). For send_message: whatsapp (default if user didn't specify), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: spotify, youtube_music, youtube, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise."),
         "url", json("type", "STRING", "description", "A complete https:// page address explicitly given or implied by the user. Used by open_url (to launch browser) or read_screen (to read and summarize a webpage internally without opening a browser)."),
-        "query", json("type", "STRING", "description", "For research_knowledge: the person, topic, question, live news/score, currency rate, or math/percentage/unit conversion to look up internally inside Jarvis's brain. For play_media: the song, album, artist, video or channel. For search_youtube and search_web: the exact search text."),
+        "query", json("type", "STRING", "description", "For research_knowledge: the person, topic, question, live news/score, currency rate, or math/percentage/unit conversion to look up internally inside Jarvis's brain. For vault_query: search terms. For play_media: the song, album, artist, video or channel. For search_youtube and search_web: the exact search text."),
         "recipient", json("type", "STRING", "description", "Whom to call or message: a saved contact name exactly as the user said it (or the exact chosen name after needs_disambiguation), a full phone number with country code, or the exact @username for Telegram, Instagram or Messenger. Contacts are resolved locally on the device. Used by call and send_message."),
         "sim", json("type", "STRING", "description", "Optional SIM slot, \"1\" or \"2\". Omit to use Android's default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2."),
-        "confirm", json("type", "BOOLEAN", "description", "Optional for send_message: omit or true to send immediately in one step; pass false only if the user explicitly asked for a draft without sending."),
-        "enabled", json("type", "BOOLEAN", "description", "For set_flashlight: true turns the flashlight on, false turns it off. For set_busy_mode: true turns Busy Mode on, false turns Busy Mode off."),
+        "confirm", json("type", "BOOLEAN", "description", "Optional for send_message: omit or true to send immediately in one step; pass false only if the user explicitly asked for a draft without sending. For screen_action: true only if the user explicitly confirmed a sensitive/payment tap."),
+        "enabled", json("type", "BOOLEAN", "description", "For set_flashlight, set_busy_mode, or proactive_control: true turns on, false turns off."),
         "autoReply", json("type", "BOOLEAN", "description", "Optional for set_busy_mode: true enables automatic background replies to incoming personal messages while in Busy Mode."),
         "panel", json("type", "STRING", "enum", new JSONArray()
           .put("wifi").put("bluetooth").put("sound").put("display").put("battery").put("location")
@@ -137,13 +138,13 @@ public final class MobileTools {
         "minute", json("type", "INTEGER", "description", "Alarm minute, 0-59. Only for set_alarm."),
         "seconds", json("type", "INTEGER", "description", "Timer length in seconds, 1-86400. Only for set_timer."),
         "label", json("type", "STRING", "description", "Short label for an alarm or timer."),
-        "title", json("type", "STRING", "description", "Calendar event title. Only for create_event."),
+        "title", json("type", "STRING", "description", "Calendar event title, Jarvis Canvas HUD title (open_canvas), or Knowledge Vault record title (vault_save)."),
         "beginTime", json("type", "NUMBER", "description", "Event start as Unix epoch milliseconds in the device's time zone. Only for create_event."),
         "endTime", json("type", "NUMBER", "description", "Event end as Unix epoch milliseconds. Defaults to one hour after the start. Only for create_event."),
         "location", json("type", "STRING", "description", "Optional place for a calendar event."),
         "description", json("type", "STRING", "description", "Optional notes for a calendar event."),
         "destination", json("type", "STRING", "description", "Place or address to show in Maps. Only for navigate_to."),
-        "text", json("type", "STRING", "description", "The exact text: the full message body for send_message or reply_notification (can be a full-length detailed essay, formal email, or complete verified multi-line code program up to 16000 chars — NEVER shorten or summarize requested essays, emails, or code), custom auto-reply message for set_busy_mode, the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel."),
+        "text", json("type", "STRING", "description", "The exact text: full message body for send_message or reply_notification (up to 16000 chars), custom auto-reply message for set_busy_mode, text to share/copy/note/remind, text to type for screen_action(type), detail for vault_save, or code/HTML content for open_canvas."),
         "atTime", json("type", "NUMBER", "description", "For set_reminder: when it should fire, as Unix epoch milliseconds computed from the local time above. Use either atTime or inMinutes."),
         "inMinutes", json("type", "INTEGER", "description", "For set_reminder: fire this many minutes from now (1-525600)."),
         "repeat", json("type", "STRING", "enum", new JSONArray().put("none").put("daily").put("weekly"), "description", "For set_reminder: repeat schedule. Default none."),
@@ -155,8 +156,26 @@ public final class MobileTools {
         "command", json("type", "STRING", "enum", new JSONArray().put("play_pause").put("next").put("previous"),
           "description", "Media key to send. Only for media_control."),
         "level", json("type", "INTEGER", "description", "Target media volume as a percentage, 0-100. Only for set_volume."),
-        "direction", json("type", "STRING", "enum", new JSONArray().put("up").put("down"),
-          "description", "Raise or lower media volume by one step. Only for set_volume when level is absent.")
+        "direction", json("type", "STRING", "description", "For set_volume: 'up' or 'down'. For vault_save finance records: 'lent', 'borrowed', 'spent', or 'received'."),
+        "operation", json("type", "STRING", "enum", new JSONArray().put("inspect").put("tap").put("type").put("scroll_down").put("scroll_up").put("back").put("stop"),
+          "description", "For screen_action (Autopilot): inspect visible interactive elements, tap a button/item, type into an input box, scroll_down, scroll_up, go back, or stop Autopilot."),
+        "target", json("type", "STRING", "description", "For screen_action(tap/type): visible button label or input box hint to target."),
+        "elementIndex", json("type", "INTEGER", "description", "For screen_action(tap): exact element index returned by screen_action(inspect)."),
+        "submit", json("type", "BOOLEAN", "description", "For screen_action(type): true presses IME Search/Enter after typing (default true)."),
+        "kind", json("type", "STRING", "enum", new JSONArray().put("code").put("html").put("flashcards").put("quiz").put("chart"),
+          "description", "For open_canvas: 'code' (syntax-highlighted code card), 'html' (live runnable HTML/CSS/JS preview + code), 'flashcards' (flip study cards), 'quiz' (interactive MCQ drill), or 'chart' (bar/line/donut visual chart)."),
+        "language", json("type", "STRING", "description", "For open_canvas(code): programming language name (e.g. python, java, javascript, html, cpp, sql)."),
+        "items", json("type", "STRING", "description", "For open_canvas(flashcards/quiz/chart): JSON array string. Flashcards: [{\"front\":\"...\",\"back\":\"...\"}]. Quiz: [{\"q\":\"...\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explain\":\"...\"}]. Chart: [{\"label\":\"...\",\"value\":123}]."),
+        "category", json("type", "STRING", "enum", new JSONArray().put("finance").put("study").put("people").put("promises").put("dates").put("preferences").put("general").put("all"),
+          "description", "For vault_save / vault_query: category in Super-Memory Knowledge Vault."),
+        "person", json("type", "STRING", "description", "For vault_save / vault_query: associated person's name (e.g. 'Rahul', 'রাহুল')."),
+        "amount", json("type", "NUMBER", "description", "For vault_save(finance): numeric monetary amount (e.g. 500)."),
+        "status", json("type", "STRING", "enum", new JSONArray().put("open").put("done").put("settled").put("all"),
+          "description", "For vault_save / vault_query / vault_update: record status."),
+        "vaultId", json("type", "STRING", "description", "For vault_update: the id (e.g. v-abc1234) returned by vault_query."),
+        "delete", json("type", "BOOLEAN", "description", "For vault_update: true deletes the vault record permanently."),
+        "mode", json("type", "STRING", "enum", new JSONArray().put("status").put("toggle"),
+          "description", "For proactive_control: 'status' returns battery, urgent messages, reminders & open vault items; 'toggle' turns Proactive Brain on/off.")
       ),
       new String[] { "action" });
     tools.put(action);
@@ -217,6 +236,11 @@ public final class MobileTools {
     prompt.append("Calendar: read_calendar with days. Weather: get_weather (omit city for home city). 'Good morning / brief me' uses daily_briefing. ");
     prompt.append("'Find my phone' uses ring_phone. 'Open Jarvis settings' uses open_jarvis_settings. ");
     prompt.append("If the user attached a photo, describe, read, translate, solve or calculate from it directly.\n");
+    prompt.append("\n## Jarvis Next-Gen Superpowers (Autopilot, Interactive Canvas, Super-Memory Vault, Proactive Brain)\n");
+    prompt.append("1. AUTONOMOUS PHONE AGENT (screen_action / Autopilot Mission Mode): When the user gives a multi-step goal inside another app (e.g. 'Flipkart-এ ১৫ হাজার টাকার নিচে ফোন খোঁজো', 'YouTube-এ Physics Wallah খুলে প্রথম ভিডিওটা চালাও', 'নিচে স্ক্রল করো', 'ওই বাটনে ট্যাপ করো'), run a fast See→Think→Act loop: open_app -> screen_action(operation='inspect') -> screen_action(operation='type' / 'tap' / 'scroll_down') -> inspect again to verify. NEVER auto-confirm payments, purchases, UPI PINs, or account deletions: if screen_action returns confirmation_required, stop immediately and ask the user.\n");
+    prompt.append("2. LIVE INTERACTIVE HUD & CODE/VISUAL LAB (open_canvas): Whenever the user asks to show/run code, build an HTML/CSS/JS mini-app or webpage preview, study with interactive flashcards, take a quiz/MCQ test, or visualize numbers/budget/data as a chart, ALWAYS call action='open_canvas' with the full verified code/HTML (kind='code' or 'html') or structured JSON items (kind='flashcards', 'quiz', or 'chart') so it opens live in Jarvis's liquid-glass Canvas HUD, then confirm briefly by voice.\n");
+    prompt.append("3. SUPER-MEMORY KNOWLEDGE VAULT (vault_save, vault_query, vault_update): Use the Vault for structured personal tracking—money lent/borrowed/spent (category='finance', person, amount, direction='lent'|'borrowed'|'spent'|'received'), study chapters/syllabus progress (category='study'), promises/commitments (category='promises'), people details (category='people'), and important dates (category='dates'). Whenever the user asks 'গত মাসে কাকে কত টাকা দিয়েছিলাম?' or 'ফিজিক্সের কোন চ্যাপ্টার বাকি?', ALWAYS call vault_query first and report exact numbers and items!\n");
+    prompt.append("4. PROACTIVE BRAIN (proactive_control): Call action='proactive_control' with mode='status' when the user asks for urgent updates/situational check, or mode='toggle' with enabled=true/false when they ask to turn Proactive Mode on or off.\n");
     prompt.append("\n## Hard limits\n");
     prompt.append("Wi-Fi, Bluetooth, mobile data and similar switches open as system panels because Android forbids apps from changing them silently. ");
     prompt.append("When asked to read what is on screen, use action='read_screen' (which uses the Accessibility service if enabled). You cannot read arbitrary closed device files. ");
@@ -255,6 +279,9 @@ public final class MobileTools {
     prompt.append("- Call: action='call', recipient=<exact spoken name/number> (default SIM unless SIM 1/2 spoken)\n");
     prompt.append("- Message (one step, default app='whatsapp'): action='send_message', recipient=<exact spoken name/number>, text=<full message>, app='whatsapp'|'sms'|'telegram'|'instagram'|'messenger'. If needs_disambiguation, ask ONE short question naming only data.candidates.\n");
     prompt.append("- Controls: set_flashlight(enabled), set_alarm(hour,minute), set_timer(seconds), set_reminder(text,inMinutes|atTime), save_note(text), copy_text(text), share_text(text), lock_screen, open_settings_panel(panel='home'|'wifi'|...), get_weather(city), read_notifications, set_busy_mode(enabled,autoReply,text), reply_notification(text), daily_briefing, ring_phone, device_status.\n");
+    prompt.append("- Autopilot (multi-step app control): screen_action(operation='inspect'|'tap'|'type'|'scroll_down'|'scroll_up'|'back'|'stop', target, text, elementIndex). Never bypass payment/delete confirmation_required.\n");
+    prompt.append("- Live Interactive HUD Canvas: open_canvas(kind='code'|'html'|'flashcards'|'quiz'|'chart', title, language, text, items) for runnable HTML previews, syntax-highlighted code, flashcards, MCQ quizzes, or charts.\n");
+    prompt.append("- Super-Memory Vault (finance/study/people/promises/dates): vault_save(category,title,text,person,amount,direction), vault_query(query,category,person,status), vault_update(vaultId,status,delete). Proactive digest/toggle: proactive_control(mode='status'|'toggle', enabled).\n");
     prompt.append("- Save durable personal facts proactively with remember_fact(fact).\n");
     prompt.append("## Master Writing, Email & Self-Verified Coding\n");
     prompt.append("- WRITING & EMAILS: When asked to write an essay, biography, article, letter, or formal Gmail (e.g. on Dr. B. R. Ambedkar) and send via WhatsApp/SMS or copy/save, write a comprehensive, well-structured piece (250–600 words with Title/Subject, organized paragraphs, accurate facts, proper sign-off) and put the ENTIRE complete text into send_message's `text` parameter — NEVER shorten it to 1–2 sentences! Keep only your spoken confirmation short.\n");
@@ -325,24 +352,25 @@ public final class MobileTools {
       .put("set_reminder").put("list_reminders").put("cancel_reminder").put("save_note").put("list_notes").put("delete_note")
       .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
       .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification").put("lock_screen")
-      .put("research_knowledge").put("read_screen").put("install_app");
+      .put("research_knowledge").put("read_screen").put("install_app")
+      .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control");
     JSONObject props = json(
       "action", json("type", "string", "enum", actions, "description", "Android action to run."),
       "app", json("type", "string", "description", "App name (open_app/install_app), chat app (whatsapp/sms/telegram/instagram/messenger), or player (spotify/youtube_music/youtube)."),
       "url", json("type", "string", "description", "https:// URL for open_url or read_screen."),
-      "query", json("type", "string", "description", "Search/research query or song/artist for play_media."),
+      "query", json("type", "string", "description", "Search/research/vault query or song/artist for play_media."),
       "recipient", json("type", "string", "description", "Exact spoken contact name, phone number, or @username."),
-      "text", json("type", "string", "description", "Full message body (including complete detailed essays, formal emails, or full verified code), note, reminder, copy/share text, or auto-reply."),
+      "text", json("type", "string", "description", "Full message body (essays, emails, verified code), note, reminder, copy/share text, screen_action type text, vault detail, or open_canvas code/HTML."),
       "sim", json("type", "string", "description", "Optional SIM '1' or '2'."),
-      "confirm", json("type", "boolean", "description", "Send directly (default true); false only for draft."),
-      "enabled", json("type", "boolean", "description", "On/off for set_flashlight or set_busy_mode."),
+      "confirm", json("type", "boolean", "description", "Send directly (default true); false only for draft; true only for explicit sensitive tap confirmation."),
+      "enabled", json("type", "boolean", "description", "On/off for set_flashlight, set_busy_mode, or proactive_control."),
       "autoReply", json("type", "boolean", "description", "Enable auto-reply in set_busy_mode."),
       "panel", json("type", "string", "description", "System panel: home, wifi, bluetooth, sound, display, battery, location, apps, notifications, data, airplane, accessibility, nfc."),
       "hour", json("type", "integer", "description", "Alarm hour 0-23."),
       "minute", json("type", "integer", "description", "Alarm minute 0-59."),
       "seconds", json("type", "integer", "description", "Timer seconds."),
       "label", json("type", "string", "description", "Alarm or timer label."),
-      "title", json("type", "string", "description", "Calendar event title."),
+      "title", json("type", "string", "description", "Event, Canvas HUD, or Vault record title."),
       "beginTime", json("type", "number", "description", "Event start epoch ms."),
       "endTime", json("type", "number", "description", "Event end epoch ms."),
       "location", json("type", "string", "description", "Event location."),
@@ -358,7 +386,21 @@ public final class MobileTools {
       "limit", json("type", "integer", "description", "Notification count (1-20)."),
       "command", json("type", "string", "description", "Media key: play_pause, next, previous."),
       "level", json("type", "integer", "description", "Volume 0-100."),
-      "direction", json("type", "string", "description", "Volume step: up or down.")
+      "direction", json("type", "string", "description", "Volume step (up/down) or finance direction (lent/borrowed/spent/received)."),
+      "operation", json("type", "string", "description", "Autopilot screen_action: inspect, tap, type, scroll_down, scroll_up, back, stop."),
+      "target", json("type", "string", "description", "Visible button/input label for screen_action."),
+      "elementIndex", json("type", "integer", "description", "Element index from screen_action(inspect)."),
+      "submit", json("type", "boolean", "description", "Press Enter/Search after screen_action(type)."),
+      "kind", json("type", "string", "description", "Canvas HUD kind: code, html, flashcards, quiz, chart."),
+      "language", json("type", "string", "description", "Code language for open_canvas."),
+      "items", json("type", "string", "description", "JSON array string for flashcards, quiz, or chart in open_canvas."),
+      "category", json("type", "string", "description", "Vault category: finance, study, people, promises, dates, preferences, general, all."),
+      "person", json("type", "string", "description", "Person name for vault_save/vault_query."),
+      "amount", json("type", "number", "description", "Money amount for vault_save(finance)."),
+      "status", json("type", "string", "description", "Vault status: open, done, settled, all."),
+      "vaultId", json("type", "string", "description", "Vault record id for vault_update."),
+      "delete", json("type", "boolean", "description", "True to delete record in vault_update."),
+      "mode", json("type", "string", "description", "For proactive_control: status or toggle.")
     );
     try {
       tools.put(new JSONObject().put("type", "function").put("function", json(

@@ -9,7 +9,7 @@ import java.util.UUID;
 /** Quick voice notes ("note this down…"), separate from the 30 long-term memory facts. */
 final class NoteStore {
   static final String KEY = "pro.notes";
-  static final int MAX = 200, MAX_CHARS = 1000;
+  static final int MAX = 200, MAX_CHARS = 12000;
   static synchronized JSONArray all(Context c) {
     try { return new JSONArray(JarvisPrefs.get(c).getString(KEY, "[]")); } catch (JSONException e) { return new JSONArray(); }
   }

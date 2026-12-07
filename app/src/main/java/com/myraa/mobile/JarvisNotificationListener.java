@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -163,11 +164,12 @@ public final class JarvisNotificationListener extends NotificationListenerServic
       }
     }
 
+    boolean urgent = !secret && isUrgentNotification(sbn.getPackageName(), title, safeBody, isCall, replyTarget != null);
     JSONObject item = new JSONObject();
     try {
       item.put("app", appLabel).put("package", sbn.getPackageName()).put("title", cut(title, 120))
         .put("text", cut(safeBody, 400)).put("at", sbn.getPostTime()).put("key", sbn.getKey())
-        .put("canReply", replyTarget != null);
+        .put("canReply", replyTarget != null).put("urgent", urgent);
     } catch (Exception ignored) { return; }
     synchronized (RECENT) {
       Iterator<JSONObject> it = RECENT.iterator();
@@ -277,8 +279,13 @@ public final class JarvisNotificationListener extends NotificationListenerServic
       BeepMuter.unmuteNow();
       String lang = JarvisPrefs.get(this).getString("language", "bn-IN");
       tts.setLanguage(Locale.forLanguageTag(lang));
+      tts.setSpeechRate(1.12f);
+      Bundle params = new Bundle();
+      int vol = JarvisPrefs.get(this).getInt("voiceVolume", 165);
+      params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, vol <= 0 ? 0f : Math.min(1.0f, vol / 100f));
+      params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
       String limited = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength()));
-      tts.speak(limited, TextToSpeech.QUEUE_ADD, null, "busy-announce-" + SystemClock.elapsedRealtime());
+      tts.speak(limited, TextToSpeech.QUEUE_ADD, params, "busy-announce-" + SystemClock.elapsedRealtime());
     });
   }
 
@@ -355,6 +362,34 @@ public final class JarvisNotificationListener extends NotificationListenerServic
     return (lower.contains("otp") || lower.contains("verification code") || lower.contains("one time password") || lower.contains("ওটিপি") || lower.contains("password"))
       && text.matches("(?s).*\\b\\d{4,8}\\b.*");
   }
+  static boolean isUrgentNotification(String pkg, String title, String body, boolean isCall, boolean canReply) {
+    if (isCall) return true;
+    String combined = ((title == null ? "" : title) + " " + (body == null ? "" : body)).toLowerCase(Locale.ROOT);
+    if (isNoiseOrSummary(title == null ? "" : title, body == null ? "" : body)) return false;
+    if (combined.matches(".*(?:%\\s*off|flat\\s+\\d+%|sale|offer|cashback|coupon|promo|subscribe|newsletter|ডিসকাউন্ট|অফার).*")) return false;
+    if (combined.matches(".*(?:urgent|emergency|asap|call me|missed call|important|help|জরুরি|দরকার|তাড়াতাড়ি|এখনই|কল করো|মিসড কল|जल्दी|जरूरी).*")) return true;
+    return canReply && MESSAGING_PACKAGES.contains(pkg) && !isLikelyGroupTitle(title);
+  }
+
+  /** Priority/urgent recent notifications only (filters out promos, OTPs, and noisy summaries). */
+  static JSONArray urgentRecent(int limit) {
+    JSONArray out = new JSONArray();
+    List<JSONObject> copy;
+    synchronized (RECENT) { copy = new ArrayList<>(RECENT); }
+    for (JSONObject item : copy) {
+      if (!item.optBoolean("urgent", false)) continue;
+      JSONObject view = new JSONObject();
+      try {
+        view.put("app", item.optString("app")).put("title", item.optString("title"))
+          .put("text", item.optString("text")).put("at", item.optLong("at"))
+          .put("canReply", item.optBoolean("canReply", false));
+      } catch (Exception ignored) {}
+      out.put(view);
+      if (out.length() >= limit) break;
+    }
+    return out;
+  }
+
   /** Most recent notifications, newest first, optionally filtered by app name. */
   static JSONArray recent(int limit, String appFilter) {
     String filter = appFilter == null ? "" : appFilter.trim().toLowerCase(Locale.ROOT);

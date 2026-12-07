@@ -26,7 +26,8 @@ final class ProActions {
   static final int CALENDAR_REQUEST = 94;
   static final String[] ACTIONS = { "set_reminder", "list_reminders", "cancel_reminder", "save_note", "list_notes", "delete_note",
     "read_notifications", "clear_notifications", "read_calendar", "get_weather", "daily_briefing", "ring_phone", "open_jarvis_settings",
-    "set_busy_mode", "reply_notification", "research_knowledge", "read_screen" };
+    "set_busy_mode", "reply_notification", "research_knowledge", "read_screen",
+    "screen_action", "open_canvas", "vault_save", "vault_query", "vault_update", "proactive_control" };
   private final Activity activity;
   private final Finisher done;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -63,8 +64,110 @@ final class ProActions {
       case "reply_notification": replyNotification(id, args); break;
       case "research_knowledge": researchKnowledge(id, args); break;
       case "read_screen": readScreen(id, args); break;
+      case "screen_action": screenAction(id, args); break;
+      case "open_canvas": openCanvas(id, args); break;
+      case "vault_save": vaultSave(id, args); break;
+      case "vault_query": vaultQuery(id, args); break;
+      case "vault_update": vaultUpdate(id, args); break;
+      case "proactive_control": proactiveControl(id, args); break;
       default: done.finish(id, "unsupported", "That Pro action is unavailable.", null);
     }
+  }
+
+  private void screenAction(String id, JSONObject args) {
+    JSONObject res = MessageAutomationService.executeScreenAction(args);
+    String st = res.optString("status", res.optBoolean("ok") ? "done" : "failed");
+    String msg = res.optString("message", "Screen action completed.");
+    done.finish(id, st, msg, res.optJSONObject("data") != null ? res.optJSONObject("data") : res);
+  }
+
+  private void openCanvas(String id, JSONObject args) throws Exception {
+    String kind = args.optString("kind", "code").trim().toLowerCase(Locale.ROOT);
+    if (!java.util.Arrays.asList("code", "html", "flashcards", "quiz", "chart").contains(kind)) kind = "code";
+    String title = args.optString("title", "").trim();
+    if (title.isEmpty()) {
+      title = "html".equals(kind) ? "Live Web Preview"
+        : "flashcards".equals(kind) ? "Study Flashcards"
+        : "quiz".equals(kind) ? "Interactive Quiz"
+        : "chart".equals(kind) ? "Visual Chart"
+        : "Code Lab";
+    }
+    String language = args.optString("language", "html".equals(kind) ? "html" : "text").trim();
+    String content = args.optString("content", args.optString("text", "")).trim();
+    String itemsRaw = args.optString("items", "").trim();
+    JSONArray itemsArr = null;
+    if (!itemsRaw.isEmpty()) {
+      try { itemsArr = new JSONArray(itemsRaw); } catch (Exception ignored) {}
+    } else if (args.optJSONArray("items") != null) {
+      itemsArr = args.optJSONArray("items");
+    }
+    if (("code".equals(kind) || "html".equals(kind)) && content.isEmpty()) {
+      done.finish(id, "invalid", "Canvas-এ দেখানোর জন্য কোড বা HTML কনটেন্ট দাও।", null);
+      return;
+    }
+    if (("flashcards".equals(kind) || "quiz".equals(kind) || "chart".equals(kind)) && (itemsArr == null || itemsArr.length() == 0)) {
+      done.finish(id, "invalid", "Canvas-এ দেখানোর জন্য আইটেম লিস্ট (items JSON array) দাও।", null);
+      return;
+    }
+    if (content.length() > 24000) content = content.substring(0, 24000);
+    JSONObject payload = new JSONObject()
+      .put("kind", kind)
+      .put("title", title)
+      .put("language", language)
+      .put("content", content);
+    if (itemsArr != null) payload.put("items", itemsArr);
+    done.finish(id, "canvas_opened", "Jarvis Canvas-এ “" + title + "” খুলে দিয়েছি।", payload);
+  }
+
+  private void vaultSave(String id, JSONObject args) throws Exception {
+    try {
+      JSONObject rec = KnowledgeVaultStore.save(activity, args);
+      String msg = "ভল্টে সেভ করেছি: " + rec.optString("title");
+      if (rec.has("amount")) msg += " (₹" + Math.round(rec.optDouble("amount")) + ")";
+      done.finish(id, "vault_saved", msg, rec);
+    } catch (IllegalArgumentException bad) {
+      done.finish(id, "rejected", bad.getMessage(), null);
+    }
+  }
+
+  private void vaultQuery(String id, JSONObject args) throws Exception {
+    JSONObject res = KnowledgeVaultStore.query(
+      activity,
+      args.optString("query", args.optString("text", "")),
+      args.optString("category", ""),
+      args.optString("person", args.optString("recipient", "")),
+      args.optString("status", "")
+    );
+    done.finish(id, "info", res.optString("summary", "ভল্ট চেক করেছি।"), res);
+  }
+
+  private void vaultUpdate(String id, JSONObject args) {
+    String vid = args.optString("vaultId", args.optString("noteId", "")).trim();
+    if (vid.isEmpty()) {
+      done.finish(id, "invalid", "কোন ভল্ট রেকর্ডের id আপডেট বা ডিলিট করতে হবে বলো।", null);
+      return;
+    }
+    if (args.optBoolean("delete", false)) {
+      boolean removed = KnowledgeVaultStore.remove(activity, vid);
+      done.finish(id, removed ? "vault_updated" : "not_found", removed ? "ভল্ট থেকে মুছে দিয়েছি।" : "ওই id-র কোনো ভল্ট রেকর্ড পাওয়া যায়নি।", null);
+      return;
+    }
+    String st = args.optString("status", "done");
+    boolean ok = KnowledgeVaultStore.updateStatus(activity, vid, st);
+    done.finish(id, ok ? "vault_updated" : "not_found", ok ? ("ভল্ট রেকর্ড " + st + " মার্ক করেছি।") : "ওই id-র কোনো ভল্ট রেকর্ড পাওয়া যায়নি।", null);
+  }
+
+  private void proactiveControl(String id, JSONObject args) throws Exception {
+    String mode = args.optString("mode", args.has("enabled") ? "toggle" : "status").trim().toLowerCase(Locale.ROOT);
+    if ("toggle".equals(mode) || args.has("enabled")) {
+      boolean on = args.optBoolean("enabled", true);
+      JarvisPrefs.get(activity).edit().putBoolean(JarvisPrefs.PROACTIVE_MODE, on).apply();
+      JSONObject data = new JSONObject().put("proactiveMode", on);
+      done.finish(id, "proactive_changed", on ? "প্রো-অ্যাক্টিভ জার্ভিস মোড চালু করেছি।" : "প্রো-অ্যাক্টিভ জার্ভিস মোড বন্ধ করেছি।", data);
+      return;
+    }
+    JSONObject digest = ProactiveMonitor.buildSituationalDigest(activity);
+    done.finish(id, "info", digest.optString("summary", "সবকিছু স্বাভাবিক আছে।"), digest);
   }
 
   private void researchKnowledge(String id, JSONObject args) {
