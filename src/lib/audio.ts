@@ -162,6 +162,7 @@ export interface AudioSocket {
 export interface AudioConnection {
   createSocket(): AudioSocket;
   pitch?: number;
+  outputVolume?: number;
   startNativeCapture?(): Promise<Record<string, unknown> | null>;
   stopNativeCapture?(): void;
   renewLive?(id: string): void;
@@ -319,10 +320,12 @@ export class MyraaAudioSession {
   private micSourceNode: MediaStreamAudioSourceNode | null = null;
   private micProcessorNode: ScriptProcessorNode | null = null;
   
-  // Visualisers
+  // Visualisers & Output Volume Boost + Soft Limiter
   public inputAnalyser: AnalyserNode | null = null;
   public outputAnalyser: AnalyserNode | null = null;
   private outputGainNode: GainNode | null = null;
+  private outputCompressor: DynamicsCompressorNode | null = null;
+  private outputVolumePercent = 165;
   private pitchShifter: PitchShifter | null = null;
   
   // Buffering / Playback details (turn-aware gapless engine; see above)
@@ -336,8 +339,8 @@ export class MyraaAudioSession {
   private outputSpeechStartedAt = 0;
   private readonly voiceThreshold = 0.02;
   private readonly voiceStartFrames = 2;
-  private readonly voiceStopDelayMs = 500;
-  private readonly bargeInGuardMs = 260;
+  private readonly voiceStopDelayMs = 260;
+  private readonly bargeInGuardMs = 200;
   private readonly bargeInStartFrames = 3;
   private readonly bargeInVoiceThreshold = 0.026;
   private readonly bargeInSustainMs = 350;
@@ -390,6 +393,27 @@ export class MyraaAudioSession {
 
   public getState(): LiveState {
     return this.currentState;
+  }
+
+  /** Set voice output volume (0% to 250%, default 165% for loud & clear phone playback). */
+  public setOutputVolume(percent: number): void {
+    const clamped = Math.max(0, Math.min(250, Math.round(Number(percent) || 0)));
+    this.outputVolumePercent = clamped;
+    this.applyOutputGain();
+  }
+
+  private applyOutputGain(): void {
+    if (!this.outputGainNode) return;
+    const gain = this.outputVolumePercent <= 0 ? 0 : (this.outputVolumePercent / 100) * 1.15;
+    try {
+      if (this.outputAudioCtx) {
+        this.outputGainNode.gain.setTargetAtTime(gain, this.outputAudioCtx.currentTime, 0.015);
+      } else {
+        this.outputGainNode.gain.value = gain;
+      }
+    } catch {
+      this.outputGainNode.gain.value = gain;
+    }
   }
 
   private outputActive(): boolean {
@@ -573,13 +597,29 @@ export class MyraaAudioSession {
             await this.outputAudioCtx.resume().catch(() => {});
           }
           
-          // Setup custom output Analyser & Volume Gains
+          // Setup custom output Gain + Soft Limiter Compressor + Analyser
+          if (typeof this.connection?.outputVolume === 'number') {
+            this.outputVolumePercent = Math.max(0, Math.min(250, Math.round(this.connection.outputVolume)));
+          }
           this.outputGainNode = this.outputAudioCtx.createGain();
+          this.applyOutputGain();
           this.outputAnalyser = this.outputAudioCtx.createAnalyser();
           this.outputAnalyser.fftSize = 256;
           this.outputAnalyser.smoothingTimeConstant = 0.8;
-          
-          this.outputGainNode.connect(this.outputAnalyser);
+          if (typeof this.outputAudioCtx.createDynamicsCompressor === 'function') {
+            const comp = this.outputAudioCtx.createDynamicsCompressor();
+            comp.threshold.value = -10;
+            comp.knee.value = 12;
+            comp.ratio.value = 8;
+            comp.attack.value = 0.003;
+            comp.release.value = 0.12;
+            this.outputCompressor = comp;
+            this.outputGainNode.connect(comp);
+            comp.connect(this.outputAnalyser);
+          } else {
+            this.outputCompressor = null;
+            this.outputGainNode.connect(this.outputAnalyser);
+          }
           this.outputAnalyser.connect(this.outputAudioCtx.destination);
           // If Android suspends/interrupts the context (background, focus
           // loss), recover it while a session is live instead of letting
@@ -1022,5 +1062,6 @@ export class MyraaAudioSession {
     this.inputAnalyser = null;
     this.outputAnalyser = null;
     this.outputGainNode = null;
+    this.outputCompressor = null;
   }
 }

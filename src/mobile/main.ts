@@ -12,7 +12,7 @@ interface AppState {
   history: Turn[]; model: string; provider?: string; liveModel?: string; quality: string; language: string;
   keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
   ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; permissions?: PermissionState;
-  textScale?: number; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
+  textScale?: number; voiceVolume?: number; safeGraphics?: boolean; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
   lastFailedTask?: {id: string; text: string; message: string};
 }
 interface Bridge {
@@ -22,7 +22,7 @@ interface Bridge {
   clearHistory(): void; clearKey(): void; openSettings(): void; mobileAction(id: string, name: string, args: string): void;
   openFloatingSettings(): void; cancelMobileAction(id: string): void; rememberFact(text: string): string;
   deleteFact(id: string): void; clearMemory(): void; copyText(text: string): void; shareText(text: string): void;
-  requestPermission(name: string): void; setTextScale(percent: number): void; exportTranscript(): void; shareTranscript(): void;
+  requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
 }
 declare global {
@@ -84,30 +84,105 @@ function stopVoice() {
 }
 
 const MENU_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="8" x2="20" y2="8"/><line x1="4" y1="16" x2="15" y2="16"/></svg>`;
+const MEMORY_RING_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="10" r="3"/><path d="M6.8 18.4c1.2-2.2 3.1-3.4 5.2-3.4s4 1.2 5.2 3.4"/></svg>`;
+
+const GLASS_WAVE_SVG = `
+  <div class="glass-wave-bg" aria-hidden="true">
+    <svg class="glass-wave-svg" viewBox="0 0 420 900" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <linearGradient id="gw-d1" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#7eb3ff" stop-opacity="0.16"/>
+          <stop offset="50%" stop-color="#1b263d" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="#ffffff" stop-opacity="0.06"/>
+        </linearGradient>
+        <linearGradient id="gw-d2" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.11"/>
+          <stop offset="48%" stop-color="#283854" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#05070c" stop-opacity="0.04"/>
+        </linearGradient>
+        <linearGradient id="gw-l1" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#fffbf6" stop-opacity="0.86"/>
+          <stop offset="52%" stop-color="#d4c0ac" stop-opacity="0.52"/>
+          <stop offset="100%" stop-color="#b99e85" stop-opacity="0.34"/>
+        </linearGradient>
+        <linearGradient id="gw-l2" x1="100%" y1="10%" x2="0%" y2="95%">
+          <stop offset="0%" stop-color="#a88c72" stop-opacity="0.34"/>
+          <stop offset="48%" stop-color="#f7efe6" stop-opacity="0.72"/>
+          <stop offset="100%" stop-color="#cbb49d" stop-opacity="0.46"/>
+        </linearGradient>
+      </defs>
+      <g class="gw-dark">
+        <path d="M-70,120 C85,30 230,220 490,95 L490,340 C260,445 100,255 -70,350 Z" fill="url(#gw-d1)"/>
+        <path d="M-60,435 C120,315 265,555 480,415 L480,680 C280,795 115,575 -60,670 Z" fill="url(#gw-d2)"/>
+        <ellipse cx="325" cy="185" rx="190" ry="118" transform="rotate(-24 325 185)" fill="url(#gw-d2)"/>
+        <ellipse cx="95" cy="740" rx="220" ry="135" transform="rotate(18 95 740)" fill="url(#gw-d1)"/>
+      </g>
+      <g class="gw-light">
+        <path d="M-70,110 C90,18 240,215 490,92 L490,350 C255,465 95,260 -70,360 Z" fill="url(#gw-l1)"/>
+        <path d="M-60,445 C125,315 265,555 480,410 L480,685 C280,805 110,575 -60,675 Z" fill="url(#gw-l2)"/>
+        <ellipse cx="310" cy="178" rx="185" ry="112" transform="rotate(-26 310 178)" fill="url(#gw-l2)"/>
+        <ellipse cx="100" cy="735" rx="225" ry="132" transform="rotate(19 100 735)" fill="url(#gw-l1)"/>
+      </g>
+    </svg>
+    <svg class="glass-wave-svg crisp-sheen" viewBox="0 0 420 900" preserveAspectRatio="xMidYMid slice">
+      <g class="gw-dark" fill="none" stroke-linecap="round">
+        <path d="M-40,175 C95,90 245,265 460,150" stroke="rgba(255,255,255,0.13)" stroke-width="2.2"/>
+        <path d="M-40,510 C130,395 270,615 460,490" stroke="rgba(130,184,255,0.14)" stroke-width="2.5"/>
+        <path d="M120,-20 C35,235 375,355 280,920" stroke="rgba(255,255,255,0.08)" stroke-width="1.8"/>
+      </g>
+      <g class="gw-light" fill="none" stroke-linecap="round">
+        <path d="M-40,175 C95,90 245,265 460,150" stroke="rgba(255,252,248,0.78)" stroke-width="3"/>
+        <path d="M-40,510 C130,395 270,615 460,490" stroke="rgba(255,251,246,0.72)" stroke-width="3.2"/>
+        <path d="M120,-20 C35,235 375,355 280,920" stroke="rgba(166,138,110,0.28)" stroke-width="2.2"/>
+      </g>
+    </svg>
+  </div>
+`;
 
 const app = document.querySelector('#app')!;
 app.innerHTML = `
+  ${GLASS_WAVE_SVG}
+
   <button id="menu-toggle" class="menu-trigger" aria-label="Menu" aria-expanded="false">${MENU_ICON}</button>
 
   <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
   <nav id="nav-drawer" class="nav-drawer" aria-label="Controls">
     <div class="drawer-top">
+      <span class="drawer-ghost-menu" aria-hidden="true">${MENU_ICON}</span>
       <button id="drawer-close" class="drawer-close" aria-label="Close menu">${ICONS.close}</button>
     </div>
-    <div class="drawer-list">
-      <button id="theme-button" class="drawer-item" aria-label="Brightness">
-        ${ICONS.theme}
-        <span class="drawer-item-label">Brightness</span>
-        <span id="theme-pill" class="drawer-pill">Dark</span>
-      </button>
-      <button id="memory-button" class="drawer-item" aria-label="Memory">
-        ${ICONS.memory}
-        <span class="drawer-item-label">Memory</span>
-        <i id="memory-badge" class="drawer-badge" hidden></i>
-      </button>
-      <button id="settings" class="drawer-item" aria-label="Settings">
+    <div class="drawer-glass-card">
+      <div class="drawer-group">
+        <div class="drawer-row-head">
+          ${ICONS.theme}
+          <span>Brightness</span>
+        </div>
+        <button id="theme-button" class="brightness-switch" role="switch" aria-checked="false" aria-label="Toggle Dark and Warm Glass Light mode">
+          <span class="switch-label">Dark</span>
+          <span class="switch-pill-track">
+            <span class="switch-knob" aria-hidden="true"></span>
+            <span id="theme-pill" class="switch-pill-text">Dark</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="drawer-group">
+        <div class="drawer-row-head">
+          ${ICONS.memory}
+          <span>Memory</span>
+        </div>
+        <button id="memory-button" class="drawer-memory-btn" aria-label="Open Memory">
+          <span class="memory-orb-left">
+            <span class="memory-orb-ring" aria-hidden="true">${MEMORY_RING_ICON}</span>
+            <span id="memory-count-inline" class="memory-inline-count">0</span>
+          </span>
+          <i id="memory-badge" class="drawer-badge">0</i>
+        </button>
+      </div>
+
+      <button id="settings" class="drawer-settings-btn" aria-label="Settings">
         ${ICONS.settings}
-        <span class="drawer-item-label">Settings</span>
+        <span>Settings</span>
       </button>
     </div>
   </nav>
@@ -124,6 +199,19 @@ app.innerHTML = `
   <dialog id="settings-panel" aria-label="Settings">
     <div class="sheet-handle" aria-hidden="true"></div>
     <form method="dialog" class="dialog-heading"><h2>Settings</h2><button aria-label="Close settings" value="close">${ICONS.close}</button></form>
+    <details open>
+      <summary>Voice &amp; Sound <span id="volume-badge" class="pill">165%</span></summary>
+      <div class="volume-head">
+        <span>Speaking volume</span>
+        <span id="volume-status" class="muted">Loud &amp; clear</span>
+      </div>
+      <div class="volume-row">
+        <button type="button" id="volume-down" class="volume-step" aria-label="Decrease voice volume">−</button>
+        <input id="voice-volume" class="volume-slider" type="range" min="0" max="250" step="5" value="165" aria-label="Voice volume">
+        <button type="button" id="volume-up" class="volume-step" aria-label="Increase voice volume">+</button>
+      </div>
+      <p class="muted">Adjust how loudly Jarvis speaks (up to 250% boost with clean sound limiter).</p>
+    </details>
     <details open>
       <summary>Connection</summary>
       <p class="muted">Paste a <strong>Google Gemini</strong>, <strong>xAI Grok</strong> or <strong>Groq</strong> API key. Provider and model are auto-detected.</p>
@@ -187,7 +275,7 @@ app.innerHTML = `
 
     <details>
       <summary>Advanced</summary>
-      <label>Theme<select id="theme"><option value="dark">Dark (Pitch Black)</option><option value="light">Bright (Light)</option><option value="system">System</option></select></label>
+      <label>Theme<select id="theme"><option value="dark">Dark (Liquid Glass)</option><option value="light">Warm Leather Glass</option><option value="system">System</option></select></label>
       <label>Text size<select id="text-size"><option value="85">Small</option><option value="100">Default</option><option value="115">Large</option><option value="130">Extra large</option><option value="140">Largest</option></select></label>
       <label class="check"><input id="reduce-motion" type="checkbox"> Reduce motion and animation</label>
       <p class="muted" id="diagnostics"></p>
@@ -265,8 +353,9 @@ function isModelForProvider(provider: 'grok' | 'groq' | 'gemini', model: string)
 function renderMemory() {
   const facts = state.memory || [];
   el('memory-count').textContent = String(facts.length);
+  const inlineCount = document.getElementById('memory-count-inline');
+  if (inlineCount) inlineCount.textContent = String(facts.length);
   const badge = el('memory-badge');
-  badge.hidden = facts.length === 0;
   badge.textContent = String(facts.length);
   for (const id of ['memory-list', 'memory-list-2']) {
     const list = el(id);
@@ -283,7 +372,7 @@ function renderMemory() {
       const text = document.createElement('span');
       text.textContent = fact.text;
       const remove = document.createElement('button');
-      remove.innerHTML = ICONS.trash;
+      remove.innerHTML = ICONS.close;
       remove.setAttribute('aria-label', `Forget: ${fact.text}`);
       remove.onclick = () => bridge?.deleteFact(fact.id);
       item.append(text, remove);
@@ -344,7 +433,7 @@ function refreshKeyStatus() {
 
 function settingsProgress(active: boolean, message: string) {
   el('settings-status').textContent = message;
-  for (const control of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('#settings-panel input,#settings-panel select,#save,#check-connection')) control.disabled = active;
+  for (const control of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('#settings-panel input:not(#voice-volume),#settings-panel select,#save,#check-connection')) control.disabled = active;
 }
 
 function openSettings() {
@@ -376,10 +465,10 @@ function remember(text: string) {
 function initOrb() {
   orb?.dispose();
   const host = el('avatar');
-  host.replaceChildren();
-  const canvas = document.createElement('canvas');
-  host.appendChild(canvas);
-  orb = new LiveCloudOrb(canvas);
+  orb = new LiveCloudOrb(host, {
+    safeMode: !!state.safeGraphics,
+    quality: state.quality || 'low',
+  });
   const box = host.getBoundingClientRect();
   orb.resize(box.width || 280, box.height || 280);
   if (foreground && !document.hidden) orb.start();
@@ -489,6 +578,7 @@ window.MyraaEvents = event => {
         refreshSettings();
       }
       if (event.status === 'saved') {
+        orb?.setQuality(state.quality || 'low', !!state.safeGraphics);
         el<HTMLDialogElement>('settings-panel').close();
         toast(event.message || 'Settings saved.', 2200);
       }
@@ -578,6 +668,7 @@ function toggleVoiceMic() {
   liveSession = new MyraaAudioSession({
     connection: {
       createSocket: () => new MobileLiveTransport(bridge),
+      outputVolume: currentVoiceVolume(),
       startNativeCapture: async () => {
         if (!bridge.startNativeCapture) return null;
         try {
@@ -606,6 +697,11 @@ function toggleVoiceMic() {
       setStageState('thinking');
       void runMobileAction(name, args).then(result => {
         if (result?.action && typeof args === 'object') void runMobileWithFollowUp;
+        const shot = result?.data?.screenshotBase64;
+        if (typeof shot === 'string' && shot.length > 0) {
+          liveSession?.sendVideoFrame(shot);
+          try { delete result.data.screenshotBase64; } catch { /* ignore */ }
+        }
         callback(result);
       });
     },
@@ -626,7 +722,6 @@ el('theme-button').onclick = () => {
   vibe(8);
   const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
   applyTheme(next);
-  setDrawerOpen(false);
 };
 el('pro-settings').onclick = () => {
   if (!bridge?.openProSettings) { toast('Jarvis Pro settings run inside the Android app.'); return; }
@@ -728,14 +823,51 @@ el('memory-clear').onclick = () => { if (confirm('Forget every remembered fact?'
 
 const THEME_KEY = 'vishal.jarvis.theme';
 const MOTION_KEY = 'vishal.jarvis.reduceMotion';
+const VOLUME_KEY = 'vishal.jarvis.voiceVolume';
+
+function currentVoiceVolume(): number {
+  const fromStorage = Number(localStorage.getItem(VOLUME_KEY));
+  if (!Number.isNaN(fromStorage) && localStorage.getItem(VOLUME_KEY) !== null) {
+    return Math.max(0, Math.min(250, Math.round(fromStorage)));
+  }
+  const fromState = typeof state.voiceVolume === 'number' ? state.voiceVolume : 165;
+  return Math.max(0, Math.min(250, Math.round(fromState)));
+}
+
+function applyVoiceVolume(percent: number, syncDevice = true) {
+  const clamped = Math.max(0, Math.min(250, Math.round(percent)));
+  el<HTMLInputElement>('voice-volume').value = String(clamped);
+  el('volume-badge').textContent = clamped === 0 ? 'Muted' : `${clamped}%`;
+  el('volume-status').textContent = clamped === 0 ? 'Muted' : clamped > 135 ? 'Boosted · Loud' : clamped >= 85 ? 'Normal' : 'Quiet';
+  localStorage.setItem(VOLUME_KEY, String(clamped));
+  state.voiceVolume = clamped;
+  liveSession?.setOutputVolume(clamped);
+  if (syncDevice) bridge?.setVoiceVolume?.(clamped);
+}
+
+el<HTMLInputElement>('voice-volume').addEventListener('input', () => {
+  applyVoiceVolume(Number(el<HTMLInputElement>('voice-volume').value), true);
+});
+el('volume-down').onclick = () => {
+  vibe(8);
+  applyVoiceVolume(currentVoiceVolume() - 15, true);
+};
+el('volume-up').onclick = () => {
+  vibe(8);
+  applyVoiceVolume(currentVoiceVolume() + 15, true);
+};
+
 function applyTheme(value: string) {
   const resolved = value === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : value;
+  const isLight = resolved === 'light';
   document.documentElement.dataset.theme = resolved;
   el<HTMLSelectElement>('theme').value = value;
-  el('theme-pill').textContent = resolved === 'light' ? 'Light' : 'Dark';
-  orb?.setBrightness(resolved === 'light' ? 1.04 : 1.0);
+  el('theme-pill').textContent = isLight ? 'Light' : 'Dark';
+  el('theme-button').setAttribute('aria-checked', String(isLight));
+  orb?.setBrightness(isLight ? 1.03 : 1.0);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = resolved === 'light' ? '#f4f7fb' : '#000000';
+  if (meta) meta.content = isLight ? '#e4d8ca' : '#06080d';
+  bridge?.setSystemBarTheme?.(isLight);
   localStorage.setItem(THEME_KEY, value);
 }
 el<HTMLSelectElement>('theme').addEventListener('change', () => applyTheme(el<HTMLSelectElement>('theme').value));
@@ -785,6 +917,7 @@ window.__mobileDiagnostics = () => ({ ...(orb?.diagnostics || {}), audio: lastAu
 window.MyraaNativeAudio = (payload, speech) => { liveSession?.ingestNativePcm(payload, !!speech); };
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'dark');
+applyVoiceVolume(currentVoiceVolume(), false);
 const reduceMotion = localStorage.getItem(MOTION_KEY) === 'true';
 el<HTMLInputElement>('reduce-motion').checked = reduceMotion;
 document.documentElement.dataset.motion = reduceMotion ? 'reduced' : 'full';

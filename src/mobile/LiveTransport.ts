@@ -76,9 +76,9 @@ export class MobileLiveTransport implements AudioSocket {
           automaticActivityDetection: {
             disabled: false,
             startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
-            endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-            prefixPaddingMs: 40,
-            silenceDurationMs: 700,
+            endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+            prefixPaddingMs: 20,
+            silenceDurationMs: 300,
           },
           activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
           turnCoverage: 'TURN_INCLUDES_ONLY_ACTIVITY',
@@ -139,6 +139,7 @@ export class MobileLiveTransport implements AudioSocket {
     }
     const data = JSON.parse(raw);
     if (data.audio) this.socket.send(JSON.stringify({ realtimeInput: { audio: { data: data.audio, mimeType: 'audio/pcm;rate=16000' } } }));
+    else if (data.type === 'video' && data.video) this.socket.send(JSON.stringify({ realtimeInput: { video: { data: String(data.video), mimeType: 'image/jpeg' } } }));
     // Live expects typed user turns as clientContent, not as realtimeInput.text.
     else if (data.type === 'text' && data.text) this.socket.send(JSON.stringify({
       clientContent: { turns: [{ role: 'user', parts: [{ text: String(data.text) }] }], turnComplete: true },

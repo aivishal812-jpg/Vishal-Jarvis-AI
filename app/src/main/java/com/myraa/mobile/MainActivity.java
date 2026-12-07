@@ -18,6 +18,8 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.RecognitionListener;
@@ -89,10 +91,11 @@ public class MainActivity extends Activity {
         return;
       }
       cancelLive();
-      if (web != null) web.evaluateJavascript("window.dispatchEvent(new Event('myraa:stop-live'))", null);
+      safeEvalJs("window.dispatchEvent(new Event('myraa:stop-live'))");
     }
   };
   private WebView web;
+  private FrameLayout rootContainer;
   private SharedPreferences prefs;
   private TextToSpeech tts;
   private volatile boolean ttsReady;
@@ -117,20 +120,33 @@ public class MainActivity extends Activity {
     }
   };
   private int rendererFailures;
+  private boolean safeGraphics;
   private String personality;
 
   @Override public void onCreate(Bundle saved) {
     super.onCreate(saved);
+    if (Build.VERSION.SDK_INT >= 31) {
+      try { getSplashScreen().setOnExitAnimationListener(splashView -> splashView.remove()); } catch (RuntimeException ignored) {}
+    }
     prefs = getSharedPreferences("myraa.mobile.v1", MODE_PRIVATE);
     AiTaskEvents.attach(taskListener);
     AiTaskCoordinator.recover(this);
-    getWindow().setStatusBarColor(Color.BLACK);
-    getWindow().setNavigationBarColor(Color.BLACK);
+    getWindow().setStatusBarColor(Color.parseColor("#06080D"));
+    getWindow().setNavigationBarColor(Color.parseColor("#06080D"));
+    setVolumeControlStream(AudioManager.STREAM_MUSIC);
     try { personality = new String(readLimited(getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
     catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali. Be honest about your capabilities."; }
     tts = new TextToSpeech(this, status -> {
       ttsReady = status == TextToSpeech.SUCCESS;
-      if (ttsReady) tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+      if (ttsReady) {
+        try {
+          tts.setAudioAttributes(new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build());
+          tts.setSpeechRate(1.12f);
+        } catch (RuntimeException ignored) {}
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
         @Override public void onStart(String id) { AiTaskEvents.speaking = true; emit(json("type", "speech", "active", true)); }
         @Override public void onDone(String id) {
           AiTaskEvents.speaking = false;
@@ -143,7 +159,7 @@ public class MainActivity extends Activity {
               if (ttsBargeInTriggered) return;
               mainHandler.postDelayed(() -> {
                 if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
-              }, 220);
+              }, 90);
             });
           }
         }
@@ -158,13 +174,14 @@ public class MainActivity extends Activity {
               if (ttsBargeInTriggered) return;
               mainHandler.postDelayed(() -> {
                 if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
-              }, 220);
+              }, 90);
             });
           } else {
             error("tts", "The installed speech engine could not speak. Text remains available.", null);
           }
         }
       });
+      }
     });
     mobileActions=new MobileActions(this,(id,result)->{
       ActionWaiter waiter=actionWaiters.remove(id);
@@ -247,6 +264,9 @@ public class MainActivity extends Activity {
       showWebViewError("Android WebView could not start. Check that Android System WebView is installed and enabled, then tap to retry."); return;
     }
     web.setBackgroundColor(Color.BLACK);
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+    }
     WebSettings settings = web.getSettings();
     settings.setJavaScriptEnabled(true);
     settings.setTextZoom(Math.max(85, Math.min(140, prefs.getInt("textScale", 100))));
@@ -262,7 +282,13 @@ public class MainActivity extends Activity {
       @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
         android.util.Log.e("MyraaWeb", "Resource error " + error.getErrorCode() + ": " + request.getUrl().getPath());
       }
-      @Override public void onPageFinished(WebView view, String url) { android.util.Log.i("MyraaWeb", "Bundled page ready"); }
+      @Override public void onPageFinished(WebView view, String url) {
+        android.util.Log.i("MyraaWeb", "Bundled page ready");
+        final WebView readyView = view;
+        mainHandler.postDelayed(() -> {
+          if (web == readyView && !isFinishing() && !isDestroyed()) rendererFailures = 0;
+        }, 6000);
+      }
       @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
         Uri uri = request.getUrl();
         if (!"https".equals(uri.getScheme()) || !"appassets.androidplatform.net".equals(uri.getHost())) return blocked();
@@ -287,13 +313,29 @@ public class MainActivity extends Activity {
       }
       @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return true; }
       @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+        boolean crashed = detail != null && detail.didCrash();
+        android.util.Log.w("MyraaWeb", "WebView renderer gone (didCrash=" + crashed + "), recovering in safe graphics mode");
+        if (view != web) {
+          detachAndDestroyWebView(view);
+          return true;
+        }
+        safeGraphics = true;
         cancelLive();
-        view.destroy(); web = null;
-        if (++rendererFailures <= 2) createWebView();
-        else {
+        web = null;
+        detachAndDestroyWebView(view);
+        if (isFinishing() || isDestroyed()) return true;
+        if (++rendererFailures <= 3) {
+          mainHandler.postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed() && web == null) createWebView();
+          }, 120);
+        } else {
           TextView message = new TextView(MainActivity.this);
           message.setText("Vishal Jarvis's graphics engine stopped. Your settings and history are safe. Tap to retry, or restart the app.");
-          message.setPadding(30,60,30,30); message.setOnClickListener(v -> { rendererFailures = 0; createWebView(); }); setContentView(message);
+          message.setTextColor(Color.WHITE);
+          message.setBackgroundColor(Color.BLACK);
+          message.setPadding(48, 96, 48, 48);
+          message.setOnClickListener(v -> { rendererFailures = 0; createWebView(); });
+          setContentView(message);
         }
         return true;
       }
@@ -333,7 +375,8 @@ public class MainActivity extends Activity {
   private FrameLayout wrapWebWithInsets(WebView view) {
     if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
     FrameLayout root = new FrameLayout(this);
-    root.setBackgroundColor(Color.BLACK);
+    rootContainer = root;
+    root.setBackgroundColor(Color.parseColor("#06080D"));
     root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     root.setOnApplyWindowInsetsListener((v, insets) -> {
       int left = 0, top = 0, right = 0, bottom = 0;
@@ -355,6 +398,40 @@ public class MainActivity extends Activity {
     });
     root.requestApplyInsets();
     return root;
+  }
+
+  private void applySystemBarTheme(boolean light) {
+    try {
+      int bg = light ? Color.parseColor("#E4D8CA") : Color.parseColor("#06080D");
+      getWindow().setStatusBarColor(bg);
+      getWindow().setNavigationBarColor(bg);
+      if (rootContainer != null) rootContainer.setBackgroundColor(bg);
+      if (web != null) web.setBackgroundColor(bg);
+      if (Build.VERSION.SDK_INT >= 30) {
+        android.view.WindowInsetsController ctrl = getWindow().getInsetsController();
+        if (ctrl != null) {
+          int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+          ctrl.setSystemBarsAppearance(light ? mask : 0, mask);
+        }
+      } else {
+        android.view.View decor = getWindow().getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        int lightFlags = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+          | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        decor.setSystemUiVisibility(light ? (flags | lightFlags) : (flags & ~lightFlags));
+      }
+    } catch (RuntimeException ignored) {}
+  }
+
+  private void detachAndDestroyWebView(WebView view) {
+    if (view == null) return;
+    try { view.stopLoading(); } catch (RuntimeException ignored) {}
+    try { view.removeJavascriptInterface("MyraaNative"); } catch (RuntimeException ignored) {}
+    try {
+      if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+    } catch (RuntimeException ignored) {}
+    try { view.destroy(); } catch (RuntimeException ignored) {}
   }
 
   private void showWebViewError(String text) {
@@ -385,7 +462,9 @@ public class MainActivity extends Activity {
       "language", prefs.getString("language", "bn-IN"), "spokenReplies", prefs.getBoolean("spokenReplies", false),
       "keyConfigured", prefs.contains("keyCipher"), "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(activeModel),
       "providerErrorCode", prefs.getString("providerErrorCode", ""), "ttsAvailable", ttsReady, "version", BuildInfo.VERSION,
-      "textScale", prefs.getInt("textScale", 100), "pendingTasks", AiTaskStore.get(this).pendingCount(),
+      "textScale", prefs.getInt("textScale", 100), "voiceVolume", prefs.getInt("voiceVolume", 165),
+      "safeGraphics", safeGraphics,
+      "pendingTasks", AiTaskStore.get(this).pendingCount(),
       "floatingControlsAllowed", Settings.canDrawOverlays(this), "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"),
       "permissions", permissions, "memory", memoryArray());
     try {
@@ -644,6 +723,14 @@ public class MainActivity extends Activity {
       prefs.edit().putInt("textScale", size).apply();
       runOnUiThread(() -> { if (web != null) web.getSettings().setTextZoom(size); });
     }
+    @JavascriptInterface public void setVoiceVolume(int percent) {
+      int clamped = Math.max(0, Math.min(250, percent));
+      prefs.edit().putInt("voiceVolume", clamped).apply();
+      runOnUiThread(() -> applyDeviceVoiceVolume(clamped));
+    }
+    @JavascriptInterface public void setSystemBarTheme(boolean light) {
+      runOnUiThread(() -> applySystemBarTheme(light));
+    }
     @JavascriptInterface public void exportTranscript() {
       runOnUiThread(() -> {
         try {
@@ -869,15 +956,43 @@ public class MainActivity extends Activity {
     }
   }
 
+  private void applyDeviceVoiceVolume(int percent) {
+    try {
+      AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+      if (am == null) return;
+      double ratio = Math.max(0.0, Math.min(1.0, percent / 160.0));
+      int maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+      if (maxMusic > 0) {
+        int targetMusic = percent <= 0 ? 0 : Math.max(1, (int) Math.round(maxMusic * ratio));
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.min(maxMusic, targetMusic), 0);
+      }
+      int maxCall = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+      if (maxCall > 0 && am.getMode() == AudioManager.MODE_IN_COMMUNICATION) {
+        int targetCall = Math.max(1, (int) Math.round(maxCall * Math.max(0.35, ratio)));
+        am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, Math.min(maxCall, targetCall), 0);
+      }
+    } catch (RuntimeException ignored) {}
+  }
+
+  private Bundle ttsParams() {
+    Bundle params = new Bundle();
+    int vol = prefs == null ? 165 : prefs.getInt("voiceVolume", 165);
+    float ttsVol = vol <= 0 ? 0f : Math.min(1.0f, vol / 100f);
+    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, ttsVol);
+    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+    return params;
+  }
+
   private void speakText(String text) {
     runOnUiThread(() -> {
       if (!foreground) return;
       if (!ttsReady || tts == null) { error("tts", "No ready Android text-to-speech engine is available. Text chat still works.", null); return; }
       int language = tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "bn-IN")));
       if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) { error("tts", "This speech engine does not have the selected language installed.", null); return; }
+      tts.setSpeechRate(1.12f);
       String limited = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength()));
       BeepMuter.unmuteNow();
-      if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "myraa-reply") == TextToSpeech.ERROR) error("tts", "The installed speech engine could not start.", null);
+      if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, ttsParams(), "myraa-reply") == TextToSpeech.ERROR) error("tts", "The installed speech engine could not start.", null);
     });
   }
 
@@ -895,7 +1010,12 @@ public class MainActivity extends Activity {
     try { for (int i = 0; i < values.length; i += 2) result.put(String.valueOf(values[i]), values[i+1]); } catch (JSONException ignored) {}
     return result;
   }
-  private void emit(JSONObject event) { runOnUiThread(() -> { if (web != null && !isFinishing()) web.evaluateJavascript("window.MyraaEvents&&window.MyraaEvents(" + event.toString() + ")", null); }); }
+  private void safeEvalJs(String script) {
+    WebView view = web;
+    if (view == null || isFinishing() || isDestroyed()) return;
+    try { view.evaluateJavascript(script, null); } catch (RuntimeException ignored) {}
+  }
+  private void emit(JSONObject event) { runOnUiThread(() -> safeEvalJs("window.MyraaEvents&&window.MyraaEvents(" + event.toString() + ")")); }
   private void error(String service, String message, String id) { JSONObject value = json("type", "error", "service", service, "message", message); if (id != null) try { value.put("id", id); } catch (JSONException ignored) {} emit(value); }
 
   private static double pcmRms(byte[] pcm) {
@@ -970,9 +1090,7 @@ public class MainActivity extends Activity {
           audioCapture.start();
         }
       }
-      if (web != null && !isFinishing()) {
-        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:pause-live',{detail:{paused:" + (pause ? "true" : "false") + "}}))", null);
-      }
+      safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:pause-live',{detail:{paused:" + (pause ? "true" : "false") + "}}))");
     });
   }
   private void cancelLive() {
@@ -1016,7 +1134,7 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a live voice call: reply in one crisp spoken sentence (about 12–15 words) unless the user asks for detail, never add filler, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR TIME: Whenever the user asks what time it is right now (এখন বাজছে কটা / এখন কটা বাজে / টাইম কটা বাজে / সময় কত / what time is it), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock — NEVER guess or read the stale session-start time. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo). If the user asks to go to the Home screen (হোম স্ক্রিনে চলে আসো / go to home screen), call open_settings_panel with panel='home'. If the user asks to lock the phone (Lock my phone / ফোন লক করো / স্ক্রিন লক করো / ফোন বন্ধ করো), call mobile_action with action='lock_screen'."));
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen (স্ক্রিনে কী আছে / স্ক্রিন পড়ো / এটা কী দেখাচ্ছে / read my screen / what's on my screen), ALWAYS call mobile_action with action='read_screen' immediately and read/summarize the returned text or visual screen frame clearly. CRITICAL FOR TIME: Whenever the user asks what time it is right now (এখন বাজছে কটা / এখন কটা বাজে / টাইম কটা বাজে / সময় কত / what time is it), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock — NEVER guess or read the stale session-start time. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo). If the user asks to go to the Home screen (হোম স্ক্রিনে চলে আসো / go to home screen), call open_settings_panel with panel='home'. If the user asks to lock the phone (Lock my phone / ফোন লক করো / স্ক্রিন লক করো / ফোন বন্ধ করো), call mobile_action with action='lock_screen'."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
@@ -1077,21 +1195,21 @@ public class MainActivity extends Activity {
             || err == SpeechRecognizer.ERROR_CLIENT || err == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
           mainHandler.postDelayed(() -> {
             if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
-          }, 420);
+          }, 180);
         } else {
           cancelLive();
-          emit(json("type", "live-error", "id", id, "message", "Voice recognition stopped. Tap Talk to resume."));
+          emit(json("type", "live-error", "id", id, "message", "Voice recognition stopped. Tap the orb to resume."));
         }
       }
       @Override public void onResults(Bundle results) {
         stopNativeRecognizer();
-        BeepMuter.unmuteLater(400);
+        BeepMuter.unmuteLater(300);
         if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
         String text = bestSpeechResult(results);
         if (text.isEmpty()) {
           mainHandler.postDelayed(() -> {
             if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
-          }, 320);
+          }, 160);
           return;
         }
         handleNativeVoiceTurn(id, mine, text);
@@ -1102,6 +1220,9 @@ public class MainActivity extends Activity {
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
       .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300L)
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try {
       BeepMuter.mute(this);
@@ -1187,8 +1308,9 @@ public class MainActivity extends Activity {
       ttsBargeInFrames = 0;
       ttsBargeInTriggered = false;
       tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "bn-IN")));
+      tts.setSpeechRate(1.12f);
       String limited = clean.substring(0, Math.min(clean.length(), TextToSpeech.getMaxSpeechInputLength()));
-      if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "myraa-live-voice") == TextToSpeech.ERROR) {
+      if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, ttsParams(), "myraa-live-voice") == TextToSpeech.ERROR) {
         mainHandler.postDelayed(() -> {
           if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
         }, 1200);
@@ -1239,18 +1361,26 @@ public class MainActivity extends Activity {
   }
   @Override protected void onPause() {
     foreground=false;AiTaskEvents.visible=false;super.onPause();boolean keep=allowBackgroundLive;
-    if(web!=null){web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:"+keep+",permissionPrompt:"+(pendingLiveId!=null)+"}}))",null);if(!keep)web.onPause();}
+    if(web!=null){
+      safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:"+keep+",permissionPrompt:"+(pendingLiveId!=null)+"}}))");
+      if(!keep){ try{web.onPause();}catch(RuntimeException ignored){} }
+    }
     if(pendingLiveId==null&&!keep)cancelLive();/* TTS intentionally not stopped on pause: read-aloud must finish in background; stopSpeech()/onDestroy still stop it. */
     if(!keep)WakeWordService.poke(this);
   }
   @Override protected void onResume() {
     foreground=true;AiTaskEvents.visible=true;super.onResume();AiTaskCoordinator.recover(this);if(pendingUiAction!=null){Runnable action=pendingUiAction;pendingUiAction=null;action.run();}if(pendingLiveId!=null&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)provisionLive(pendingLiveId);
-    if(web!=null){web.onResume();emit(json("type", "state", "state", state()));web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:true,backgroundLive:"+allowBackgroundLive+"}}))",null);}
+    if(web==null && !isFinishing() && !isDestroyed()) createWebView();
+    if(web!=null){
+      try{web.onResume();}catch(RuntimeException ignored){}
+      emit(json("type", "state", "state", state()));
+      safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:true,backgroundLive:"+allowBackgroundLive+"}}))");
+    }
     if(pendingAutoVoice&&web!=null)emit(json("type","auto-voice"));
     if(JarvisPrefs.wakeWord(this)){if(!WakeWordService.running)WakeWordService.start(this); else WakeWordService.poke(this);}
     if(web!=null&&MessageAutomationService.available()!=lastAccessibility){lastAccessibility=MessageAutomationService.available();emit(json("type","permissions","state",state()));}
   }
-  @Override protected void onStop(){super.onStop();if(shownOverLock){shownOverLock=false;setShowWhenLocked(false);setTurnScreenOn(false);getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}if(!allowBackgroundLive&&pendingLiveId==null){cancelLive();if(web!=null)web.evaluateJavascript("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false}}))",null);WakeWordService.poke(this);}}
+  @Override protected void onStop(){super.onStop();if(shownOverLock){shownOverLock=false;setShowWhenLocked(false);setTurnScreenOn(false);getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}if(!allowBackgroundLive&&pendingLiveId==null){cancelLive();safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false}}))");WakeWordService.poke(this);}}
   @Override protected void onDestroy() {
     pendingUiAction=null;if(mobileActions!=null)mobileActions.close();
     if(stopLiveRegistered){try{unregisterReceiver(stopLiveReceiver);}catch(IllegalArgumentException ignored){}stopLiveRegistered=false;}
@@ -1271,7 +1401,7 @@ public class MainActivity extends Activity {
     AiTaskEvents.visible = false; AiTaskEvents.detach(taskListener);
     network.shutdownNow();
     if (isFinishing() && tts != null) { tts.stop(); tts.shutdown(); tts = null; ttsReady = false; }
-    if (isFinishing() && web != null) { web.removeJavascriptInterface("MyraaNative"); web.destroy(); web = null; }
+    if (web != null) { WebView old = web; web = null; detachAndDestroyWebView(old); }
     super.onDestroy();
   }
 }

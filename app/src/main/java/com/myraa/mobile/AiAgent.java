@@ -93,7 +93,8 @@ final class AiAgent {
     JSONArray memory;
     try { memory = new JSONArray(prefs.getString("memory", "[]")); } catch (Exception e) { memory = new JSONArray(); }
     JSONArray history = store.history(), contents = new JSONArray();
-    for (int i = Math.max(0, history.length() - MAX_HISTORY); i < history.length(); i++) {
+    int historyCap = voice ? 10 : MAX_HISTORY;
+    for (int i = Math.max(0, history.length() - historyCap); i < history.length(); i++) {
       JSONObject turn = history.optJSONObject(i);
       if (turn == null || task.id.equals(turn.optString("taskId"))) continue;
       String role = turn.optString("role");
@@ -182,6 +183,7 @@ final class AiAgent {
       }
       if (round == MAX_ROUNDS) break;
       JSONArray responses = new JSONArray();
+      String capturedScreenJpeg = null;
       for (int i = 0; i < received.calls.length() && i < MAX_CALLS; i++) {
         JSONObject call = received.calls.optJSONObject(i); if (call == null) continue;
         String name = call.optString("name", ""); JSONObject args = call.optJSONObject("args"); if (args == null) args = new JSONObject();
@@ -191,10 +193,19 @@ final class AiAgent {
         if (MobileTools.ACTION.equals(name)) store.markToolStarted(taskId);
         JSONObject result = listener.tool(name, args);
         if (result == null) result = json("status", "failed", "message", "Android returned no result.");
+        JSONObject dataObj = result.optJSONObject("data");
+        if (dataObj != null && dataObj.has("screenshotBase64")) {
+          String b64 = dataObj.optString("screenshotBase64", "");
+          if (!b64.isEmpty()) capturedScreenJpeg = b64;
+          dataObj.remove("screenshotBase64");
+        }
         listener.event(json("type", "tool-result", "id", taskId, "name", name, "result", result));
         responses.put(json("functionResponse", json("name", name, "response", json("result", result))));
       }
       if (responses.length() == 0) break;
+      if (capturedScreenJpeg != null && !capturedScreenJpeg.isEmpty()) {
+        responses.put(json("inline_data", json("mime_type", "image/jpeg", "data", capturedScreenJpeg)));
+      }
       contents.put(json("role", "model", "parts", received.parts));
       contents.put(json("role", "user", "parts", responses));
     }
@@ -206,7 +217,8 @@ final class AiAgent {
       JSONArray history, AiTaskStore.Task task, String image, boolean recovery) throws Exception {
     JSONArray messages = new JSONArray();
     messages.put(json("role", "system", "content", instruction));
-    for (int i = Math.max(0, history.length() - MAX_HISTORY); i < history.length(); i++) {
+    int openAiHistoryCap = voice ? 10 : MAX_HISTORY;
+    for (int i = Math.max(0, history.length() - openAiHistoryCap); i < history.length(); i++) {
       JSONObject turn = history.optJSONObject(i);
       if (turn == null || task.id.equals(turn.optString("taskId"))) continue;
       String role = turn.optString("role");
@@ -315,7 +327,7 @@ final class AiAgent {
       "messages", messages,
       "stream", true,
       "temperature", 0.3,
-      "max_tokens", 4096
+      "max_tokens", voice ? 512 : 2048
     );
     if (tools != null && tools.length() > 0) {
       request.put("tools", tools);
@@ -428,10 +440,27 @@ final class AiAgent {
     final StringBuilder text = new StringBuilder(); final JSONArray parts = new JSONArray(); final JSONArray calls = new JSONArray();
   }
   private Round stream(String key, String model, String instruction, JSONArray tools, boolean functionTools, JSONArray contents) throws Exception {
+    String lowerModel = model == null ? "" : model.toLowerCase(Locale.ROOT);
+    boolean tryFastThinking = lowerModel.contains("flash") || lowerModel.contains("2.5") || lowerModel.contains("3.");
+    try {
+      return streamInternal(key, model, instruction, tools, functionTools, contents, tryFastThinking);
+    } catch (GeminiAccess.Failure failure) {
+      if (tryFastThinking && failure.status == 400) {
+        return streamInternal(key, model, instruction, tools, functionTools, contents, false);
+      }
+      throw failure;
+    }
+  }
+
+  private Round streamInternal(String key, String model, String instruction, JSONArray tools, boolean functionTools, JSONArray contents, boolean disableThinking) throws Exception {
+    JSONObject genCfg = json("maxOutputTokens", voice ? 512 : 4096);
+    if (disableThinking) {
+      genCfg.put("thinkingConfig", json("thinkingBudget", 0));
+    }
     JSONObject request = json("systemInstruction", json("parts", new JSONArray().put(json("text", instruction))),
       "contents", contents, "tools", tools,
       "toolConfig", functionTools ? json("functionCallingConfig", json("mode", "AUTO")) : null,
-      "generationConfig", json("maxOutputTokens", 8192));
+      "generationConfig", genCfg);
     HttpsURLConnection connection = null;
     try {
       connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":streamGenerateContent?alt=sse"));

@@ -37,6 +37,8 @@ public final class AudioCaptureEngine {
   private boolean hardwareAgc;
   private int sessionId = AudioManager.AUDIO_SESSION_ID_GENERATE;
   private int previousMode = AudioManager.MODE_NORMAL;
+  private boolean previousSpeakerphone;
+  private boolean speakerForced;
   private boolean modeChanged;
   private int sourceUsed = MediaRecorder.AudioSource.VOICE_COMMUNICATION;
   private int actualRate = SpeechEnhancer.SAMPLE_RATE;
@@ -51,17 +53,67 @@ public final class AudioCaptureEngine {
   public JSONObject diagnostics() { return lastDiagnostics; }
   public SpeechEnhancer enhancer() { return enhancer; }
 
+  private boolean hasExternalOutputDevice(AudioManager am) {
+    try {
+      AudioDeviceInfo[] outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+      if (outputs == null) return false;
+      for (AudioDeviceInfo d : outputs) {
+        int type = d.getType();
+        if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+            || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+            || type == AudioDeviceInfo.TYPE_USB_HEADSET
+            || type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+            || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            || (Build.VERSION.SDK_INT >= 31 && type == AudioDeviceInfo.TYPE_BLE_HEADSET)) {
+          return true;
+        }
+      }
+    } catch (RuntimeException ignored) {}
+    return false;
+  }
+
+  private void routeToLoudspeakerIfNeeded(AudioManager am) {
+    if (am == null || hasExternalOutputDevice(am)) return;
+    try {
+      if (Build.VERSION.SDK_INT >= 31) {
+        for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
+          if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+            if (am.setCommunicationDevice(dev)) {
+              speakerForced = true;
+              return;
+            }
+          }
+        }
+      }
+      previousSpeakerphone = am.isSpeakerphoneOn();
+      am.setSpeakerphoneOn(true);
+      speakerForced = true;
+    } catch (RuntimeException ignored) {}
+  }
+
+  private void restoreAudioRouting(AudioManager am) {
+    if (am == null || !speakerForced) return;
+    try {
+      if (Build.VERSION.SDK_INT >= 31) {
+        am.clearCommunicationDevice();
+      } else {
+        am.setSpeakerphoneOn(previousSpeakerphone);
+      }
+    } catch (RuntimeException ignored) {}
+    speakerForced = false;
+  }
+
   public synchronized boolean start() {
     if (running.get()) return true;
     audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
     if (audioManager != null) {
-      // Without communication mode many devices never engage the hardware
-      // echo canceller, so the model's own loudspeaker output re-enters the
-      // microphone and aborts its response. Engage it for the call and
-      // restore the previous mode afterwards.
+      // Engage communication mode for hardware echo cancellation, AND explicitly route
+      // playback to the built-in loudspeaker when no headset/Bluetooth is connected so
+      // Android never traps voice output in the quiet top earpiece speaker.
       previousMode = audioManager.getMode();
       try { audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION); modeChanged = true; }
       catch (RuntimeException ignored) { modeChanged = false; }
+      routeToLoudspeakerIfNeeded(audioManager);
     }
     try {
       if (audioManager != null) {
@@ -134,6 +186,7 @@ public final class AudioCaptureEngine {
     if (audioManager != null && focusListener != null) {
       try { audioManager.abandonAudioFocus(focusListener); } catch (RuntimeException ignored) {}
     }
+    restoreAudioRouting(audioManager);
     if (audioManager != null && modeChanged) {
       try { audioManager.setMode(previousMode); } catch (RuntimeException ignored) {}
       modeChanged = false;
@@ -178,7 +231,7 @@ public final class AudioCaptureEngine {
           offset += take;
           if (workFill < hopBytes) break;
           boolean speech;
-          if (!enhancer.isCalibrated() && System.currentTimeMillis() - start < 450) {
+          if (!enhancer.isCalibrated() && System.currentTimeMillis() - start < 180) {
             enhancer.calibrateNoise(work16k, 0, hopBytes);
             speech = false;
           } else {

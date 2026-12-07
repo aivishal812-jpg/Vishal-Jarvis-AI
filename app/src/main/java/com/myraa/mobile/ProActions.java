@@ -96,11 +96,65 @@ final class ProActions {
       return;
     }
     JSONObject screen = MessageAutomationService.readScreenText();
-    if (!screen.optBoolean("ok")) {
-      done.finish(id, screen.optString("status", "unavailable"), screen.optString("message", "Could not read screen text."), screen);
+    if ("permission_required".equals(screen.optString("status"))) {
+      done.finish(id, "permission_required", screen.optString("message", "Enable Accessibility for Vishal Jarvis so it can read your screen."), screen);
       return;
     }
-    done.finish(id, "info", "Visible screen text (" + screen.optString("packageName") + "):\n" + screen.optString("text"), screen);
+    final boolean hasText = screen.optBoolean("ok") && !screen.optString("text", "").trim().isEmpty();
+    final boolean fromCache = screen.optBoolean("fromCache", false);
+    final String appLabel = !screen.optString("appName", "").isEmpty()
+        ? screen.optString("appName")
+        : screen.optString("packageName", "Current screen");
+    final String text = screen.optString("text", "").trim();
+
+    // On Android 11+ (API 30+), also capture a fast visual JPEG screenshot when another app is visible
+    // (or when accessibility text is sparse/empty) so Gemini Live can literally see images, videos and UI.
+    if (Build.VERSION.SDK_INT >= 30 && (!fromCache || !hasText)) {
+      final java.util.concurrent.atomic.AtomicBoolean completed = new java.util.concurrent.atomic.AtomicBoolean(false);
+      Runnable fallbackTimer = () -> {
+        if (completed.compareAndSet(false, true)) {
+          finishScreenRead(id, hasText, fromCache, appLabel, text, null, screen);
+        }
+      };
+      main.postDelayed(fallbackTimer, 1300);
+      MessageAutomationService.captureScreenJpeg(b64 -> {
+        if (completed.compareAndSet(false, true)) {
+          main.removeCallbacks(fallbackTimer);
+          main.post(() -> finishScreenRead(id, hasText, fromCache, appLabel, text, b64, screen));
+        }
+      });
+      return;
+    }
+    finishScreenRead(id, hasText, fromCache, appLabel, text, null, screen);
+  }
+
+  private void finishScreenRead(String id, boolean hasText, boolean fromCache, String appLabel, String text, String screenshotB64, JSONObject screen) {
+    try {
+      if (screenshotB64 != null && !screenshotB64.isEmpty()) {
+        screen.put("screenshotBase64", screenshotB64);
+        screen.put("hasVisualFrame", true);
+      }
+    } catch (Exception ignored) {}
+    boolean hasVisual = screenshotB64 != null && !screenshotB64.isEmpty();
+    if (!hasText && !hasVisual) {
+      done.finish(id, screen.optString("status", "unavailable"),
+          "এখন স্ক্রিনে পড়ার মতো কোনো লেখা দেখা যাচ্ছে না। যে অ্যাপের স্ক্রিন পড়াতে চাও সেটি খুলে আবার জিজ্ঞাসা করো (অথবা Settings → Permissions থেকে Accessibility অন আছে কি না দেখে নাও)।", screen);
+      return;
+    }
+    StringBuilder msg = new StringBuilder();
+    if (fromCache) {
+      msg.append("Last viewed app screen (").append(appLabel).append("):\n");
+    } else {
+      msg.append("Live screen (").append(appLabel).append("):\n");
+    }
+    if (hasText) {
+      msg.append(text);
+    }
+    if (hasVisual) {
+      if (hasText) msg.append("\n\n");
+      msg.append("[A live visual screenshot frame of the screen has just been sent to your vision input — describe what you see directly.]");
+    }
+    done.finish(id, "info", msg.toString(), screen);
   }
 
   // ------------------------------------------------------------ reminders

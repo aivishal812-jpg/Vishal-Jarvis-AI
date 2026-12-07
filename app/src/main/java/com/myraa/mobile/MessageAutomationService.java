@@ -6,33 +6,40 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
+import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * Sends a prepared message inside WhatsApp, Telegram, Instagram or Messenger.
- *
- * This is the only way for a normal Android app to press "Send" for another app, so it
- * is strictly opt-in, target-locked and honest:
- *  - the chat is opened through the app's own deep link, so the recipient cannot be
- *    confused with somebody else;
- *  - the composer is filled with ACTION_SET_TEXT (clipboard paste only as a fallback);
- *  - the send button is pressed only inside the requested package's own window;
- *  - success is reported only after the composer is verified empty.
+ * Sends a prepared message inside WhatsApp, Telegram, Instagram or Messenger,
+ * assists Play Store installs & media playback, and reads visible screen content.
  */
 public final class MessageAutomationService extends AccessibilityService {
   public interface Result { void complete(String status, String message); }
+  public interface ScreenshotCallback { void onResult(String base64Jpeg); }
 
   /** The service is scoped to these packages; nothing else on the phone is observable. */
   private static final String[] CHAT_PACKAGES = {
@@ -41,13 +48,20 @@ public final class MessageAutomationService extends AccessibilityService {
   };
   private static final long DEADLINE_MS = 35000;
   private static final long VERIFY_MS = 9000;
+  private static final long SNAPSHOT_CACHE_MAX_AGE_MS = 5 * 60 * 1000L;
 
   private static volatile MessageAutomationService instance;
+  private static volatile String lastExternalPkg = "";
+  private static volatile String lastExternalAppName = "";
+  private static volatile String lastExternalText = "";
+  private static volatile long lastExternalAt = 0L;
+  private static volatile long lastSnapshotScanAt = 0L;
 
   public static boolean available() { return instance != null; }
   public static MessageAutomationService get() { return instance; }
 
   private final Handler handler = new Handler(Looper.getMainLooper());
+  private final ExecutorService screenshotExecutor = Executors.newSingleThreadExecutor();
   private Job job;
   private boolean tickScheduled;
   private PlayStoreJob playStoreJob;
@@ -96,12 +110,156 @@ public final class MessageAutomationService extends AccessibilityService {
 
   private AccessibilityServiceInfo buildInfo() {
     AccessibilityServiceInfo info = new AccessibilityServiceInfo();
-    info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+    info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        | AccessibilityEvent.TYPE_VIEW_SCROLLED;
     info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;
-    info.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
-    info.notificationTimeout = 120;
+    info.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+        | AccessibilityServiceInfo.FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY;
+    info.notificationTimeout = 100;
     info.packageNames = null;
     return info;
+  }
+
+  private static boolean isIgnoredSystemPackage(String pkg) {
+    if (pkg == null || pkg.isEmpty()) return true;
+    if ("com.myraa.mobile".equals(pkg) || "com.android.systemui".equals(pkg)) return true;
+    String low = pkg.toLowerCase(Locale.ROOT);
+    return low.contains("inputmethod") || low.contains("gboard") || low.contains("swiftkey")
+        || low.contains("keyboard") || low.contains("honeyboard") || low.contains("latinime");
+  }
+
+  private static String resolveAppName(Context ctx, String pkg) {
+    if (pkg == null || pkg.isEmpty()) return "";
+    try {
+      PackageManager pm = ctx.getPackageManager();
+      ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+      CharSequence label = pm.getApplicationLabel(ai);
+      if (label != null && label.length() > 0) return label.toString().trim();
+    } catch (Exception ignored) {}
+    return pkg;
+  }
+
+  private static final class ScreenExtraction {
+    final String pkg;
+    final String appName;
+    final String text;
+    final boolean fromCache;
+    ScreenExtraction(String pkg, String appName, String text, boolean fromCache) {
+      this.pkg = pkg; this.appName = appName; this.text = text; this.fromCache = fromCache;
+    }
+  }
+
+  private static ScreenExtraction extractBestExternalScreen(MessageAutomationService s) {
+    List<AccessibilityNodeInfo> candidateRoots = new ArrayList<>();
+    List<String> candidatePkgs = new ArrayList<>();
+
+    // 1. Inspect all interactive application windows, prioritizing active/focused/topmost non-Jarvis windows
+    try {
+      List<AccessibilityWindowInfo> windows = s.getWindows();
+      if (windows != null && !windows.isEmpty()) {
+        List<AccessibilityWindowInfo> sorted = new ArrayList<>(windows);
+        Collections.sort(sorted, (a, b) -> {
+          int scoreA = windowPriority(a);
+          int scoreB = windowPriority(b);
+          return Integer.compare(scoreB, scoreA);
+        });
+        for (AccessibilityWindowInfo w : sorted) {
+          if (w == null) continue;
+          if (w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+              || w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+          AccessibilityNodeInfo r = w.getRoot();
+          if (r == null) continue;
+          try { r.refresh(); } catch (RuntimeException ignored) {}
+          CharSequence p = r.getPackageName();
+          String pStr = p == null ? "" : p.toString();
+          if (isIgnoredSystemPackage(pStr)) continue;
+          candidateRoots.add(r);
+          candidatePkgs.add(pStr);
+        }
+      }
+    } catch (Exception ignored) {}
+
+    // 2. Also include active window root if it is a non-Jarvis app not already listed
+    try {
+      AccessibilityNodeInfo activeRoot = s.getRootInActiveWindow();
+      if (activeRoot != null) {
+        try { activeRoot.refresh(); } catch (RuntimeException ignored) {}
+        CharSequence p = activeRoot.getPackageName();
+        String pStr = p == null ? "" : p.toString();
+        if (!isIgnoredSystemPackage(pStr) && !candidatePkgs.contains(pStr)) {
+          candidateRoots.add(0, activeRoot);
+          candidatePkgs.add(0, pStr);
+        }
+      }
+    } catch (Exception ignored) {}
+
+    String bestPkg = "";
+    String bestText = "";
+    for (int i = 0; i < candidateRoots.size(); i++) {
+      AccessibilityNodeInfo root = candidateRoots.get(i);
+      String pkg = candidatePkgs.get(i);
+      String text = extractTextFromRoot(root);
+      if (text.length() > bestText.length()) {
+        bestText = text;
+        bestPkg = pkg;
+        if (bestText.length() >= 120) break; // strong live match from topmost app
+      }
+    }
+
+    if (!bestText.isEmpty()) {
+      String appName = resolveAppName(s, bestPkg);
+      lastExternalPkg = bestPkg;
+      lastExternalAppName = appName;
+      lastExternalText = bestText;
+      lastExternalAt = System.currentTimeMillis();
+      return new ScreenExtraction(bestPkg, appName, bestText, false);
+    }
+
+    // 3. If user switched back to Vishal Jarvis (pure black orb) or active window has no text,
+    // use the recently cached external screen snapshot so Jarvis can still read what they were viewing.
+    long age = System.currentTimeMillis() - lastExternalAt;
+    if (!lastExternalText.isEmpty() && age >= 0 && age <= SNAPSHOT_CACHE_MAX_AGE_MS) {
+      return new ScreenExtraction(lastExternalPkg, lastExternalAppName, lastExternalText, true);
+    }
+
+    if (!candidatePkgs.isEmpty()) {
+      String fallbackPkg = candidatePkgs.get(0);
+      return new ScreenExtraction(fallbackPkg, resolveAppName(s, fallbackPkg), "", false);
+    }
+    return new ScreenExtraction("", "", "", false);
+  }
+
+  private static int windowPriority(AccessibilityWindowInfo w) {
+    if (w == null) return -1000;
+    int score = 0;
+    if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) score += 1000;
+    else if (w.getType() == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) score -= 500;
+    else if (w.getType() == AccessibilityWindowInfo.TYPE_SYSTEM) score += 100;
+    if (w.isActive()) score += 400;
+    if (w.isFocused()) score += 300;
+    score += Math.min(200, w.getLayer() * 4);
+    return score;
+  }
+
+  private static String extractTextFromRoot(AccessibilityNodeInfo root) {
+    if (root == null) return "";
+    Set<String> lines = new LinkedHashSet<>();
+    // Pass 1: strictly visible nodes first
+    collectVisibleText(root, lines, 0, true);
+    // Pass 2: if sparse (e.g., WebView/Compose/custom views where isVisibleToUser is false on virtual nodes), read all non-empty nodes
+    if (lines.size() < 4) {
+      collectVisibleText(root, lines, 0, false);
+    }
+    StringBuilder joined = new StringBuilder();
+    for (String line : lines) {
+      if (joined.length() + line.length() > 5500) break;
+      if (joined.length() > 0) joined.append("\n");
+      joined.append(line);
+    }
+    return joined.toString().trim();
   }
 
   public static JSONObject readScreenText() {
@@ -114,49 +272,18 @@ public final class MessageAutomationService extends AccessibilityService {
         out.put("message", "Enable \"Vishal Jarvis message sender\" in Android Accessibility settings so Jarvis can read what is on your screen.");
         return out;
       }
-      AccessibilityNodeInfo targetRoot = null;
-      String pkg = "";
-      try {
-        List<android.view.accessibility.AccessibilityWindowInfo> windows = s.getWindows();
-        if (windows != null) {
-          for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
-            if (w == null) continue;
-            AccessibilityNodeInfo r = w.getRoot();
-            if (r == null) continue;
-            CharSequence p = r.getPackageName();
-            String pStr = p == null ? "" : p.toString();
-            if (!pStr.isEmpty() && !"com.myraa.mobile".equals(pStr) && !"com.android.systemui".equals(pStr)) {
-              targetRoot = r;
-              pkg = pStr;
-              break;
-            }
-          }
-        }
-      } catch (Exception ignored) {}
-      if (targetRoot == null) {
-        targetRoot = s.getRootInActiveWindow();
-        if (targetRoot != null && targetRoot.getPackageName() != null) {
-          pkg = targetRoot.getPackageName().toString();
-        }
+      ScreenExtraction ext = extractBestExternalScreen(s);
+      out.put("ok", !ext.text.isEmpty());
+      out.put("packageName", ext.pkg);
+      out.put("appName", ext.appName);
+      out.put("fromCache", ext.fromCache);
+      out.put("text", ext.text);
+      if (ext.text.isEmpty()) {
+        out.put("status", "visual_only");
+        out.put("message", ext.appName.isEmpty()
+            ? "No readable text labels found on screen right now."
+            : "The visible app (" + ext.appName + ") has no accessible text labels (likely an image, video, or custom canvas).");
       }
-      if (targetRoot == null) {
-        out.put("ok", false);
-        out.put("status", "unavailable");
-        out.put("message", "No readable screen content was found in the active window.");
-        return out;
-      }
-      List<String> lines = new ArrayList<>();
-      collectVisibleText(targetRoot, lines, 0);
-      StringBuilder joined = new StringBuilder();
-      for (String line : lines) {
-        if (joined.length() + line.length() > 3800) break;
-        if (joined.length() > 0) joined.append("\n");
-        joined.append(line);
-      }
-      String text = joined.toString().trim();
-      out.put("ok", !text.isEmpty());
-      out.put("packageName", pkg);
-      out.put("text", text.isEmpty() ? "(Screen has no readable text labels)" : text);
     } catch (Exception e) {
       try {
         out.put("ok", false);
@@ -166,28 +293,117 @@ public final class MessageAutomationService extends AccessibilityService {
     return out;
   }
 
-  private static void collectVisibleText(AccessibilityNodeInfo node, List<String> out, int depth) {
-    if (node == null || depth > 28 || out.size() >= 140) return;
-    if (node.isPassword()) return;
-    CharSequence t = node.getText();
-    CharSequence cd = node.getContentDescription();
-    String candidate = (t != null && t.length() > 0) ? t.toString().trim()
-        : (cd != null && cd.length() > 0) ? cd.toString().trim() : "";
-    if (!candidate.isEmpty() && candidate.length() <= 600) {
-      String redacted = candidate.replaceAll("(?i)\\b(otp|verification code|passcode|pin)\\b[^\\n]{0,30}", "[REDACTED]");
-      if (!out.contains(redacted)) {
-        out.add(redacted);
+  /** Captures a lightweight compressed JPEG screenshot on Android 11+ (API 30+) so Gemini Live can visually see images/videos/screens. */
+  public static void captureScreenJpeg(ScreenshotCallback callback) {
+    if (callback == null) return;
+    MessageAutomationService s = instance;
+    if (s == null || Build.VERSION.SDK_INT < 30) {
+      callback.onResult(null);
+      return;
+    }
+    try {
+      s.takeScreenshot(Display.DEFAULT_DISPLAY, s.screenshotExecutor, new TakeScreenshotCallback() {
+        @Override public void onSuccess(ScreenshotResult result) {
+          Bitmap hw = null;
+          Bitmap sw = null;
+          Bitmap scaled = null;
+          try {
+            hw = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
+            if (hw == null) { callback.onResult(null); return; }
+            sw = hw.copy(Bitmap.Config.ARGB_8888, false);
+            if (sw == null) { callback.onResult(null); return; }
+            int maxDim = 768;
+            int w = sw.getWidth(), h = sw.getHeight();
+            if (w > maxDim || h > maxDim) {
+              float ratio = Math.min((float) maxDim / w, (float) maxDim / h);
+              scaled = Bitmap.createScaledBitmap(sw, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+            } else {
+              scaled = sw;
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos);
+            String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+            callback.onResult(b64);
+          } catch (Throwable ignored) {
+            callback.onResult(null);
+          } finally {
+            try { result.getHardwareBuffer().close(); } catch (Throwable ignored) {}
+            if (scaled != null && scaled != sw) { try { scaled.recycle(); } catch (Throwable ignored) {} }
+            if (sw != null) { try { sw.recycle(); } catch (Throwable ignored) {} }
+            if (hw != null) { try { hw.recycle(); } catch (Throwable ignored) {} }
+          }
+        }
+        @Override public void onFailure(int errorCode) {
+          callback.onResult(null);
+        }
+      });
+    } catch (Throwable ignored) {
+      callback.onResult(null);
+    }
+  }
+
+  private static void appendCleanCandidate(CharSequence raw, Set<String> out) {
+    if (raw == null || out.size() >= 240) return;
+    String candidate = raw.toString().replaceAll("\\s+", " ").trim();
+    if (candidate.isEmpty() || candidate.length() > 800) return;
+    String redacted = candidate.replaceAll("(?i)\\b(otp|verification code|passcode|pin)\\b[^\\n]{0,30}", "[REDACTED]");
+    out.add(redacted);
+  }
+
+  private static void collectVisibleText(AccessibilityNodeInfo node, Set<String> out, int depth, boolean visibleOnly) {
+    if (node == null || depth > 55 || out.size() >= 240) return;
+    try {
+      if (node.isPassword()) return;
+      if (!visibleOnly || node.isVisibleToUser()) {
+        appendCleanCandidate(node.getText(), out);
+        appendCleanCandidate(node.getContentDescription(), out);
+        if (Build.VERSION.SDK_INT >= 26) {
+          CharSequence hint = node.getHintText();
+          if (hint != null && hint.length() > 0 && (node.getText() == null || node.getText().length() == 0)) {
+            appendCleanCandidate(hint, out);
+          }
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+          appendCleanCandidate(node.getPaneTitle(), out);
+          appendCleanCandidate(node.getTooltipText(), out);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+          appendCleanCandidate(node.getStateDescription(), out);
+        }
       }
-    }
-    int count = node.getChildCount();
-    for (int i = 0; i < count; i++) {
-      collectVisibleText(node.getChild(i), out, depth + 1);
-    }
+      int count = node.getChildCount();
+      for (int i = 0; i < count && out.size() < 240; i++) {
+        AccessibilityNodeInfo child = node.getChild(i);
+        if (child != null) collectVisibleText(child, out, depth + 1, visibleOnly);
+      }
+    } catch (RuntimeException ignored) {}
   }
 
   @Override public void onAccessibilityEvent(AccessibilityEvent event) {
     if (job != null) scheduleTick();
     if (playStoreJob != null) schedulePlayStoreTick();
+    if (event != null) {
+      CharSequence pkgCs = event.getPackageName();
+      String pkg = pkgCs == null ? "" : pkgCs.toString();
+      if (!isIgnoredSystemPackage(pkg)) {
+        long now = System.currentTimeMillis();
+        if (now - lastSnapshotScanAt >= 650L) {
+          lastSnapshotScanAt = now;
+          try {
+            AccessibilityNodeInfo src = getRootInActiveWindow();
+            if (src != null && src.getPackageName() != null && !isIgnoredSystemPackage(src.getPackageName().toString())) {
+              String text = extractTextFromRoot(src);
+              if (!text.isEmpty()) {
+                lastExternalPkg = src.getPackageName().toString();
+                lastExternalAppName = resolveAppName(this, lastExternalPkg);
+                lastExternalText = text;
+                lastExternalAt = now;
+              }
+            }
+          } catch (RuntimeException ignored) {}
+        }
+      }
+    }
   }
 
   @Override public void onInterrupt() { }
