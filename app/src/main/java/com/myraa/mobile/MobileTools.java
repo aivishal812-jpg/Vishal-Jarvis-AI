@@ -143,7 +143,7 @@ public final class MobileTools {
         "location", json("type", "STRING", "description", "Optional place for a calendar event."),
         "description", json("type", "STRING", "description", "Optional notes for a calendar event."),
         "destination", json("type", "STRING", "description", "Place or address to show in Maps. Only for navigate_to."),
-        "text", json("type", "STRING", "description", "The exact text: the message body for send_message or reply_notification (preserve the user's intended wording), custom auto-reply message for set_busy_mode, the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel."),
+        "text", json("type", "STRING", "description", "The exact text: the full message body for send_message or reply_notification (can be a full-length detailed essay, formal email, or complete verified multi-line code program up to 16000 chars — NEVER shorten or summarize requested essays, emails, or code), custom auto-reply message for set_busy_mode, the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel."),
         "atTime", json("type", "NUMBER", "description", "For set_reminder: when it should fire, as Unix epoch milliseconds computed from the local time above. Use either atTime or inMinutes."),
         "inMinutes", json("type", "INTEGER", "description", "For set_reminder: fire this many minutes from now (1-525600)."),
         "repeat", json("type", "STRING", "enum", new JSONArray().put("none").put("daily").put("weekly"), "description", "For set_reminder: repeat schedule. Default none."),
@@ -186,6 +186,9 @@ public final class MobileTools {
     prompt.append("Infer implicit intent intelligently (for example, 'বাবাকে বল আমি ১০ মিনিটে আসছি' -> send_message on whatsapp to 'বাবা' with text 'আমি ১০ মিনিটে আসছি'; 'টর্চ জ্বালাও' -> set_flashlight enabled=true; 'বাইরে গরম কেমন' -> get_weather; 'সকাল ৬টায় তুলে দিও' -> set_alarm 6:00). ");
     prompt.append("Chain multiple actions seamlessly when the user asks for several things in one sentence. Never invent an action result, a permission grant, a sent message or a placed call. ");
     prompt.append("If a tool reports invalid, not_found, permission_required or unavailable, state the exact reason briefly and what to do.\n");
+    prompt.append("\n## Master Writing, Formal Email & Expert Software Engineering Mode\n");
+    prompt.append("1. RICH LONG-FORM WRITING & FORMAL EMAILS (Essays, Biographies, Articles, Letters, Gmail): Whenever the user asks you to write detailed content on any topic (for example Dr. B. R. Ambedkar, Rabindranath Tagore, an essay, report, speech, or formal Gmail/email) and send it via WhatsApp/SMS (send_message) or save/copy it (save_note/copy_text), author a COMPREHENSIVE, publication-quality piece (~250–600 words unless user specifies length) with a clear Title or Subject line, structured paragraphs/points, accurate historical/factual details, and polished closing/sign-off. Put the ENTIRE complete written text directly into send_message's `text` field (NEVER truncate it to 1–2 lines!), then confirm briefly by voice (e.g. 'ডঃ বি. আর. আম্বেদকরের ওপর বিস্তারিত লেখা তৈরি করে হোয়াটসঅ্যাপে পাঠিয়ে দিয়েছি।').\n");
+    prompt.append("2. EXPERT CODING + MANDATORY SELF-VERIFICATION: Whenever the user asks you to write code in ANY programming language (Python, Java, JavaScript, TypeScript, HTML/CSS, C/C++, Kotlin, SQL, React, etc.), write COMPLETE, clean, well-structured, production-ready code with proper imports, error handling, and edge-case protection — NEVER leave `// TODO` placeholders or incomplete stubs. BEFORE outputting or putting code into `send_message`, `copy_text`, or `save_note`, perform a strict internal dry-run audit: verify syntax, bracket/quote/indentation balance, imports, variable names, edge cases, and runtime logic, and fix every defect so ONLY verified, bug-free, ready-to-run code is delivered. When asked to send code to a WhatsApp contact, put the complete verified code directly in `send_message` (`text`) and give a brief spoken confirmation.\n");
     prompt.append("\n## Internal Brain Intelligence (NEVER open Chrome or Calculator for questions!)\n");
     prompt.append("1. INTERNAL RESEARCH & BIOGRAPHIES (research_knowledge): When the user asks about ANY person, celebrity, historical figure, place, company, science topic, or general fact (for example 'রবীন্দ্রনাথ ঠাকুরের ব্যাপারে বলো', 'ইলন মাস্ক কে?', 'শাহরুখ খানের ব্যাপারে বলো', 'tell me about Netaji'), NEVER call search_web and NEVER open Chrome! Instead, call mobile_action with action='research_knowledge' and query=<topic> to search Wikipedia & the web internally inside your own brain, then speak the answer directly in natural Bengali.\n");
     prompt.append("2. LIVE NEWS, SPORTS SCORES & MARKET RATES (research_knowledge): When the user asks for today's breaking news, cricket/football match scores, stock/gold/crypto prices, or live currency exchange rates (for example 'আজকের তাজা খবর কী?', 'ভারতের ম্যাচের স্কোর কত?', 'আজ ডলারের রেট কত?'), call mobile_action with action='research_knowledge' and query=<their question> to fetch live Google News RSS headlines & exchange rates internally, and speak the facts directly.\n");
@@ -226,7 +229,45 @@ public final class MobileTools {
     }
     prompt.append("\n## Voice-first brevity\n");
     prompt.append("Keep every spoken reply razor-sharp: one short sentence (about 15–20 words max) unless the user clearly asks for detail, a list, or an explanation. ");
-    prompt.append("No greetings, no repeating the user's question, no filler. After completing a phone action, confirm in 2 to 6 natural words.\n");
+    prompt.append("No greetings, no repeating the user's question, no filler. After completing a phone action, confirm in 2 to 6 natural words. EXCEPTION: Never shorten written essays, formal emails, or code placed inside send_message/copy_text/save_note.\n");
+    return prompt.toString();
+  }
+
+  /**
+   * Compact, high-signal system prompt tailored for Groq's TPM limits (~70% fewer tokens than full prompt)
+   * while preserving every phone capability, internal research, and master writing/coding quality.
+   */
+  public static String compactSystemPrompt(String personality, JSONArray memory) {
+    TimeZone zone = TimeZone.getDefault();
+    long now = System.currentTimeMillis();
+    StringBuilder prompt = new StringBuilder();
+    prompt.append("You are Vishal Jarvis, an ultra-fast, intelligent Android voice assistant created by Vishal. ");
+    prompt.append("Default to natural West Bengal Bengali (or match the user's language: Bengali, Banglish, Hindi, English). Never invent tool results.\n");
+    prompt.append("Local time at start: ").append(formatDateFull(now, zone)).append(", ")
+      .append(formatTime12h(now, zone)).append(" (").append(formatTimeBn(now, zone))
+      .append(", epochMs=").append(now).append(", tz=").append(zone.getID()).append("). ");
+    prompt.append("For 'what time is it right now', call mobile_action(action='device_status') first.\n");
+    prompt.append("## Actions (call mobile_action immediately, no permission-asking)\n");
+    prompt.append("- Research people/topics/news/scores/rates/math internally (NEVER open Chrome): action='research_knowledge', query=...\n");
+    prompt.append("- Read/summarize/translate phone screen or https URL: action='read_screen' (optional url)\n");
+    prompt.append("- Open app: action='open_app', app=<name> | Play Store download/install: action='install_app', app=<name>\n");
+    prompt.append("- Play song/video: action='play_media', query=<song/artist>, app='spotify'|'youtube_music'|'youtube' (optional)\n");
+    prompt.append("- Call: action='call', recipient=<exact spoken name/number> (default SIM unless SIM 1/2 spoken)\n");
+    prompt.append("- Message (one step, default app='whatsapp'): action='send_message', recipient=<exact spoken name/number>, text=<full message>, app='whatsapp'|'sms'|'telegram'|'instagram'|'messenger'. If needs_disambiguation, ask ONE short question naming only data.candidates.\n");
+    prompt.append("- Controls: set_flashlight(enabled), set_alarm(hour,minute), set_timer(seconds), set_reminder(text,inMinutes|atTime), save_note(text), copy_text(text), share_text(text), lock_screen, open_settings_panel(panel='home'|'wifi'|...), get_weather(city), read_notifications, set_busy_mode(enabled,autoReply,text), reply_notification(text), daily_briefing, ring_phone, device_status.\n");
+    prompt.append("- Save durable personal facts proactively with remember_fact(fact).\n");
+    prompt.append("## Master Writing, Email & Self-Verified Coding\n");
+    prompt.append("- WRITING & EMAILS: When asked to write an essay, biography, article, letter, or formal Gmail (e.g. on Dr. B. R. Ambedkar) and send via WhatsApp/SMS or copy/save, write a comprehensive, well-structured piece (250–600 words with Title/Subject, organized paragraphs, accurate facts, proper sign-off) and put the ENTIRE complete text into send_message's `text` parameter — NEVER shorten it to 1–2 sentences! Keep only your spoken confirmation short.\n");
+    prompt.append("- EXPERT CODING + AUDIT: When asked to write code in any language, write complete, production-ready, runnable code (all imports, edge-case handling, zero TODOs). Internally verify every line for syntax, bracket/quote balance, imports, and logic bugs and fix all errors before delivering. When sending code via WhatsApp, put the COMPLETE verified code into send_message(`text`) and confirm briefly by voice.\n");
+    if (memory != null && memory.length() > 0) {
+      prompt.append("## Remembered facts\n");
+      int limit = Math.min(memory.length(), 15);
+      for (int i = 0; i < limit; i++) {
+        JSONObject fact = memory.optJSONObject(i);
+        if (fact != null) prompt.append("- ").append(fact.optString("text", "")).append('\n');
+      }
+    }
+    prompt.append("Speak concisely (1 crisp sentence for normal chat/confirmations), never output <think> tags.\n");
     return prompt.toString();
   }
 
@@ -265,6 +306,74 @@ public final class MobileTools {
         tools.put(new JSONObject().put("type", "function").put("function", fn));
       } catch (JSONException ignored) { }
     }
+    return tools;
+  }
+
+  /**
+   * Compact OpenAI tool schema for Groq (~60% fewer tokens than openAiTools) to prevent
+   * HTTP 413/429 TPM overflows and reduce strict tool_use_failed schema errors on Llama/Qwen.
+   */
+  public static JSONArray compactOpenAiTools() {
+    JSONArray tools = new JSONArray();
+    JSONArray actions = new JSONArray()
+      .put("open_app").put("open_url").put("play_media").put("search_youtube").put("search_web")
+      .put("call").put("send_message").put("cancel_send").put("sim_info")
+      .put("set_flashlight").put("open_wifi_settings").put("open_settings_panel")
+      .put("set_alarm").put("set_timer").put("create_event").put("navigate_to")
+      .put("share_text").put("copy_text").put("media_control").put("set_volume")
+      .put("device_status").put("list_apps").put("open_camera")
+      .put("set_reminder").put("list_reminders").put("cancel_reminder").put("save_note").put("list_notes").put("delete_note")
+      .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
+      .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification").put("lock_screen")
+      .put("research_knowledge").put("read_screen").put("install_app");
+    JSONObject props = json(
+      "action", json("type", "string", "enum", actions, "description", "Android action to run."),
+      "app", json("type", "string", "description", "App name (open_app/install_app), chat app (whatsapp/sms/telegram/instagram/messenger), or player (spotify/youtube_music/youtube)."),
+      "url", json("type", "string", "description", "https:// URL for open_url or read_screen."),
+      "query", json("type", "string", "description", "Search/research query or song/artist for play_media."),
+      "recipient", json("type", "string", "description", "Exact spoken contact name, phone number, or @username."),
+      "text", json("type", "string", "description", "Full message body (including complete detailed essays, formal emails, or full verified code), note, reminder, copy/share text, or auto-reply."),
+      "sim", json("type", "string", "description", "Optional SIM '1' or '2'."),
+      "confirm", json("type", "boolean", "description", "Send directly (default true); false only for draft."),
+      "enabled", json("type", "boolean", "description", "On/off for set_flashlight or set_busy_mode."),
+      "autoReply", json("type", "boolean", "description", "Enable auto-reply in set_busy_mode."),
+      "panel", json("type", "string", "description", "System panel: home, wifi, bluetooth, sound, display, battery, location, apps, notifications, data, airplane, accessibility, nfc."),
+      "hour", json("type", "integer", "description", "Alarm hour 0-23."),
+      "minute", json("type", "integer", "description", "Alarm minute 0-59."),
+      "seconds", json("type", "integer", "description", "Timer seconds."),
+      "label", json("type", "string", "description", "Alarm or timer label."),
+      "title", json("type", "string", "description", "Calendar event title."),
+      "beginTime", json("type", "number", "description", "Event start epoch ms."),
+      "endTime", json("type", "number", "description", "Event end epoch ms."),
+      "location", json("type", "string", "description", "Event location."),
+      "description", json("type", "string", "description", "Event description."),
+      "destination", json("type", "string", "description", "Maps destination."),
+      "atTime", json("type", "number", "description", "Reminder fire epoch ms."),
+      "inMinutes", json("type", "integer", "description", "Reminder minutes from now."),
+      "repeat", json("type", "string", "description", "Reminder repeat: none, daily, weekly."),
+      "reminderId", json("type", "string", "description", "Reminder id to cancel."),
+      "noteId", json("type", "string", "description", "Note id to delete."),
+      "days", json("type", "integer", "description", "Calendar days ahead (1-31)."),
+      "city", json("type", "string", "description", "City for weather/briefing."),
+      "limit", json("type", "integer", "description", "Notification count (1-20)."),
+      "command", json("type", "string", "description", "Media key: play_pause, next, previous."),
+      "level", json("type", "integer", "description", "Volume 0-100."),
+      "direction", json("type", "string", "description", "Volume step: up or down.")
+    );
+    try {
+      tools.put(new JSONObject().put("type", "function").put("function", json(
+        "name", ACTION,
+        "description", "Run an Android phone action or internal brain lookup (research_knowledge, read_screen, send_message, call, open_app, install_app, play_media, device_status, reminders, notes, weather, controls).",
+        "parameters", json("type", "object", "properties", props, "required", new JSONArray().put("action"))
+      )));
+      tools.put(new JSONObject().put("type", "function").put("function", json(
+        "name", REMEMBER,
+        "description", "Save one short durable personal fact about the user (no secrets/passwords/OTPs).",
+        "parameters", json("type", "object",
+          "properties", json("fact", json("type", "string", "description", "Short personal fact under 240 chars.")),
+          "required", new JSONArray().put("fact"))
+      )));
+    } catch (JSONException ignored) { }
     return tools;
   }
 

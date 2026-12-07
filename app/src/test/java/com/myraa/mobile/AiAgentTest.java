@@ -107,4 +107,67 @@ public class AiAgentTest {
     cal.set(2026, java.util.Calendar.DECEMBER, 6, 8, 15, 0);
     assertEquals("সকাল ৮টা ১৫ মিনিট", MobileTools.formatTimeBn(cal.getTimeInMillis(), ist));
   }
+  @Test public void filtersInactiveAndNonToolGroqModelsAndBuildsCompactSchema() throws Exception {
+    org.json.JSONObject payload = new org.json.JSONObject(
+      "{\"data\":["
+      + "{\"id\":\"whisper-large-v3\",\"active\":true},"
+      + "{\"id\":\"compound-beta\",\"active\":true},"
+      + "{\"id\":\"allam-2-7b\",\"active\":true},"
+      + "{\"id\":\"gemma2-9b-it\",\"active\":false},"
+      + "{\"id\":\"meta-llama/llama-4-scout-17b-16e-instruct\",\"active\":true},"
+      + "{\"id\":\"llama-3.3-70b-versatile\",\"active\":true}"
+      + "]}");
+    java.util.List<String> models = GeminiAccess.parseOpenAiModels(payload);
+    assertEquals(2, models.size());
+    assertEquals("llama-3.3-70b-versatile", GeminiAccess.pickBestOpenAiModel(GeminiAccess.PROVIDER_GROQ, "compound-beta", models));
+    assertTrue(GeminiAccess.groqFallbackCandidates("llama-3.3-70b-versatile").contains("meta-llama/llama-4-scout-17b-16e-instruct"));
+
+    org.json.JSONArray compact = MobileTools.compactOpenAiTools();
+    assertEquals(2, compact.length());
+    assertTrue(compact.toString().length() < MobileTools.openAiTools().toString().length());
+    String compactPrompt = MobileTools.compactSystemPrompt("Jarvis", new org.json.JSONArray());
+    assertTrue(compactPrompt.length() < MobileTools.systemPrompt("Jarvis", new org.json.JSONArray()).length());
+  }
+  @Test public void salvagesGroqToolUseFailedAndStripsReasoningTags() throws Exception {
+    String errJson = "{\"error\":{\"message\":\"Failed to call a function.\",\"code\":\"tool_use_failed\","
+      + "\"failed_generation\":\"<function=mobile_action>{\\\"action\\\":\\\"send_message\\\",\\\"recipient\\\":\\\"Rahul\\\",\\\"text\\\":\\\"Hello\\\"}</function>\"}}";
+    GeminiAccess.Failure failure = GeminiAccess.failure(GeminiAccess.PROVIDER_GROQ, 400, errJson);
+    assertEquals("TOOL_USE_FAILED", failure.code);
+    assertFalse(failure.failedGeneration.isEmpty());
+
+    org.json.JSONArray calls = AiAgent.parseFailedGenerationToolCalls(failure.failedGeneration);
+    assertEquals(1, calls.length());
+    assertEquals("mobile_action", calls.getJSONObject(0).getString("name"));
+    assertEquals("send_message", calls.getJSONObject(0).getJSONObject("args").getString("action"));
+    assertEquals("Rahul", calls.getJSONObject(0).getJSONObject("args").getString("recipient"));
+
+    assertEquals("হোয়াটসঅ্যাপে পাঠিয়ে দিয়েছি।", AiAgent.stripReasoningTags("<think>internal steps</think>\nহোয়াটসঅ্যাপে পাঠিয়ে দিয়েছি।"));
+    assertEquals("ঠিক আছে", AiAgent.stripReasoningTags("ঠিক আছে<think>cut off"));
+  }
+  @Test public void detectsWritingAndCodingRequestsAndAuditsBrokenCode() {
+    assertTrue(AiAgent.isWritingOrCodingRequest("ডঃ বি আর আম্বেদকর নিয়ে বিস্তারিত লিখে রাহুলকে হোয়াটসঅ্যাপে পাঠাও"));
+    assertTrue(AiAgent.isWritingOrCodingRequest("একটা ফরমাল জিমেইল লিখে দাও"));
+    assertTrue(AiAgent.isCodingRequest("Python-এ একটা ক্যালকুলেটর কোড লিখে দাও"));
+    assertTrue(AiAgent.isWritingOrCodingRequest("Write a Java binary search program and send it on WhatsApp"));
+    assertFalse(AiAgent.isWritingOrCodingRequest("টর্চ জ্বালাও"));
+
+    assertFalse(AiAgent.hasCodeSyntaxAnomaly("```python\ndef add(a, b):\n    return a + b\n```"));
+    assertFalse(AiAgent.hasCodeSyntaxAnomaly("```java\nclass A { void f() { String s = \"{\"; } }\n```"));
+    assertTrue(AiAgent.hasCodeSyntaxAnomaly("```java\nclass A { void f() { System.out.println(1); }\n```"));
+    assertTrue(AiAgent.hasCodeSyntaxAnomaly("```python\ndef f():\n    return 1"));
+  }
+  @Test public void resolvesShortLabelBengaliAcronymAndPackageApps() {
+    assertEquals("physics wallah", MobileActions.appQuery("ফিজিক্সওয়ালা অ্যাপটি"));
+    assertEquals("physics wallah", MobileActions.appQuery("ফিজিক্স ওয়ালা অ্যাপ"));
+    assertEquals("xyz.penpencil.physicswala", MobileActions.resolvePlayPackage("ফিজিক্সওয়ালা"));
+    assertEquals("xyz.penpencil.physicswala", MobileActions.resolvePlayPackage("PW"));
+
+    assertTrue(MobileActions.scoreAppCandidate("ফিজিক্সওয়ালা অ্যাপটি", "PW", "PW", "xyz.penpencil.physicswala") >= 0.90);
+    assertTrue(MobileActions.scoreAppCandidate("PW", "PW", "PW", "xyz.penpencil.physicswala") >= 0.99);
+    assertTrue(MobileActions.scoreAppCandidate("Physics Wallah", "PW", "PW", "com.example.study") >= 0.90);
+    assertTrue(MobileActions.scoreAppCandidate("X", "X", "X", "com.twitter.android") >= 0.99);
+    assertTrue(MobileActions.scoreAppCandidate("ইনশট", "InShot", "InShot", "com.camerasideas.instashot") >= 0.85);
+    assertTrue(MobileActions.scoreAppCandidate("ফোন পে অ্যাপটি", "PhonePe", "PhonePe", "com.phonepe.app") >= 0.95);
+    assertTrue(MobileActions.scoreAppCandidate("ফিজিক্সওয়ালা", "WhatsApp", "WhatsApp", "com.whatsapp") < 0.50);
+  }
 }

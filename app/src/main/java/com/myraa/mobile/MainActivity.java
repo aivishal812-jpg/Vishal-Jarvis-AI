@@ -632,7 +632,7 @@ public class MainActivity extends Activity {
       });
     }
     @JavascriptInterface public void mobileAction(String id,String name,String args) {
-      if(args==null||args.length()>10000)return;
+      if(args==null||args.length()>40000)return;
       runOnUiThread(()->{
         String act="";
         try{act=new JSONObject(args).optString("action","");}catch(JSONException ignored){}
@@ -1134,7 +1134,7 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen (স্ক্রিনে কী আছে / স্ক্রিন পড়ো / এটা কী দেখাচ্ছে / read my screen / what's on my screen), ALWAYS call mobile_action with action='read_screen' immediately and read/summarize the returned text or visual screen frame clearly. CRITICAL FOR TIME: Whenever the user asks what time it is right now (এখন বাজছে কটা / এখন কটা বাজে / টাইম কটা বাজে / সময় কত / what time is it), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock — NEVER guess or read the stale session-start time. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo). If the user asks to go to the Home screen (হোম স্ক্রিনে চলে আসো / go to home screen), call open_settings_panel with panel='home'. If the user asks to lock the phone (Lock my phone / ফোন লক করো / স্ক্রিন লক করো / ফোন বন্ধ করো), call mobile_action with action='lock_screen'."));
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR WRITING, FORMAL EMAILS & CODING: Whenever the user asks you to write a detailed essay, biography, article, formal Gmail/email (e.g. about Dr. B. R. Ambedkar), or code in any programming language and send it via WhatsApp/SMS (send_message) or save/copy it (save_note/copy_text), compose the COMPLETE, richly detailed, well-structured text (250–600 words) or COMPLETE, internally audited, bug-free, production-ready code (check syntax, brackets, imports, and edge cases first!) and place the ENTIRE text/code into send_message's `text` argument — NEVER shorten it to 1–2 lines! Only keep your spoken voice confirmation brief after calling the tool. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen (স্ক্রিনে কী আছে / স্ক্রিন পড়ো / এটা কী দেখাচ্ছে / read my screen / what's on my screen), ALWAYS call mobile_action with action='read_screen' immediately and read/summarize the returned text or visual screen frame clearly. CRITICAL FOR TIME: Whenever the user asks what time it is right now (এখন বাজছে কটা / এখন কটা বাজে / টাইম কটা বাজে / সময় কত / what time is it), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock — NEVER guess or read the stale session-start time. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo). If the user asks to go to the Home screen (হোম স্ক্রিনে চলে আসো / go to home screen), call open_settings_panel with panel='home'. If the user asks to lock the phone (Lock my phone / ফোন লক করো / স্ক্রিন লক করো / ফোন বন্ধ করো), call mobile_action with action='lock_screen'."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
@@ -1220,8 +1220,8 @@ public class MainActivity extends Activity {
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
       .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
       .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300L)
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try {
@@ -1287,7 +1287,7 @@ public class MainActivity extends Activity {
         if (!nativeLiveActive || liveGeneration.get() != mine) return;
         String message = AiAgent.safeMessage(failure);
         store.fail(taskId, message);
-        emit(json("type", "live-native", "id", id, "state", "speaking", "role", "model", "text", message, "final", true));
+        emit(json("type", "live-native", "id", id, "state", "speaking", "role", "model", "text", message, "final", true, "error", true));
         speakLiveText(message, id, mine);
       }
     });

@@ -47,16 +47,16 @@ public final class MobileActions {
   /** Bengali / Banglish app names the user says, mapped to what Android can resolve. */
   private static final String[][] APP_ALIASES={
     {"ইউটিউব","youtube"},{"ইউ টিউব","youtube"},{"यूट्यूब","youtube"},
-    {"হোয়াটসঅ্যাপ","whatsapp"},{"হোয়াটস এপ","whatsapp"},{"व्हाट्सएप","whatsapp"},{"व्हाट्सऐप","whatsapp"},
+    {"হোয়াটসঅ্যাপ","whatsapp"},{"হোয়াটস এপ","whatsapp"},{"হোয়াটসঅ্যাপ","whatsapp"},{"व्हाट्सएप","whatsapp"},{"व्हाट्सऐप","whatsapp"},
     {"ইনস্টাগ্রাম","instagram"},{"इंस्टाग्राम","instagram"},
     {"ফেসবুক","facebook"},{"फेसबुक","facebook"},
     {"টেলিগ্রাম","telegram"},{"টেলিগ্ৰাম","telegram"},{"टेलीग्राम","telegram"},
     {"মেসেঞ্জার","messenger"},{"मैसेंजर","messenger"},
-    {"ক্যালকুলেটর","calculator"},{"कैलकुलेटर","calculator"},
+    {"ক্যালকুলেটর","calculator"},{"ক্যালকুলেটার","calculator"},{"कैलकुलेटर","calculator"},
     {"ক্যামেরা","camera"},{"कैमरा","camera"},
     {"গ্যালারি","gallery"},{"गैलरी","gallery"},
     {"সেটিংস","settings"},{"सेटिंग्स","settings"},
-    {"প্লে স্টোর","play store"},{"गুগল প্লে স্টোর","play store"},{"प्ले स्टोर","play store"},
+    {"প্লে স্টোর","play store"},{"গুগল প্লে স্টোর","play store"},{"प्ले स्टोर","play store"},
     {"জিমেইল","gmail"},{"ग्मेल","gmail"},
     {"ফোন","phone"},{"फोन","phone"},
     {"কন্ট্যাক্টস","contacts"},{"কনট্যাক্ট","contacts"},{"संपर्क","contacts"},
@@ -66,9 +66,22 @@ public final class MobileActions {
     {"ক্রোম","chrome"},{"গুগল ক্রোম","chrome"},
     {"স্পটিফাই","spotify"},{"ইউটিউব মিউজিক","youtube music"},{"ইউ টিউব মিউজিক","youtube music"},
     {"স্ন্যাপচ্যাট","snapchat"},{"ফ্লিপকার্ট","flipkart"},{"অ্যামাজন","amazon"},
-    {"জোমাটো","zomato"},{"সুইগি","swiggy"},{"পেটিএম","paytm"},{"ফোনপে","phonepe"},
-    {"গুগল পে","google pay"},{"নেটফ্লিক্স","netflix"},{"হটস্টার","hotstar"},
-    {"गाना","gaana"},{"গানা","gaana"},{"জিওসাভন","jiosaavn"}
+    {"জোমাটো","zomato"},{"সুইগি","swiggy"},{"পেটিএম","paytm"},{"ফোনপে","phonepe"},{"ফোন পে","phonepe"},
+    {"গুগল পে","google pay"},{"জিপে","gpay"},{"নেটফ্লিক্স","netflix"},{"হটস্টার","hotstar"},{"জিওহটস্টার","jiohotstar"},{"জিও হটস্টার","jiohotstar"},
+    {"জিওসিনেমা","jiocinema"},{"জিও সিনেমা","jiocinema"},{"জিওটিভি","jiotv"},{"মাইজিও","myjio"},
+    {"गाना","gaana"},{"গানা","gaana"},{"জিওসাভন","jiosaavn"},
+    {"ফিজিক্সওয়ালা","physics wallah"},{"ফিজিক্স ওয়ালা","physics wallah"},{"ফিজিক্সওয়ালা","physics wallah"},{"ফিজিক্স ওয়ালা","physics wallah"},
+    {"ফিজিক্স বালা","physics wallah"},{"ফিজিক্সবালা","physics wallah"},{"পিডব্লিউ","pw"},{"পি ডব্লিউ","pw"},
+    {"फिजिक्स वाला","physics wallah"},{"फिजिक्सवाला","physics wallah"},{"पीडब्ल्यू","pw"},
+    {"physicswala","physics wallah"},{"physicswallah","physics wallah"},{"physics wala","physics wallah"},
+    {"আনঅ্যাকাডেমি","unacademy"},{"বাইজুস","byjus"},{"ভেদান্তু","vedantu"},{"অ্যালেন","allen"},{"ডাউটনাট","doubtnut"},
+    {"মিশো","meesho"},{"মিন্ট্রা","myntra"},{"জেপ্টো","zepto"},{"ব্লিঙ্কিট","blinkit"},
+    {"চ্যাটজিপিটি","chatgpt"},{"ডিসকর্ড","discord"},{"ক্যানভা","canva"},{"ট্রুকলার","truecaller"},
+    {"উবার","uber"},{"ওলা","ola"},{"র‍্যাপিডো","rapido"},{"র্যাপিডো","rapido"},
+    {"ডিজিলকার","digilocker"},{"এয়ারটেল","airtel"},{"ইয়োনো","yono"},{"গ্রো","groww"},{"জেরোধা","zerodha"},
+    {"ফ্রি ফায়ার","free fire"},{"বিজিএমআই","bgmi"},{"লুডো কিং","ludo king"},{"ক্যাপকাট","capcut"},
+    {"পিন্টারেস্ট","pinterest"},{"রেডিট","reddit"},{"লিঙ্কডইন","linkedin"},{"জুম","zoom"},{"গুগল মিট","google meet"},
+    {"ভিএলসি","vlc"},{"এমএক্স প্লেয়ার","mx player"},{"প্রাইম ভিডিও","prime video"},{"টুইটার","twitter"},{"থ্রেডস","threads"}
   };
   private static final String[] PLAYER_ORDER={"spotify","youtube_music","youtube","prime_music","gaana","jiosaavn"};
   static final Map<String,String> KNOWN_PLAY_PACKAGES=new LinkedHashMap<>();
@@ -99,6 +112,9 @@ public final class MobileActions {
     KNOWN_PLAY_PACKAGES.put("threads","com.instagram.barcelona");
     KNOWN_PLAY_PACKAGES.put("flipkart","com.flipkart.android");
     KNOWN_PLAY_PACKAGES.put("amazon","in.amazon.mShop.android.shopping");
+    KNOWN_PLAY_PACKAGES.put("meesho","com.meesho.supply");
+    KNOWN_PLAY_PACKAGES.put("myntra","com.myntra.android");
+    KNOWN_PLAY_PACKAGES.put("zepto","com.zeptoconsumerapp");
     KNOWN_PLAY_PACKAGES.put("zomato","com.application.zomato");
     KNOWN_PLAY_PACKAGES.put("swiggy","in.swiggy.android");
     KNOWN_PLAY_PACKAGES.put("blinkit","com.grofers.customerapp");
@@ -108,8 +124,31 @@ public final class MobileActions {
     KNOWN_PLAY_PACKAGES.put("gpay","com.google.android.apps.nbu.paisa.user");
     KNOWN_PLAY_PACKAGES.put("netflix","com.netflix.mediaclient");
     KNOWN_PLAY_PACKAGES.put("hotstar","in.startv.hotstar");
+    KNOWN_PLAY_PACKAGES.put("jiohotstar","in.startv.hotstar");
     KNOWN_PLAY_PACKAGES.put("jiocinema","com.jio.media.ondemand");
+    KNOWN_PLAY_PACKAGES.put("jiotv","com.jio.jioplay.tv");
+    KNOWN_PLAY_PACKAGES.put("myjio","com.jio.myjio");
+    KNOWN_PLAY_PACKAGES.put("airtel","com.myairtelapp");
+    KNOWN_PLAY_PACKAGES.put("sonyliv","com.sonyliv");
+    KNOWN_PLAY_PACKAGES.put("zee5","com.graymatrix.did");
     KNOWN_PLAY_PACKAGES.put("prime video","com.amazon.avod.thirdpartyclient");
+    KNOWN_PLAY_PACKAGES.put("physics wallah","xyz.penpencil.physicswala");
+    KNOWN_PLAY_PACKAGES.put("physicswallah","xyz.penpencil.physicswala");
+    KNOWN_PLAY_PACKAGES.put("physicswala","xyz.penpencil.physicswala");
+    KNOWN_PLAY_PACKAGES.put("pw","xyz.penpencil.physicswala");
+    KNOWN_PLAY_PACKAGES.put("unacademy","com.unacademyapp");
+    KNOWN_PLAY_PACKAGES.put("byjus","com.byjus.thelearningapp");
+    KNOWN_PLAY_PACKAGES.put("vedantu","com.vedantu.app");
+    KNOWN_PLAY_PACKAGES.put("allen","in.allen.digital");
+    KNOWN_PLAY_PACKAGES.put("doubtnut","com.doubtnutapp");
+    KNOWN_PLAY_PACKAGES.put("digilocker","com.digilocker.android");
+    KNOWN_PLAY_PACKAGES.put("irctc","cris.org.in.prs.ima");
+    KNOWN_PLAY_PACKAGES.put("groww","com.nextbillion.groww");
+    KNOWN_PLAY_PACKAGES.put("zerodha","com.zerodha.kite3");
+    KNOWN_PLAY_PACKAGES.put("kite","com.zerodha.kite3");
+    KNOWN_PLAY_PACKAGES.put("yono","com.sbi.lotusintouch");
+    KNOWN_PLAY_PACKAGES.put("yono sbi","com.sbi.lotusintouch");
+    KNOWN_PLAY_PACKAGES.put("cred","com.dreamplug.androidapp");
     KNOWN_PLAY_PACKAGES.put("truecaller","com.truecaller");
     KNOWN_PLAY_PACKAGES.put("uber","com.ubercab");
     KNOWN_PLAY_PACKAGES.put("ola","com.olacabs.customer");
@@ -185,21 +224,43 @@ public final class MobileActions {
       public boolean installed(String pkg){try{activity.getPackageManager().getPackageInfo(pkg,0);return true;}catch(Exception e){return false;}}
       public Intent app(String label){
         PackageManager pm=activity.getPackageManager();
-        Intent main=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        String wanted=normalize(label);
-        if(wanted.length()<3)return null; // never guess from one or two letters
-        Intent prefix=null,contains=null;
-        for(ResolveInfo info:pm.queryIntentActivities(main,0)){
-          if(!info.activityInfo.exported)continue;
-          String candidate=normalize(info.loadLabel(pm).toString());
-          if(candidate.equals(wanted))return launcherIntent(info);
-          if(prefix==null&&candidate.startsWith(wanted))prefix=launcherIntent(info);
-          // "contains" only when the label is long enough for the match to be meaningful.
-          if(contains==null&&wanted.length()>=5&&candidate.contains(wanted))contains=launcherIntent(info);
+        String wanted=appQuery(label);
+        if(wanted.isEmpty())return null;
+        // 1. Direct known package lookup (catches apps whose icon label differs from brand name, e.g. Physics Wallah -> "PW")
+        String knownPkg=KNOWN_PLAY_PACKAGES.get(wanted);
+        if(knownPkg!=null){
+          Intent direct=pm.getLaunchIntentForPackage(knownPkg);
+          if(direct!=null)return direct;
         }
-        return prefix!=null?prefix:contains;
+        // 2. Smart multi-signal match across every launchable app (activity label, application label, package segments, initials, Bengali phonetics & fuzzy match)
+        Intent main=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        ResolveInfo bestInfo=null;
+        double bestScore=0.0;
+        for(ResolveInfo info:pm.queryIntentActivities(main,0)){
+          if(info==null||info.activityInfo==null||!info.activityInfo.exported)continue;
+          String actLabel=info.loadLabel(pm)==null?"":info.loadLabel(pm).toString();
+          String appLabel="";
+          try{
+            if(info.activityInfo.applicationInfo!=null){
+              CharSequence cs=info.activityInfo.applicationInfo.loadLabel(pm);
+              if(cs!=null)appLabel=cs.toString();
+            }
+          }catch(RuntimeException ignored){}
+          String pkgName=info.activityInfo.packageName==null?"":info.activityInfo.packageName;
+          double score=scoreAppCandidate(wanted,actLabel,appLabel,pkgName);
+          if(score>bestScore){
+            bestScore=score;
+            bestInfo=info;
+          }
+        }
+        if(bestInfo!=null&&bestScore>=0.78)return launcherIntent(pm,bestInfo);
+        return null;
       }
-      private Intent launcherIntent(ResolveInfo info){
+      private Intent launcherIntent(PackageManager pm,ResolveInfo info){
+        if(info.activityInfo!=null&&info.activityInfo.packageName!=null){
+          Intent pkgLaunch=pm.getLaunchIntentForPackage(info.activityInfo.packageName);
+          if(pkgLaunch!=null)return pkgLaunch;
+        }
         return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
           .setClassName(info.activityInfo.packageName,info.activityInfo.name);
       }
@@ -486,7 +547,7 @@ public final class MobileActions {
     if(args.optBoolean("confirm",false)&&(recipient.isEmpty()||text.isEmpty())){confirmSend(id);return;}
     String app=normalize(args.optString("app","whatsapp"));
     if(app.isEmpty())app="whatsapp";
-    if(text.isEmpty()||text.length()>4000){finish(id,"invalid","Tell me the complete message to send.");return;}
+    if(text.isEmpty()||text.length()>16000){finish(id,"invalid","Tell me the complete message to send (up to 16000 characters).");return;}
     if(recipient.isEmpty()||recipient.length()>100){finish(id,"invalid","Whom should I message? Give a saved name, a phone number or the app username.");return;}
     // Direct send by default whenever recipient & text are clear; only draft if confirm was explicitly false.
     boolean direct=!args.has("confirm")||args.optBoolean("confirm",true);
@@ -1008,14 +1069,14 @@ public final class MobileActions {
     finish(id,opened?"navigated":"unavailable",opened?"Maps opened for "+target+". Start navigation when you are ready.":"No maps app or browser could handle that destination.");
   }
   private void share(String id,String text){
-    String body=limit(text,4000,"");
+    String body=limit(text,16000,"");
     if(body.isEmpty()){finish(id,"invalid","There is nothing to share.");return;}
     Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,body);
     boolean opened=launcher.open(Intent.createChooser(send,"Share with"));
     finish(id,opened?"shared":"unavailable",opened?"Android share sheet opened. Choose the app yourself.":"No app can share text on this device.");
   }
   private void copy(String id,String text){
-    String body=limit(text,8000,"");
+    String body=limit(text,16000,"");
     if(body.isEmpty()){finish(id,"invalid","There is nothing to copy.");return;}
     try{
       ClipboardManager clipboard=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1131,13 +1192,145 @@ public final class MobileActions {
     if(trimmed.isEmpty())return fallback;
     return trimmed.length()>max?trimmed.substring(0,max):trimmed;
   }
-  /** "ইউটিউব খোলো", "the YouTube app" and "my calculator" all become the launcher label. */
+  /** "ইউটিউব খোলো", "ফিজিক্সওয়ালা অ্যাপটি", "the YouTube app" and "my calculator" all become the clean app query. */
   static String appQuery(String raw){
     String name=normalize(raw).replaceAll("^[\"'“”]|[\"'“”]$","").replaceAll("\\s+"," ").trim();
     for(String[] alias:APP_ALIASES)if(normalize(alias[0]).equals(name))return alias[1];
-    name=name.replaceAll("^(?:the|a|an|my)\\s+","").replaceAll("\\s+(?:app|application)$","").replaceAll("\\s+"," ").trim();
+    name=name
+      .replaceAll("^(?:the|a|an|my|আমার|এই|ওই)\\s+","")
+      .replaceAll("\\s+(?:app|application)$","")
+      .replaceAll("\\s*(?:অ্যাপটি|অ্যাপটা|অ্যাপ|এপটি|এপটা|এপ|ऐप|एप)$","")
+      .replaceAll("(?:টি|টা)$","")
+      .replaceAll("\\s+"," ").trim();
     for(String[] alias:APP_ALIASES)if(normalize(alias[0]).equals(name))return alias[1];
     return name;
+  }
+
+  /**
+   * Scores how strongly a user's spoken app query matches an installed Android app across:
+   * exact label (including 1-2 char labels like "PW", "X", "Vi"), space-stripped label,
+   * acronyms/initials ("Physics Wallah" <-> "PW"), applicationInfo label, package-name segments
+   * ("xyz.penpencil.physicswala"), Bengali->English transliteration, phonetic keys, and fuzzy edit similarity.
+   */
+  static double scoreAppCandidate(String rawQuery,String activityLabel,String applicationLabel,String packageName){
+    String q=appQuery(rawQuery);
+    if(q.isEmpty())return 0.0;
+    String qCompact=q.replaceAll("[^\\p{L}\\p{N}]","");
+    String qInitials=initialsOf(q);
+    Set<String> qVariants=new LinkedHashSet<>();
+    qVariants.add(q);
+    if(!qCompact.isEmpty())qVariants.add(qCompact);
+    for(String v:BengaliPhonetics.latinVariants(q)){
+      String n=normalize(v);
+      if(!n.isEmpty()){
+        qVariants.add(n);
+        String vc=n.replaceAll("[^a-z0-9]","");
+        if(!vc.isEmpty())qVariants.add(vc);
+      }
+    }
+    String qPhonetic=BengaliPhonetics.phoneticKey(q);
+    String qCons=BengaliPhonetics.consonantKey(qPhonetic);
+
+    double best=0.0;
+    String[] labels={activityLabel==null?"":activityLabel,applicationLabel==null?"":applicationLabel};
+    for(String lbl:labels){
+      String cand=normalize(lbl);
+      if(cand.isEmpty())continue;
+      String candCompact=cand.replaceAll("[^\\p{L}\\p{N}]","");
+      String candInitials=initialsOf(cand);
+      String candPhonetic=BengaliPhonetics.phoneticKey(cand);
+      String candCons=BengaliPhonetics.consonantKey(candPhonetic);
+
+      if(cand.equals(q))return 1.0;
+      if(!qCompact.isEmpty()&&candCompact.equals(qCompact))best=Math.max(best,0.97);
+      // Acronym / initials match: e.g. "Physics Wallah" (initials "pw") <-> "PW", or query "pw" <-> "Physics Wallah"
+      if(qInitials.length()>=2&&candCompact.equals(qInitials))best=Math.max(best,0.94);
+      if(candInitials.length()>=2&&qCompact.equals(candInitials))best=Math.max(best,0.94);
+      if(q.length()<=2&&candCompact.equals(qCompact))best=Math.max(best,0.98);
+
+      for(String v:qVariants){
+        if(v.length()<3)continue;
+        if(cand.equals(v)||candCompact.equals(v))best=Math.max(best,0.96);
+        else if(cand.startsWith(v)||candCompact.startsWith(v))best=Math.max(best,0.89);
+        else if(v.length()>=4&&(cand.contains(v)||candCompact.contains(v)))best=Math.max(best,0.85);
+        else if(candCompact.length()>=4&&v.contains(candCompact)&&candCompact.length()*2>=v.length())best=Math.max(best,0.82);
+        if(v.length()>=4&&candCompact.length()>=4){
+          double sim=editSimilarity(v.replaceAll("[^a-z0-9]",""),candCompact.replaceAll("[^a-z0-9]",""));
+          if(sim>=0.78)best=Math.max(best,sim);
+        }
+      }
+      if(qPhonetic.length()>=4&&!candPhonetic.isEmpty()){
+        if(candPhonetic.equals(qPhonetic))best=Math.max(best,0.90);
+        else if(qCons.length()>=3&&qCons.equals(candCons)&&qPhonetic.charAt(0)==candPhonetic.charAt(0))best=Math.max(best,0.88);
+        else if(candPhonetic.startsWith(qPhonetic)||qPhonetic.startsWith(candPhonetic)){
+          if(Math.min(candPhonetic.length(),qPhonetic.length())>=4)best=Math.max(best,0.84);
+        } else {
+          double pSim=editSimilarity(qPhonetic,candPhonetic);
+          if(pSim>=0.82)best=Math.max(best,pSim*0.95);
+        }
+      }
+    }
+
+    // Check package name segments (e.g. "xyz.penpencil.physicswala" -> "physicswala")
+    if(packageName!=null&&!packageName.isEmpty()){
+      String pkgLow=packageName.toLowerCase(Locale.ROOT);
+      String[] segments=pkgLow.split("\\.");
+      for(String seg:segments){
+        if(seg.length()<4)continue;
+        if(seg.equals("com")||seg.equals("org")||seg.equals("net")||seg.equals("android")||seg.equals("google")||seg.equals("apps")||seg.equals("app")||seg.equals("mobile")||seg.equals("client"))continue;
+        String segPhonetic=BengaliPhonetics.compactKey(seg);
+        for(String v:qVariants){
+          String vc=v.replaceAll("[^a-z0-9]","");
+          if(vc.length()<4)continue;
+          if(seg.equals(vc))best=Math.max(best,0.93);
+          else if(seg.contains(vc)||vc.contains(seg)){
+            if(Math.min(seg.length(),vc.length())>=5)best=Math.max(best,0.86);
+          } else {
+            double sim=editSimilarity(vc,seg);
+            if(sim>=0.80)best=Math.max(best,sim*0.96);
+          }
+        }
+        if(qPhonetic.length()>=4&&segPhonetic.length()>=4){
+          if(segPhonetic.equals(qPhonetic))best=Math.max(best,0.91);
+          else {
+            double pSim=editSimilarity(qPhonetic,segPhonetic);
+            if(pSim>=0.82)best=Math.max(best,pSim*0.94);
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  private static String initialsOf(String phrase){
+    if(phrase==null||phrase.isEmpty())return "";
+    String[] parts=phrase.trim().split("[\\s\\-_]+");
+    if(parts.length<2)return "";
+    StringBuilder out=new StringBuilder();
+    for(String p:parts){
+      if(!p.isEmpty()&&Character.isLetterOrDigit(p.charAt(0)))out.append(Character.toLowerCase(p.charAt(0)));
+    }
+    return out.toString();
+  }
+
+  private static double editSimilarity(String a,String b){
+    if(a==null||b==null||a.isEmpty()||b.isEmpty())return 0.0;
+    if(a.equals(b))return 1.0;
+    int maxLen=Math.max(a.length(),b.length());
+    if(Math.abs(a.length()-b.length())>maxLen*0.4)return 0.0;
+    int[] prev=new int[b.length()+1];
+    int[] curr=new int[b.length()+1];
+    for(int j=0;j<=b.length();j++)prev[j]=j;
+    for(int i=1;i<=a.length();i++){
+      curr[0]=i;
+      char ca=a.charAt(i-1);
+      for(int j=1;j<=b.length();j++){
+        int cost=ca==b.charAt(j-1)?0:1;
+        curr[j]=Math.min(Math.min(curr[j-1]+1,prev[j]+1),prev[j-1]+cost);
+      }
+      int[] tmp=prev;prev=curr;curr=tmp;
+    }
+    return 1.0-((double)prev[b.length()]/maxLen);
   }
 
   private void openApp(String id,String input){
@@ -1167,6 +1360,7 @@ public final class MobileActions {
       intent=new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
     }else{
       intent=launcher.app(app);
+      if(intent==null&&!app.equals(normalize(raw)))intent=launcher.app(raw);
       if(intent==null)intent=launcher.app(app+"s");
       if(intent==null)intent=systemApp(app);
       if(intent==null)intent=webApp(app);
@@ -1220,14 +1414,18 @@ public final class MobileActions {
     try{
       PackageManager pm=activity.getPackageManager();
       Intent main=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-      String wanted=normalize(app);
+      String wanted=appQuery(app);
       List<String> scored=new ArrayList<>();
       for(ResolveInfo info:pm.queryIntentActivities(main,0)){
         if(!info.activityInfo.exported)continue;
-        String label=info.loadLabel(pm).toString();
+        String label=info.loadLabel(pm)==null?"":info.loadLabel(pm).toString();
+        String appLabel=info.activityInfo.applicationInfo==null?"":String.valueOf(info.activityInfo.applicationInfo.loadLabel(pm));
         String low=normalize(label);
         if(low.isEmpty())continue;
-        if(low.startsWith(wanted)||low.contains(wanted)||wanted.contains(low))scored.add(label);
+        if(low.startsWith(wanted)||low.contains(wanted)||wanted.contains(low)
+            ||scoreAppCandidate(wanted,label,appLabel,info.activityInfo.packageName)>=0.55){
+          if(!scored.contains(label))scored.add(label);
+        }
         if(scored.size()>=3)break;
       }
       StringBuilder out=new StringBuilder();

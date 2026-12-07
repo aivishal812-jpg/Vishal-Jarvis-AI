@@ -546,6 +546,9 @@ window.MyraaEvents = event => {
       try { s.disconnect(); } catch { /* ignore */ }
     }
     if (event.backgroundLive !== undefined) backgroundLive = !!event.backgroundLive;
+    if (event.error && event.text) {
+      toast(String(event.text), 4000);
+    }
     if (event.state) {
       const st = event.state as LiveState;
       nativeLiveActive = st !== 'disconnected';

@@ -13,12 +13,27 @@ public final class GeminiAccess {
   public static final String PROVIDER_GROK = "grok";
   public static final String PROVIDER_GROQ = "groq";
 
+  public static final String USER_AGENT = "VishalJarvis/2.1 (Android)";
+
   private static final String[] PREFERRED_GROK_MODELS = {
     "grok-3-mini", "grok-3-fast", "grok-3", "grok-2-latest", "grok-2-1212", "grok-2", "grok-beta"
   };
   private static final String[] PREFERRED_GROQ_MODELS = {
-    "llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct",
-    "llama-3.1-8b-instant", "qwen-qwq-32b", "gemma2-9b-it", "mixtral-8x7b-32768"
+    "llama-3.3-70b-versatile",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "qwen/qwen3-32b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant"
+  };
+  private static final String[] GROQ_FALLBACK_ORDER = {
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "qwen/qwen3-32b",
+    "openai/gpt-oss-120b"
   };
   private static final String[] PREFERRED_GEMINI_MODELS = {
     "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"
@@ -51,7 +66,29 @@ public final class GeminiAccess {
   public static final class Failure extends Exception {
     public final String code;
     public final int status;
-    public Failure(String code, int status, String message) { super(message); this.code = code; this.status = status; }
+    public final String providerCode;
+    public final String failedGeneration;
+    public Failure(String code, int status, String message) {
+      this(code, status, message, "", "");
+    }
+    public Failure(String code, int status, String message, String providerCode, String failedGeneration) {
+      super(message);
+      this.code = code;
+      this.status = status;
+      this.providerCode = providerCode == null ? "" : providerCode;
+      this.failedGeneration = failedGeneration == null ? "" : failedGeneration;
+    }
+  }
+
+  /** Ordered list of active Groq fallback models (prioritizing high-TPM tool-capable chat models). */
+  public static List<String> groqFallbackCandidates(String currentModel) {
+    List<String> out = new ArrayList<>();
+    for (String candidate : GROQ_FALLBACK_ORDER) {
+      if (currentModel == null || !candidate.equalsIgnoreCase(currentModel.trim())) {
+        out.add(candidate);
+      }
+    }
+    return out;
   }
 
   /** Detect provider ("gemini", "grok", or "groq") from the API key prefix or model name. */
@@ -63,7 +100,8 @@ public final class GeminiAccess {
     String m = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
     if (m.startsWith("grok-")) return PROVIDER_GROK;
     if (m.startsWith("llama-") || m.startsWith("meta-llama/") || m.startsWith("mixtral-")
-        || m.startsWith("qwen") || m.startsWith("deepseek-") || m.startsWith("gemma2-")) return PROVIDER_GROQ;
+        || m.startsWith("qwen") || m.startsWith("deepseek-") || m.startsWith("gemma2-")
+        || m.startsWith("openai/gpt-oss")) return PROVIDER_GROQ;
     return PROVIDER_GEMINI;
   }
 
@@ -72,8 +110,20 @@ public final class GeminiAccess {
     String m = model.trim().toLowerCase(Locale.ROOT);
     if (PROVIDER_GEMINI.equals(provider)) return m.startsWith("gemini-");
     if (PROVIDER_GROK.equals(provider)) return m.startsWith("grok-");
-    if (PROVIDER_GROQ.equals(provider)) return !m.startsWith("gemini-") && !m.startsWith("grok-");
+    if (PROVIDER_GROQ.equals(provider)) {
+      if (m.startsWith("gemini-") || m.startsWith("grok-")) return false;
+      return isSupportedOpenAiChatModel(m);
+    }
     return false;
+  }
+
+  public static boolean isSupportedOpenAiChatModel(String id) {
+    if (id == null || id.trim().isEmpty()) return false;
+    String lower = id.trim().toLowerCase(Locale.ROOT);
+    return !(lower.contains("whisper") || lower.contains("tts") || lower.contains("embed")
+      || lower.contains("guard") || lower.contains("playai") || lower.contains("image")
+      || lower.contains("orpheus") || lower.contains("compound") || lower.contains("allam")
+      || lower.contains("safeguard") || lower.contains("vision-preview") || lower.contains("distil-"));
   }
 
   public static String endpointForProvider(String provider) {
@@ -89,14 +139,17 @@ public final class GeminiAccess {
   public static Failure failure(String provider, int status, String payload) {
     String label = PROVIDER_GROK.equals(provider) ? "xAI Grok" : PROVIDER_GROQ.equals(provider) ? "Groq" : "Google";
     if (status == 408 || status == 409) return new Failure("PROVIDER_BUSY", status, label + " was busy or the request timed out. Your key and conversation were kept. Try again.");
+    if (status == 413) return new Failure("PAYLOAD_TOO_LARGE", status, label + " rejected the request because it exceeded the model's token limit. Try a shorter request or switch models in Settings.");
     if (status == 429) return new Failure("QUOTA_EXCEEDED", status, label + " is rate-limiting this key right now (quota or too many requests). Your key is still valid; wait a moment or try another model in Settings.");
     if (status >= 500) return new Failure("PROVIDER_UNAVAILABLE", status, label + " is temporarily unavailable. Your key and conversation were kept. Try again later.");
-    String reason = "", message = "";
+    String reason = "", message = "", providerCode = "", failedGeneration = "";
     try {
-      JSONObject root = new JSONObject(payload);
+      JSONObject root = new JSONObject(payload == null ? "" : payload);
       JSONObject error = root.optJSONObject("error");
       if (error != null) {
-        message = error.optString("message", error.optString("code", ""));
+        providerCode = error.optString("code", "");
+        failedGeneration = error.optString("failed_generation", "");
+        message = error.optString("message", providerCode);
         JSONArray details = error.optJSONArray("details");
         if (details != null) for (int i = 0; i < details.length(); i++) {
           JSONObject detail = details.optJSONObject(i);
@@ -110,15 +163,18 @@ public final class GeminiAccess {
     if (!PROVIDER_GEMINI.equals(provider)) {
       String lower = message.toLowerCase(Locale.ROOT);
       if (status == 401 || lower.contains("invalid api key") || lower.contains("incorrect api key")) {
-        return new Failure("API_KEY_INVALID", status, label + " says this API key is invalid. Check that you pasted the full key without extra spaces.");
+        return new Failure("API_KEY_INVALID", status, label + " says this API key is invalid. Check that you pasted the full key without extra spaces.", providerCode, "");
       }
       if (status == 403 || lower.contains("credit") || lower.contains("billing") || lower.contains("permission")) {
-        return new Failure("PROVIDER_ACCESS_DENIED", status, label + " denied access for this key (check account credits or key permissions).");
+        return new Failure("PROVIDER_ACCESS_DENIED", status, label + " denied access for this key (check account credits or key permissions).", providerCode, "");
       }
-      if (status == 404 || lower.contains("model") && (lower.contains("not found") || lower.contains("does not exist"))) {
-        return new Failure("MODEL_UNAVAILABLE", status, label + " could not find this model for your key. Tap Save settings to auto-detect an available model.");
+      if (status == 404 || (lower.contains("model") && (lower.contains("not found") || lower.contains("does not exist") || lower.contains("decommissioned")))) {
+        return new Failure("MODEL_UNAVAILABLE", status, label + " could not find this model for your key. Tap Save settings to auto-detect an available model.", providerCode, "");
       }
-      return new Failure("PROVIDER_HTTP_ERROR", status, label + " returned HTTP " + status + (message.isEmpty() ? "." : ": " + cutSafe(message)));
+      if (status == 400 && ("tool_use_failed".equalsIgnoreCase(providerCode) || lower.contains("failed to call a function") || lower.contains("tool_use_failed") || !failedGeneration.isEmpty())) {
+        return new Failure("TOOL_USE_FAILED", status, label + " could not format a device action for this model.", "tool_use_failed", failedGeneration);
+      }
+      return new Failure("PROVIDER_HTTP_ERROR", status, label + " returned HTTP " + status + (message.isEmpty() ? "." : ": " + cutSafe(message)), providerCode, failedGeneration);
     }
 
     Map<String,String> known = new LinkedHashMap<>();
@@ -190,6 +246,7 @@ public final class GeminiAccess {
       connection.setConnectTimeout(10000);
       connection.setReadTimeout(12000);
       connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("User-Agent", USER_AGENT);
       connection.setRequestProperty("Authorization", "Bearer " + key);
       int status = connection.getResponseCode();
       if (status < 200 || status >= 300) {
@@ -215,12 +272,9 @@ public final class GeminiAccess {
     for (int i = 0; i < data.length(); i++) {
       JSONObject item = data.optJSONObject(i);
       if (item == null) continue;
+      if (!item.optBoolean("active", true)) continue;
       String id = item.optString("id", "").trim();
-      if (id.isEmpty()) continue;
-      String lower = id.toLowerCase(Locale.ROOT);
-      // Exclude audio-only, TTS, guard, or embedding models
-      if (lower.contains("whisper") || lower.contains("tts") || lower.contains("embed")
-          || lower.contains("guard") || lower.contains("playai") || lower.contains("image")) continue;
+      if (id.isEmpty() || !isSupportedOpenAiChatModel(id)) continue;
       list.add(id);
     }
     return list;

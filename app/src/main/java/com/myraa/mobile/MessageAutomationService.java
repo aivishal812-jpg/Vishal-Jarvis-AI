@@ -481,6 +481,11 @@ public final class MessageAutomationService extends AccessibilityService {
         return;
       }
       current.textSet = true;
+      if (current.text.length() > 400 || current.text.contains("\n")) {
+        // Give WhatsApp a moment to lay out long essays/code and switch mic -> send button.
+        scheduleTick();
+        return;
+      }
     }
 
     AccessibilityNodeInfo send = findSend(root);
@@ -509,20 +514,30 @@ public final class MessageAutomationService extends AccessibilityService {
 
   private static int length(CharSequence value) { return value == null ? 0 : value.toString().trim().length(); }
 
+  private boolean pasteText(Job job, AccessibilityNodeInfo composer) {
+    try {
+      ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+      if (clipboard == null) return false;
+      clipboard.setPrimaryClip(ClipData.newPlainText("Vishal Jarvis", job.text));
+      composer.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+      return composer.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+  }
+
   private boolean setText(Job job, AccessibilityNodeInfo composer) {
+    boolean longOrMultiline = job.text != null && (job.text.length() > 400 || job.text.contains("\n"));
+    if (longOrMultiline && pasteText(job, composer)) {
+      return true;
+    }
     Bundle arguments = new Bundle();
     arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, job.text);
     try {
       if (composer.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments) && length(composer.getText()) > 0) return true;
     } catch (RuntimeException ignored) { }
     // Fallback for apps that ignore ACTION_SET_TEXT: paste from the clipboard.
-    try {
-      ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-      clipboard.setPrimaryClip(ClipData.newPlainText("Vishal Jarvis", job.text));
-      composer.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-      if (composer.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return true;
-    } catch (RuntimeException ignored) { }
-    return false;
+    return pasteText(job, composer);
   }
 
   /** The message field is normally the lowest editable, enabled, visible node on screen. */

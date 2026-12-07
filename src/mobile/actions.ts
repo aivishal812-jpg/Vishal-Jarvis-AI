@@ -65,7 +65,7 @@ export const MOBILE_TOOL = {
     location: { type: 'STRING', description: 'Optional place for a calendar event.' },
     description: { type: 'STRING', description: 'Optional notes for a calendar event.' },
     destination: { type: 'STRING', description: 'Place or address to show in Maps. Only for navigate_to.' },
-    text: { type: 'STRING', description: 'The exact text: the message body for send_message or reply_notification (never shorten or rewrite it), custom auto-reply message for set_busy_mode, the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel.' },
+    text: { type: 'STRING', description: 'The exact text: the full message body for send_message or reply_notification (supports full-length detailed essays, formal emails, or complete self-verified multi-line code up to 16000 chars — never shorten or summarize requested essays, emails, or code), custom auto-reply message for set_busy_mode, the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel.' },
     atTime: { type: 'NUMBER', description: 'For set_reminder: when it should fire, as Unix epoch milliseconds computed from the local time. Use either atTime or inMinutes.' },
     inMinutes: { type: 'INTEGER', description: 'For set_reminder: fire this many minutes from now (1-525600).' },
     repeat: { type: 'STRING', enum: ['none', 'daily', 'weekly'], description: 'For set_reminder: repeat schedule. Default none.' },
@@ -111,6 +111,13 @@ const APP_ALIASES: Record<string, string> = {
   'ফাইলস': 'files', 'ফাইল': 'files', 'फाइल': 'files',
   'স্পটিফাই': 'spotify', 'गाना': 'gaana', 'গানা': 'gaana', 'जियोसावन': 'jiosaavn',
   'ক্রোম': 'chrome', 'গুগল ক্রোম': 'chrome',
+  'ফিজিক্সওয়ালা': 'physics wallah', 'ফিজিক্স ওয়ালা': 'physics wallah',
+  'ফিজিক্সওয়ালা': 'physics wallah', 'ফিজিক্স ওয়ালা': 'physics wallah',
+  'পিডব্লিউ': 'pw', 'পি ডব্লিউ': 'pw', 'फिजिक्स वाला': 'physics wallah', 'फिजिक्सवाला': 'physics wallah',
+  'ফোনপে': 'phonepe', 'ফোন পে': 'phonepe', 'পেটিএম': 'paytm', 'গুগল পে': 'google pay',
+  'ফ্লিপকার্ট': 'flipkart', 'অ্যামাজন': 'amazon', 'মিশো': 'meesho',
+  'জোমাটো': 'zomato', 'সুইগি': 'swiggy', 'হটস্টার': 'hotstar', 'জিওহটস্টার': 'jiohotstar',
+  'নেটফ্লিক্স': 'netflix', 'স্ন্যাপচ্যাট': 'snapchat', 'চ্যাটজিপিটি': 'chatgpt',
 };
 /** "the YouTube app" → "youtube" so Android can match the launcher label. */
 function normalizeAppName(value: string): string {
@@ -119,8 +126,10 @@ function normalizeAppName(value: string): string {
   if (direct) return direct;
   // "the YouTube app, please" → "YouTube" before the alias lookup, so Android sees "youtube".
   name = name.replace(/\s+(?:please|now|for me)$/i, '')
-    .replace(/^(?:the|a|an|my|মার|আমার)\s+/iu, '')
-    .replace(/\s+(?:app|application|অ্যাপ|एप)$/iu, '')
+    .replace(/^(?:the|a|an|my|মার|আমার|এই|ওই)\s+/iu, '')
+    .replace(/\s+(?:app|application)$/i, '')
+    .replace(/\s*(?:অ্যাপটি|অ্যাপটা|অ্যাপ|এপটি|এপটা|এপ|ऐप|एप)$/u, '')
+    .replace(/(?:টি|টা)$/u, '')
     .replace(/\s+/g, ' ')
     .trim();
   const alias = APP_ALIASES[name.toLowerCase()];
