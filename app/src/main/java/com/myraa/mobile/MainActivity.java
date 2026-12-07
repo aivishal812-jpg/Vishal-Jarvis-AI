@@ -18,6 +18,11 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
@@ -43,9 +48,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class MainActivity extends Activity {
   private static final String ORIGIN = "https://appassets.androidplatform.net";
   private static final int MICROPHONE_REQUEST = 77;
+  private final Handler mainHandler = new Handler(Looper.getMainLooper());
   private final ExecutorService liveNetwork = Executors.newSingleThreadExecutor();
   private final AtomicInteger liveGeneration = new AtomicInteger();
   private volatile HttpsURLConnection liveConnection;
+  private SpeechRecognizer liveRecognizer;
+  private volatile boolean nativeLiveActive;
+  private volatile boolean nativeLiveThinking;
   private String pendingLiveId;
   private String currentLiveId;
   private AudioCaptureEngine audioCapture;
@@ -108,8 +117,30 @@ public class MainActivity extends Activity {
       ttsReady = status == TextToSpeech.SUCCESS;
       if (ttsReady) tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
         @Override public void onStart(String id) { AiTaskEvents.speaking = true; emit(json("type", "speech", "active", true)); }
-        @Override public void onDone(String id) { AiTaskEvents.speaking = false; emit(json("type", "speech", "active", false)); }
-        @Override public void onError(String id) { AiTaskEvents.speaking = false; emit(json("type", "speech", "active", false)); error("tts", "The installed speech engine could not speak. Text remains available.", null); }
+        @Override public void onDone(String id) {
+          AiTaskEvents.speaking = false;
+          emit(json("type", "speech", "active", false));
+          if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null) {
+            final String activeId = currentLiveId;
+            final int gen = liveGeneration.get();
+            mainHandler.postDelayed(() -> {
+              if (nativeLiveActive && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
+            }, 260);
+          }
+        }
+        @Override public void onError(String id) {
+          AiTaskEvents.speaking = false;
+          emit(json("type", "speech", "active", false));
+          if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null) {
+            final String activeId = currentLiveId;
+            final int gen = liveGeneration.get();
+            mainHandler.postDelayed(() -> {
+              if (nativeLiveActive && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
+            }, 260);
+          } else {
+            error("tts", "The installed speech engine could not speak. Text remains available.", null);
+          }
+        }
       });
     });
     mobileActions=new MobileActions(this,(id,result)->{
@@ -318,15 +349,23 @@ public class MainActivity extends Activity {
       "phone", granted(Manifest.permission.CALL_PHONE),
       "sms", granted(Manifest.permission.SEND_SMS),
       "accessibility", MessageAutomationService.available());
-    JSONObject value = json("model", prefs.getString("model", "gemini-3.5-flash"), "quality", prefs.getString("quality", "low"),
+    String activeModel = prefs.getString("model", "gemini-3.5-flash");
+    String activeProvider = prefs.getString("provider", "");
+    if (activeProvider.isEmpty()) {
+      String savedKey = "";
+      try { savedKey = readKey(); } catch (Exception ignored) { }
+      activeProvider = GeminiAccess.detectProvider(savedKey, activeModel);
+    }
+    JSONObject value = json("model", activeModel, "provider", activeProvider, "quality", prefs.getString("quality", "low"),
       "language", prefs.getString("language", "bn-IN"), "spokenReplies", prefs.getBoolean("spokenReplies", false),
-      "keyConfigured", prefs.contains("keyCipher"), "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(prefs.getString("model", "gemini-3.5-flash")),
+      "keyConfigured", prefs.contains("keyCipher"), "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(activeModel),
       "providerErrorCode", prefs.getString("providerErrorCode", ""), "ttsAvailable", ttsReady, "version", BuildInfo.VERSION,
       "textScale", prefs.getInt("textScale", 100), "pendingTasks", AiTaskStore.get(this).pendingCount(),
       "floatingControlsAllowed", Settings.canDrawOverlays(this), "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"),
       "permissions", permissions, "memory", memoryArray());
     try {
       value.put("pro", json("wakeWord", JarvisPrefs.wakeWord(this), "wakeStatus", WakeWordService.lastStatus,
+        "busyMode", JarvisPrefs.busyMode(this), "busyAutoReply", JarvisPrefs.busyAutoReply(this),
         "secureActions", JarvisPrefs.secureActions(this), "notificationAccess", JarvisNotificationListener.enabled(this),
         "calendar", granted(Manifest.permission.READ_CALENDAR), "homeCity", JarvisPrefs.homeCity(this),
         "fallbackModel", JarvisPrefs.fallbackModel(this), "reminders", ReminderStore.all(this).length(), "notes", NoteStore.all(this).length(),
@@ -375,50 +414,90 @@ public class MainActivity extends Activity {
     private void configureSettings(String raw, boolean checkOnly) {
       try {
         JSONObject input = new JSONObject(raw);
-        String model = input.optString("model", "gemini-3.5-flash");
-        if (!model.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Enter a valid Gemini model identifier.");
-        String liveModel = input.optString("liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"));
-        if (!liveModel.matches("[A-Za-z0-9._-]{1,100}")) throw new Exception("Enter a valid Live voice model identifier.");
+        String rawModel = input.optString("model", "").trim();
+        if (!rawModel.isEmpty() && !rawModel.matches("[A-Za-z0-9._/-]{1,120}")) throw new Exception("Enter a valid model identifier.");
+        String rawLiveModel = input.optString("liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview")).trim();
+        final String liveModel = rawLiveModel.isEmpty() ? "gemini-3.1-flash-live-preview" : rawLiveModel;
+        if (!liveModel.matches("[A-Za-z0-9._/-]{1,120}")) throw new Exception("Enter a valid Live voice model identifier.");
         String quality = input.optString("quality", "low");
         if (!Arrays.asList("low", "balanced", "high").contains(quality)) throw new Exception("Invalid graphics preset.");
         String language = input.optString("language", "bn-IN");
         if (!Arrays.asList("bn-IN", "hi-IN", "en-IN", "en-US").contains(language)) throw new Exception("Invalid language.");
         String key = input.optString("key", "").trim();
         final int token = settingsGeneration.incrementAndGet();
-        emit(json("type", "settings", "status", "checking", "message", checkOnly ? "Checking Google key and model access…" : key.isEmpty() ? "Saving settings…" : "Checking the new key before saving…"));
+        emit(json("type", "settings", "status", "checking", "message", checkOnly ? "Checking API key and auto-detecting model…" : key.isEmpty() ? "Saving settings…" : "Auto-detecting provider & model for your API key…"));
         settingsNetwork.execute(() -> {
           try {
             if (settingsGeneration.get() != token) return;
-            String candidate = key.isEmpty() && checkOnly ? readKey() : key;
+            String savedKey = readKey();
+            String candidate = key.isEmpty() && (checkOnly || rawModel.isEmpty()) ? savedKey : key;
             String networkStatus = NetworkDiagnostics.status(MainActivity.this);
             boolean verified = !candidate.isEmpty();
-            if (checkOnly && !verified) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Enter a new key in this field, or save one before checking the connection.");
+            if (checkOnly && !verified) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Enter a Gemini, Grok or Groq API key in this field, or save one before checking the connection.");
             if (verified && "offline".equals(networkStatus)) throw new GeminiAccess.Failure("NO_INTERNET", 0, "No internet connection is available. Connect to Wi-Fi or mobile data, then retry.");
             if (verified && "captive_portal".equals(networkStatus)) throw new GeminiAccess.Failure("CAPTIVE_PORTAL", 0, "The network requires a sign-in before internet access. Sign in, then retry.");
-            if (verified) provider.verify(candidate, model, connection -> {
-              settingsConnection = connection;
-              if (connection != null && settingsGeneration.get() != token) connection.disconnect();
-            });
+            String effectiveKey = candidate.isEmpty() ? savedKey : candidate;
+            String detectedProvider = GeminiAccess.detectProvider(effectiveKey, rawModel.isEmpty() ? prefs.getString("model", "gemini-3.5-flash") : rawModel);
+            String requestedModel = rawModel;
+            if (!requestedModel.isEmpty() && !GeminiAccess.isProviderModelMatch(detectedProvider, requestedModel)) {
+              requestedModel = ""; // auto-detect model when switching between Gemini, Grok and Groq
+            }
+            GeminiAccess.VerificationResult verifiedResult = null;
+            if (verified) {
+              verifiedResult = provider.verifyAndDetectModel(candidate, requestedModel, connection -> {
+                settingsConnection = connection;
+                if (connection != null && settingsGeneration.get() != token) connection.disconnect();
+              });
+            }
+            String finalModel;
+            String finalProvider;
+            if (verifiedResult != null) {
+              finalModel = verifiedResult.model;
+              finalProvider = verifiedResult.provider;
+            } else {
+              finalProvider = detectedProvider;
+              if (!requestedModel.isEmpty() && GeminiAccess.isProviderModelMatch(finalProvider, requestedModel)) {
+                finalModel = requestedModel;
+              } else if (GeminiAccess.PROVIDER_GEMINI.equals(finalProvider)) {
+                finalModel = "gemini-3.5-flash";
+              } else {
+                finalModel = GeminiAccess.pickBestOpenAiModel(finalProvider, "", Collections.emptyList());
+              }
+            }
             synchronized (settingsLock) {
               if (settingsGeneration.get() != token) return;
               SharedPreferences.Editor edit = prefs.edit();
               if (!checkOnly) {
                 if (!key.isEmpty()) writeKey(edit, key);
-                edit.putString("model", model).putString("quality", quality).putString("language", language)
+                edit.putString("model", finalModel).putString("provider", finalProvider)
+                  .putString("quality", quality).putString("language", language)
                   .putBoolean("spokenReplies", input.optBoolean("spokenReplies", false))
                   .putString("liveModel", liveModel);
+              } else if (verifiedResult != null && key.isEmpty()) {
+                edit.putString("model", finalModel).putString("provider", finalProvider);
               }
-              if (verified && (!checkOnly || key.isEmpty())) edit.putLong("keyVerifiedAt", System.currentTimeMillis()).putString("verifiedModel", model).remove("providerErrorCode");
+              if (verified && (!checkOnly || key.isEmpty())) {
+                edit.putLong("keyVerifiedAt", System.currentTimeMillis())
+                  .putString("verifiedModel", finalModel)
+                  .putString("provider", finalProvider)
+                  .remove("providerErrorCode");
+              }
               if (!edit.commit()) throw new Exception("The settings could not be saved on this device.");
             }
+            String okMessage;
+            if (verifiedResult != null) {
+              okMessage = verifiedResult.providerLabel() + " API key verified · Auto-detected model: " + verifiedResult.model + (checkOnly ? "" : " · Saved.");
+            } else {
+              okMessage = checkOnly ? "Key and model verified." : "Settings saved.";
+            }
             if (settingsGeneration.get() == token) emit(json("type", "settings", "status", checkOnly ? "checked" : "saved", "state", state(),
-              "network", networkStatus, "message", checkOnly ? "Internet and Gemini reachable. Google accepted the key and this model supports text chat." : "Settings saved."));
+              "network", networkStatus, "message", okMessage));
           } catch (Exception failure) {
             if (settingsGeneration.get() == token) {
               GeminiAccess.Failure issue = failure instanceof GeminiAccess.Failure ? (GeminiAccess.Failure) failure : null;
               emit(json("type", "settings", "status", "error", "code", issue == null ? "CONNECTION_FAILED" : issue.code,
                 "network", NetworkDiagnostics.status(MainActivity.this),
-                "message", issue == null ? "Could not reach Gemini. Check internet, DNS and the selected model, then retry. The previous key and settings were kept." : issue.getMessage() + " The previous key and settings were kept."));
+                "message", issue == null ? "Could not reach the AI provider. Check internet, DNS and your API key, then retry. The previous key and settings were kept." : issue.getMessage() + " The previous key and settings were kept."));
             }
           }
         });
@@ -685,7 +764,9 @@ public class MainActivity extends Activity {
           }
           public void event(JSONObject event) { if (generation.get() == token) emit(event); }
           public JSONObject tool(String name, JSONObject args) {
-            if (!foreground && MobileTools.ACTION.equals(name)) return json("status", "permission_required", "message", "Open Vishal Jarvis to perform this phone action. Nothing was done in the background.");
+            if (!foreground && !allowBackgroundLive && !LiveVoiceService.overlayVisible && MobileTools.ACTION.equals(name)) {
+              return json("status", "permission_required", "message", "Open Vishal Jarvis to perform this phone action. Nothing was done in the background.");
+            }
             return runTool(name, args);
           }
         }).run(current);
@@ -741,8 +822,11 @@ public class MainActivity extends Activity {
     try {
       final String payload = args.toString();
       runOnUiThread(() -> {
-        if (!foreground) waiter.complete(json("status", "permission_required", "message", "Open Vishal Jarvis to perform this phone action. Nothing was done in the background."));
-        else mobileActions.execute(actionId, MobileTools.ACTION, payload);
+        if (!foreground && !allowBackgroundLive && !LiveVoiceService.overlayVisible) {
+          waiter.complete(json("status", "permission_required", "message", "Open Vishal Jarvis to perform this phone action. Nothing was done in the background."));
+        } else {
+          mobileActions.execute(actionId, MobileTools.ACTION, payload);
+        }
       });
       if (!waiter.latch.await(45, TimeUnit.SECONDS)) {
         // Never leave the action dangling: cancel it so a stale chooser cannot block the next one.
@@ -801,7 +885,17 @@ public class MainActivity extends Activity {
     });
   }
   private void cancelLive() {
-    pendingLiveId = null; currentLiveId = null; liveGeneration.incrementAndGet(); allowBackgroundLive=false; stopService(new Intent(this,LiveVoiceService.class));
+    pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false;
+    liveGeneration.incrementAndGet(); allowBackgroundLive = false;
+    runOnUiThread(() -> {
+      stopNativeRecognizer();
+      BeepMuter.unmuteLater(300);
+      if (tts != null && AiTaskEvents.speaking) {
+        try { tts.stop(); } catch (RuntimeException ignored) { }
+        AiTaskEvents.speaking = false;
+      }
+    });
+    stopService(new Intent(this, LiveVoiceService.class));
     if (audioCapture != null) audioCapture.stop();
     HttpsURLConnection connection = liveConnection; liveConnection = null; if (connection != null) connection.disconnect();
     WakeWordService.poke(this);
@@ -815,6 +909,12 @@ public class MainActivity extends Activity {
     liveNetwork.execute(() -> {
       try {
         String key = readKey(); if (key.isEmpty()) throw new IOException("Missing key");
+        String activeModel = prefs.getString("model", "gemini-3.5-flash");
+        String activeProvider = GeminiAccess.detectProvider(key, activeModel);
+        if (!GeminiAccess.PROVIDER_GEMINI.equals(activeProvider)) {
+          runOnUiThread(() -> startNativeVoiceSession(id, mine));
+          return;
+        }
         String token = provider.createLiveToken(key, connection -> {
           if (liveGeneration.get() != mine) { if (connection != null) connection.disconnect(); }
           else liveConnection = connection;
@@ -828,8 +928,175 @@ public class MainActivity extends Activity {
             "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a live voice call: reply in one crisp spoken sentence (about 12–15 words) unless the user asks for detail, never add filler, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo)."));
         });
       } catch (Exception error) {
-        if (liveGeneration.get() == mine) emit(json("type", "live-error", "id", id, "message",
-          error instanceof GeminiAccess.Failure ? error.getMessage() : "Could not start Gemini Live. Check the saved key, network and Live model access in Settings."));
+        if (liveGeneration.get() == mine) {
+          // If Gemini Live token fails on a key without Live preview access, fall back to native voice loop if speech recognizer is available
+          if (error instanceof GeminiAccess.Failure && ((GeminiAccess.Failure) error).status != 401 && ((GeminiAccess.Failure) error).status != 403) {
+            runOnUiThread(() -> startNativeVoiceSession(id, mine));
+            return;
+          }
+          emit(json("type", "live-error", "id", id, "message",
+            error instanceof GeminiAccess.Failure ? error.getMessage() : "Could not start Live voice. Check the saved API key and network in Settings."));
+        }
+      }
+    });
+  }
+
+  private void stopNativeRecognizer() {
+    if (liveRecognizer != null) {
+      try { liveRecognizer.cancel(); liveRecognizer.destroy(); } catch (RuntimeException ignored) { }
+      liveRecognizer = null;
+    }
+  }
+
+  private void startNativeVoiceSession(String id, int mine) {
+    if (liveGeneration.get() != mine || (!foreground && !allowBackgroundLive)) return;
+    if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+      emit(json("type", "live-error", "id", id, "message", "No speech recognizer is installed on this phone."));
+      return;
+    }
+    nativeLiveActive = true;
+    nativeLiveThinking = false;
+    listenNativeVoice(id, mine);
+  }
+
+  private void listenNativeVoice(String id, int mine) {
+    if (!nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
+    if (!foreground && !allowBackgroundLive) { cancelLive(); return; }
+    stopNativeRecognizer();
+    emit(json("type", "live-native", "id", id, "state", "listening", "backgroundLive", allowBackgroundLive));
+    liveRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+    liveRecognizer.setRecognitionListener(new RecognitionListener() {
+      @Override public void onReadyForSpeech(Bundle params) { BeepMuter.unmuteLater(700); }
+      @Override public void onBeginningOfSpeech() { }
+      @Override public void onRmsChanged(float rmsdB) { }
+      @Override public void onBufferReceived(byte[] buffer) { }
+      @Override public void onEndOfSpeech() { BeepMuter.mute(MainActivity.this); }
+      @Override public void onPartialResults(Bundle partialResults) {
+        if (!nativeLiveActive || liveGeneration.get() != mine) return;
+        String text = bestSpeechResult(partialResults);
+        if (!text.isEmpty()) emit(json("type", "live-native", "id", id, "role", "user", "text", text, "partial", true));
+      }
+      @Override public void onEvent(int eventType, Bundle params) { }
+      @Override public void onError(int err) {
+        stopNativeRecognizer();
+        BeepMuter.unmuteLater(400);
+        if (!nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
+        if (err == SpeechRecognizer.ERROR_NO_MATCH || err == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            || err == SpeechRecognizer.ERROR_CLIENT || err == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+          mainHandler.postDelayed(() -> {
+            if (nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
+          }, 420);
+        } else {
+          cancelLive();
+          emit(json("type", "live-error", "id", id, "message", "Voice recognition stopped. Tap Talk to resume."));
+        }
+      }
+      @Override public void onResults(Bundle results) {
+        stopNativeRecognizer();
+        BeepMuter.unmuteLater(400);
+        if (!nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
+        String text = bestSpeechResult(results);
+        if (text.isEmpty()) {
+          mainHandler.postDelayed(() -> {
+            if (nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
+          }, 320);
+          return;
+        }
+        handleNativeVoiceTurn(id, mine, text);
+      }
+    });
+    String language = prefs.getString("language", "bn-IN");
+    Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+      .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+      .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+    try {
+      BeepMuter.mute(this);
+      liveRecognizer.startListening(intent);
+    } catch (RuntimeException e) {
+      cancelLive();
+      emit(json("type", "live-error", "id", id, "message", "Microphone could not start."));
+    }
+  }
+
+  private static String bestSpeechResult(Bundle bundle) {
+    ArrayList<String> list = bundle == null ? null : bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+    return list == null || list.isEmpty() || list.get(0) == null ? "" : list.get(0).trim();
+  }
+
+  private void handleNativeVoiceTurn(String id, int mine, String rawSpeech) {
+    String text = VoiceCommandActivity.stripWakeWord(rawSpeech);
+    if (text.isEmpty()) text = rawSpeech.trim();
+    emit(json("type", "live-native", "id", id, "role", "user", "text", text, "partial", false));
+    if (text.matches("(?iu)^(stop|cancel|end call|goodbye|bye|থামো|বন্ধ করো|কল কাটো)[.!।]*$")) {
+      cancelLive();
+      emit(json("type", "live-native", "id", id, "state", "disconnected"));
+      return;
+    }
+    nativeLiveThinking = true;
+    emit(json("type", "live-native", "id", id, "state", "connecting", "backgroundLive", allowBackgroundLive));
+    final String prompt = text;
+    liveNetwork.execute(() -> {
+      String taskId = "live-" + UUID.randomUUID();
+      AiTaskStore store = AiTaskStore.get(MainActivity.this);
+      try {
+        store.enqueue(taskId, prompt);
+        String answer = new AiAgent(MainActivity.this, taskId, new AiAgent.Listener() {
+          @Override public boolean cancelled() { return !nativeLiveActive || liveGeneration.get() != mine; }
+          @Override public void connection(HttpsURLConnection c) {
+            liveConnection = c;
+            if (c != null && (!nativeLiveActive || liveGeneration.get() != mine)) c.disconnect();
+          }
+          @Override public void event(JSONObject ev) {
+            if (!nativeLiveActive || liveGeneration.get() != mine) return;
+            if ("delta".equals(ev.optString("type"))) {
+              emit(json("type", "live-native", "id", id, "role", "model", "text", ev.optString("text", ""), "delta", true));
+            } else {
+              emit(ev);
+            }
+          }
+          @Override public JSONObject tool(String name, JSONObject args) {
+            if (!foreground && !allowBackgroundLive && !LiveVoiceService.overlayVisible && MobileTools.ACTION.equals(name)) {
+              return json("status", "permission_required", "message", "Open Vishal Jarvis to perform this phone action.");
+            }
+            return runTool(name, args);
+          }
+        }).voiceMode(true).run(store.find(taskId));
+        if (!nativeLiveActive || liveGeneration.get() != mine) return;
+        store.complete(taskId, answer);
+        nativeLiveThinking = false;
+        emit(json("type", "live-native", "id", id, "state", "speaking", "role", "model", "text", answer, "final", true, "backgroundLive", allowBackgroundLive));
+        emit(json("type", "state", "state", state()));
+        speakLiveText(answer, id, mine);
+      } catch (Exception failure) {
+        nativeLiveThinking = false;
+        if (!nativeLiveActive || liveGeneration.get() != mine) return;
+        String message = AiAgent.safeMessage(failure);
+        store.fail(taskId, message);
+        emit(json("type", "live-native", "id", id, "state", "speaking", "role", "model", "text", message, "final", true));
+        speakLiveText(message, id, mine);
+      }
+    });
+  }
+
+  private void speakLiveText(String rawText, String id, int mine) {
+    final String clean = rawText == null ? "" : rawText.replaceAll("[*_#`>|]+", "").replaceAll("\\[(.*?)\\]\\((.*?)\\)", "$1").replaceAll("\\s+", " ").trim();
+    runOnUiThread(() -> {
+      if (!nativeLiveActive || liveGeneration.get() != mine) return;
+      BeepMuter.unmuteNow();
+      if (!ttsReady || tts == null || clean.isEmpty()) {
+        mainHandler.postDelayed(() -> {
+          if (nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
+        }, 1200);
+        return;
+      }
+      tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "bn-IN")));
+      String limited = clean.substring(0, Math.min(clean.length(), TextToSpeech.getMaxSpeechInputLength()));
+      if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, "myraa-live-voice") == TextToSpeech.ERROR) {
+        mainHandler.postDelayed(() -> {
+          if (nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
+        }, 1200);
       }
     });
   }

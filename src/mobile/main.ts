@@ -10,7 +10,7 @@ interface MemoryFact { id: string; text: string; at: number }
 interface PermissionState { microphone: boolean; contacts: boolean; camera: boolean; notifications: boolean; overlay: boolean; phone?: boolean; sms?: boolean; accessibility?: boolean }
 interface Turn { role: string; text: string; at?: number }
 interface AppState {
-  history: Turn[]; model: string; liveModel?: string; quality: string; language: string;
+  history: Turn[]; model: string; provider?: string; liveModel?: string; quality: string; language: string;
   keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
   ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; permissions?: PermissionState;
   textScale?: number; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
@@ -35,7 +35,7 @@ declare global {
 }
 
 const bridge = window.MyraaNative;
-const fallbackState: AppState = { history: [], model: 'gemini-3.5-flash', quality: 'low', language: 'bn-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
+const fallbackState: AppState = { history: [], model: 'gemini-3.5-flash', provider: 'gemini', quality: 'low', language: 'bn-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
 let state: AppState = bridge ? JSON.parse(bridge.getState()) : fallbackState;
 
 let system: RobotCharacter | null = null;
@@ -53,6 +53,7 @@ let searchQuery = '';
 let streaming: { element: HTMLElement; body: HTMLElement; text: string } | null = null;
 let activityTimer: ReturnType<typeof setTimeout> | undefined;
 let liveSession: MyraaAudioSession | null = null;
+let nativeLiveActive = false;
 let liveCaption: { role: string; body: HTMLElement } | null = null;
 let lastAudioDiag: Record<string, unknown> | null = null;
 
@@ -81,9 +82,13 @@ function cancelMobileActions() {
 
 function stopVoice() {
   backgroundLive = false;
+  const wasNative = nativeLiveActive;
+  nativeLiveActive = false;
   const session = liveSession; liveSession = null;
-  if (session) cancelMobileActions();
-  session?.disconnect(); bridge?.endLive();
+  if (session || wasNative) cancelMobileActions();
+  session?.disconnect();
+  if (wasNative) liveState('disconnected');
+  bridge?.endLive();
 }
 
 const app = document.querySelector('#app')!;
@@ -169,11 +174,11 @@ app.innerHTML = `
     <form method="dialog" class="dialog-heading"><h2>Settings</h2><button aria-label="Close settings" value="close">${ICONS.close}</button></form>
     <details open>
       <summary>Connection</summary>
-      <p class="muted">Your key and conversations stay on this device. Messages and recent context are sent directly to Google when you ask for a reply.</p>
-      <label>Gemini API key<input id="key" type="password" autocomplete="off" placeholder="Paste your own key"></label>
+      <p class="muted">Paste a <strong>Google Gemini</strong>, <strong>xAI Grok</strong> or <strong>Groq</strong> API key. Vishal Jarvis automatically detects the provider and selects the best working model for your key.</p>
+      <label>AI API key (Gemini, Grok or Groq)<input id="key" type="password" autocomplete="off" placeholder="Paste Gemini (AIza…), Grok (xai-…) or Groq (gsk_…) key"></label>
       <p id="key-state" class="muted"></p>
-      <label>Text model<input id="model" autocomplete="off" placeholder="Model identifier"></label>
-      <label>Live voice model<input id="live-model" autocomplete="off" placeholder="gemini-3.1-flash-live-preview"></label>
+      <label>Active model (auto-detected)<input id="model" autocomplete="off" placeholder="Leave blank to auto-detect from API key"></label>
+      <label>Live voice model (Gemini Live)<input id="live-model" autocomplete="off" placeholder="gemini-3.1-flash-live-preview"></label>
       <label>Language<select id="language">
         <option value="bn-IN">বাংলা (পশ্চিমবঙ্গ) · Default</option>
         <option value="hi-IN">Hindi / Hinglish</option>
@@ -214,7 +219,7 @@ app.innerHTML = `
 
     <details>
       <summary>Jarvis Pro</summary>
-      <p class="muted">Wake word "Hey Jarvis", reminders, notes, notification and calendar reading, weather, daily briefing, find-my-phone, photo questions, fingerprint lock, backup and crash log. Quick Settings tile and home-screen widget are also available.</p>
+      <p class="muted">Wake word "Hey Jarvis", Busy Mode (reads incoming calls &amp; messages aloud and sends instant voice or auto-replies), reminders, notes, notification and calendar reading, weather, daily briefing, find-my-phone, photo questions, fingerprint lock, backup and crash log.</p>
       <p class="muted" id="pro-status"></p>
       <div class="button-row"><button id="pro-settings" class="primary">Open Jarvis Pro settings</button></div>
     </details>
@@ -248,6 +253,34 @@ function setStageState(next: StageActivityState) {
 const notice = (message: string) => { el('notice').textContent = message; };
 const vibe = (pattern: number | number[] = 8) => { try { navigator.vibrate?.(pattern); } catch { /* unsupported */ } };
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+function providerName(provider?: string, model?: string): string {
+  const p = (provider || '').toLowerCase();
+  if (p === 'grok') return 'xAI Grok';
+  if (p === 'groq') return 'Groq';
+  if (p === 'gemini') return 'Google Gemini';
+  const m = (model || '').toLowerCase();
+  if (m.startsWith('grok')) return 'xAI Grok';
+  if (m.startsWith('llama') || m.startsWith('meta-llama/') || m.startsWith('qwen') || m.startsWith('deepseek') || m.startsWith('mixtral')) return 'Groq';
+  return 'Google Gemini';
+}
+
+function detectKeyProvider(key: string): 'grok' | 'groq' | 'gemini' | null {
+  const k = key.trim();
+  if (!k) return null;
+  if (k.startsWith('xai-')) return 'grok';
+  if (k.startsWith('gsk_')) return 'groq';
+  if (k.startsWith('AIza') || k.startsWith('AQ.')) return 'gemini';
+  return null;
+}
+
+function isModelForProvider(provider: 'grok' | 'groq' | 'gemini', model: string): boolean {
+  const m = model.trim().toLowerCase();
+  if (!m) return false;
+  if (provider === 'gemini') return m.startsWith('gemini');
+  if (provider === 'grok') return m.startsWith('grok');
+  return !m.startsWith('gemini') && !m.startsWith('grok');
+}
 
 function timeLabel(at?: number) {
   const date = at ? new Date(at) : new Date();
@@ -301,7 +334,7 @@ function emptyState() {
   card.className = 'empty';
   if (!state.keyConfigured) {
     card.innerHTML = `<h3>Let's get set up</h3>
-      <p>The assistant needs your own Gemini API key. It is stored in Android Keystore on this device and never leaves it except as an authenticated request to Google.</p>
+      <p>Paste your own <strong>Gemini</strong>, <strong>Grok</strong> or <strong>Groq</strong> API key. Jarvis automatically detects which provider and model belong to your key and stores it securely in Android Keystore.</p>
       <button class="primary" id="empty-settings">Add API key</button>`;
     card.querySelector('#empty-settings')!.addEventListener('click', () => openSettings());
   } else {
@@ -443,15 +476,18 @@ function refreshSettings() {
   el<HTMLInputElement>('spoken').checked = state.spokenReplies === true;
   el<HTMLSelectElement>('text-size').value = String(state.textScale || 100);
   el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · created by Vishal · package com.myraa.mobile`.trim();
+  const label = providerName(state.provider, state.model);
+  el('connection').textContent = state.keyConfigured ? `${label} · ${state.model}` : 'Private on this device';
   refreshKeyStatus();
   renderMemory();
   renderPermissions();
 }
 
 function refreshKeyStatus() {
+  const label = providerName(state.provider, state.model);
   el('key-state').textContent = state.keyConfigured
-    ? `A key is saved in Android Keystore. ${state.keyVerified ? 'Google accepted it for this model.' : 'Use Check key & model to verify access.'}`
-    : 'No API key configured yet. Add your own key to chat.';
+    ? `Saved ${label} API key in Android Keystore · Active model: ${state.model}. ${state.keyVerified ? 'Verified and ready.' : 'Tap Check key & model to verify.'}`
+    : 'No API key configured yet. Paste a Gemini (AIza…), Grok (xai-…) or Groq (gsk_…) key.';
 }
 
 function settingsProgress(active: boolean, message: string) {
@@ -510,11 +546,15 @@ function liveState(value: LiveState) {
     outputAnalyser: liveSession?.outputAnalyser ?? null, inputAnalyser: liveSession?.inputAnalyser ?? null });
 }
 
-function liveTranscription(role: 'user' | 'model', text: string) {
+function liveTranscription(role: 'user' | 'model', text: string, replace = false) {
   if (!liveCaption || liveCaption.role !== role) {
     append(role, ''); liveCaption = { role, body: el('messages').lastElementChild!.querySelector('p')! };
   }
-  liveCaption.body.textContent = ((liveCaption.body.textContent || '') + text).slice(-8000);
+  if (replace) {
+    liveCaption.body.textContent = text.slice(-8000);
+  } else {
+    liveCaption.body.textContent = ((liveCaption.body.textContent || '') + text).slice(-8000);
+  }
   scrollToEnd();
   if (role === 'model') lastReply = liveCaption.body.textContent;
 }
@@ -553,7 +593,7 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'tool-result') {
     const result = event.result || {};
-    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped'].includes(result.status);
+    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed'].includes(result.status);
     if (result.data?.suggestions) activity(`${result.message} ${result.data.suggestions}`, 'warn', false);
     activity(result.message || (good ? 'Done.' : 'Not completed.'), good ? 'done' : 'warn', false);
     return;
@@ -568,15 +608,53 @@ window.MyraaEvents = event => {
     scrollToEnd(false);
     return;
   }
+  if (event.type === 'live-native') {
+    if (liveSession) {
+      const s = liveSession; liveSession = null;
+      try { s.disconnect(); } catch { /* ignore */ }
+    }
+    if (event.backgroundLive !== undefined) backgroundLive = !!event.backgroundLive;
+    if (event.state) {
+      const st = event.state as LiveState;
+      nativeLiveActive = st !== 'disconnected';
+      liveState(st);
+    }
+    if (event.role && event.text) {
+      const role = event.role === 'user' ? 'user' : 'model';
+      const replace = event.partial === true || event.partial === false || event.final === true;
+      liveTranscription(role, String(event.text), replace);
+      if (event.partial === false && role === 'user') {
+        // Seal user caption so next turn or model reply creates its own bubble
+      }
+      if (event.final === true && role === 'model') {
+        liveCaption = null;
+      }
+    }
+    return;
+  }
   if (event.type === 'live-token') backgroundLive = !!event.backgroundLive;
-  if (event.type === 'live-token' || event.type === 'live-error') { window.dispatchEvent(new CustomEvent('myraa:mobile-live', { detail: event })); return; }
+  if (event.type === 'live-token' || event.type === 'live-error') {
+    if (event.type === 'live-error' && nativeLiveActive) {
+      nativeLiveActive = false;
+      liveState('disconnected');
+      notice(event.message || 'Live voice stopped.');
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('myraa:mobile-live', { detail: event }));
+    return;
+  }
   if (event.type === 'settings') {
     settingsProgress(event.status === 'checking', event.message || '');
     if (event.state) {
       const changedQuality = event.state.quality !== state.quality;
       state = event.state; renderMemory(); renderPermissions();
       if (event.status === 'saved' || event.status === 'cleared') el<HTMLInputElement>('key').value = '';
-      if (event.status === 'checked') refreshKeyStatus(); else refreshSettings();
+      if (event.status === 'checked') {
+        el<HTMLInputElement>('model').value = state.model;
+        refreshKeyStatus();
+      } else {
+        refreshSettings();
+      }
       if (event.status === 'saved') {
         el<HTMLDialogElement>('settings-panel').close();
         notice(event.message || 'Settings saved.');
@@ -637,8 +715,13 @@ window.MyraaEvents = event => {
     return;
   }
   if (event.type === 'speech' && !liveSession) {
-    setStageState(event.active ? 'speaking' : 'idle');
-    system?.setFrameInput({ activity: event.active ? 'talking' : 'idle' });
+    if (nativeLiveActive) {
+      setStageState(event.active ? 'speaking' : 'listening');
+      system?.setFrameInput({ activity: event.active ? 'talking' : 'listening' });
+    } else {
+      setStageState(event.active ? 'speaking' : 'idle');
+      system?.setFrameInput({ activity: event.active ? 'talking' : 'idle' });
+    }
   }
 };
 
@@ -673,7 +756,7 @@ function clearAttachment() {
 function autoVoice() {
   const take = bridge?.takeLaunchAction?.();
   if (take !== 'voice') return;
-  if (liveSession && liveSession.getState() !== 'disconnected') return;
+  if (nativeLiveActive || (liveSession && liveSession.getState() !== 'disconnected')) return;
   if (busy) return;
   el('voice').click();
 }
@@ -684,7 +767,7 @@ function sendQuery(rawText: string) {
   if (attachedImage) {
     if (busy) { notice('A reply is still running. Tap Stop first, or wait for it.'); return; }
     if (!bridge) return;
-    if (!state.keyConfigured) { notice('Add your Gemini API key in Settings before sending.'); openSettings(); return; }
+    if (!state.keyConfigured) { notice('Add your Gemini, Grok or Groq API key in Settings before sending.'); openSettings(); return; }
     vibe();
     requestId = crypto.randomUUID(); busy = true; pendingText = text;
     append('user', `[Photo] ${text}`); clearAttachment();
@@ -717,10 +800,10 @@ function sendQuery(rawText: string) {
     notice(`Requested: ${command.action.replace('_', ' ')}.`);
     return;
   }
-  // Only a Gemini text reply needs the busy lock; phone actions always run immediately.
+  // Only an AI text reply needs the busy lock; phone actions always run immediately.
   if (busy) { notice('A reply is still running. Tap Stop first, or wait for it.'); return; }
   if (!bridge) { notice('Native chat runs inside the Android app. This is a browser preview.'); return; }
-  if (!state.keyConfigured) { notice('Add your Gemini API key in Settings before sending.'); openSettings(); return; }
+  if (!state.keyConfigured) { notice('Add your Gemini, Grok or Groq API key in Settings before sending.'); openSettings(); return; }
   requestId = crypto.randomUUID(); busy = true; pendingText = text;
   append('user', text);
   notice(''); setStatus('Thinking…');
@@ -743,12 +826,26 @@ el('stop').onclick = () => {
   el('presence').textContent = 'Here with you';
 };
 el('voice').onclick = () => {
-  if (liveSession && liveSession.getState() !== 'disconnected') { stopVoice(); notice('Live voice ended.'); return; }
-  if (!bridge) { notice('Gemini Live voice runs inside the Android app.'); return; }
-  if (!state.keyConfigured) { notice('Add a working Gemini key in Settings to start Live voice.'); openSettings(); return; }
-  if (busy) { notice('Stop the current text reply before starting Live voice.'); return; }
+  if (nativeLiveActive || (liveSession && liveSession.getState() !== 'disconnected')) {
+    stopVoice();
+    notice('Live voice ended.');
+    return;
+  }
+  if (!bridge) { notice('Live voice runs inside the Android app.'); return; }
+  if (!state.keyConfigured) { notice('Add your Gemini, Grok or Groq API key in Settings to start Live voice.'); openSettings(); return; }
+  if (busy) { notice('Stop the current reply before starting Live voice.'); return; }
   if (liveSession && liveSession.getState() === 'connecting') { notice('Still connecting to Live voice…'); return; }
   bridge.stopSpeech(); liveCaption = null;
+  const activeProv = (state.provider || '').toLowerCase();
+  const isNonGemini = activeProv === 'grok' || activeProv === 'groq'
+    || (state.model && !state.model.toLowerCase().startsWith('gemini'));
+  if (isNonGemini) {
+    nativeLiveActive = true;
+    liveState('connecting');
+    notice(`Connecting to Vishal Jarvis Live (${providerName(state.provider, state.model)})…`);
+    bridge.startLive(crypto.randomUUID());
+    return;
+  }
   liveSession = new MyraaAudioSession({
     connection: {
       createSocket: () => new MobileLiveTransport(bridge),
@@ -764,7 +861,7 @@ el('voice').onclick = () => {
       },
       stopNativeCapture: () => { try { bridge.stopNativeCapture?.(); } catch { /* already stopped */ } },
     },
-    onStateChange: liveState, onTranscription: liveTranscription,
+    onStateChange: liveState, onTranscription: (r, t) => liveTranscription(r, t, false),
     onToolCall: (name, args, callback) => {
       if (name === 'remember_fact') {
         let result: Record<string, unknown> = { status: 'rejected', message: 'Memory is unavailable.' };
@@ -793,13 +890,35 @@ el('theme-button').onclick = () => {
   const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
   applyTheme(next);
 };
+el<HTMLInputElement>('key').addEventListener('input', () => {
+  const typed = el<HTMLInputElement>('key').value.trim();
+  if (!typed) { refreshKeyStatus(); return; }
+  const detected = detectKeyProvider(typed);
+  const modelInput = el<HTMLInputElement>('model');
+  if (detected) {
+    const label = providerName(detected);
+    if (modelInput.value && !isModelForProvider(detected, modelInput.value)) {
+      modelInput.value = '';
+    }
+    el('key-state').textContent = `Detected ${label} API key · Best ${label} model will be auto-detected on Save.`;
+  } else {
+    el('key-state').textContent = 'API key entered · Provider and model will be auto-detected on Save.';
+  }
+});
 el('save').onclick = () => {
   if (!bridge) { notice('Save settings in the installed Android app.'); return; }
-  settingsProgress(true, 'Checking and saving settings…');
+  const typedKey = el<HTMLInputElement>('key').value.trim();
+  const detected = detectKeyProvider(typedKey);
+  let chosenModel = el<HTMLInputElement>('model').value.trim();
+  if (detected && chosenModel && !isModelForProvider(detected, chosenModel)) {
+    chosenModel = '';
+    el<HTMLInputElement>('model').value = '';
+  }
+  settingsProgress(true, typedKey ? 'Verifying API key and auto-detecting model…' : 'Checking and saving settings…');
   bridge.configure(JSON.stringify({
-    key: el<HTMLInputElement>('key').value.trim(),
+    key: typedKey,
     liveModel: el<HTMLInputElement>('live-model').value.trim(),
-    model: el<HTMLInputElement>('model').value.trim(),
+    model: chosenModel,
     quality: el<HTMLSelectElement>('quality').value,
     language: el<HTMLSelectElement>('language').value,
     spokenReplies: el<HTMLInputElement>('spoken').checked,
@@ -807,11 +926,18 @@ el('save').onclick = () => {
 };
 el('check-connection').onclick = () => {
   if (!bridge) { notice('Check the connection in the installed Android app.'); return; }
-  settingsProgress(true, 'Checking Google key and model access…');
+  const typedKey = el<HTMLInputElement>('key').value.trim();
+  const detected = detectKeyProvider(typedKey);
+  let chosenModel = el<HTMLInputElement>('model').value.trim();
+  if (detected && chosenModel && !isModelForProvider(detected, chosenModel)) {
+    chosenModel = '';
+    el<HTMLInputElement>('model').value = '';
+  }
+  settingsProgress(true, 'Verifying API key and auto-detecting model…');
   bridge.checkConnection(JSON.stringify({
-    key: el<HTMLInputElement>('key').value.trim(),
+    key: typedKey,
     liveModel: el<HTMLInputElement>('live-model').value.trim(),
-    model: el<HTMLInputElement>('model').value.trim(),
+    model: chosenModel,
   }));
 };
 el('history-toggle').onclick = () => {
@@ -835,7 +961,7 @@ el('clear-history').onclick = () => {
   }
 };
 el('remove-key').onclick = () => {
-  if (confirm('Remove your saved Gemini API key?')) {
+  if (confirm('Remove your saved API key?')) {
     bridge?.clearKey(); state = bridge ? JSON.parse(bridge.getState()) : state;
     refreshSettings(); renderHistory(); notice('Saved key removed.');
   }
@@ -923,7 +1049,7 @@ if (state.lastFailedTask && !state.pendingTasks) {
 void loadAvatar();
 {
   const pro = (state as any).pro;
-  if (pro) el('pro-status').textContent = `Wake word: ${pro.wakeWord ? 'on' : 'off'} · Notifications: ${pro.notificationAccess ? 'on' : 'off'} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;
+  if (pro) el('pro-status').textContent = `Wake word: ${pro.wakeWord ? 'on' : 'off'} · Busy Mode: ${pro.busyMode ? (pro.busyAutoReply ? 'on (auto-reply)' : 'on') : 'off'} · Notifications: ${pro.notificationAccess ? 'on' : 'off'} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;
 }
 setTimeout(autoVoice, 1200);
 if (!bridge) notice('Browser preview — native chat, voice and device actions run inside the Android app.');

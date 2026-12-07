@@ -12,6 +12,10 @@ final class JarvisPrefs {
   static final String HOME_CITY = "pro.homeCity";
   static final String LOCK_SCREEN = "pro.lockScreen";
   static final String SILENT_MIC = "pro.silentMic";
+  static final String BUSY_MODE = "pro.busyMode";
+  static final String BUSY_AUTO_REPLY = "pro.busyAutoReply";
+  static final String BUSY_REPLY_TEXT = "pro.busyReplyText";
+  static final String DEFAULT_BUSY_REPLY = "আমি এখন একটু ব্যস্ত আছি, একটু পরে কথা বলছি।";
   static final String EXTRA_FROM_WAKE = "com.myraa.mobile.FROM_WAKE";
   static final String EXTRA_AUTO_VOICE = "com.myraa.mobile.AUTO_VOICE";
   static final String DEFAULT_FALLBACK = "gemini-2.5-flash";
@@ -19,6 +23,12 @@ final class JarvisPrefs {
   static boolean wakeWord(Context c) { return get(c).getBoolean(WAKE_WORD, false); }
   static boolean lockScreen(Context c) { return get(c).getBoolean(LOCK_SCREEN, true); }
   static boolean secureActions(Context c) { return get(c).getBoolean(SECURE_ACTIONS, false); }
+  static boolean busyMode(Context c) { return get(c).getBoolean(BUSY_MODE, false); }
+  static boolean busyAutoReply(Context c) { return get(c).getBoolean(BUSY_AUTO_REPLY, false); }
+  static String busyReplyText(Context c) {
+    String v = get(c).getString(BUSY_REPLY_TEXT, DEFAULT_BUSY_REPLY);
+    return v == null || v.trim().isEmpty() ? DEFAULT_BUSY_REPLY : v.trim();
+  }
   static String fallbackModel(Context c) {
     String value = get(c).getString(FALLBACK_MODEL, DEFAULT_FALLBACK);
     return value == null || !value.matches("[A-Za-z0-9._-]{0,100}") ? DEFAULT_FALLBACK : value.trim();

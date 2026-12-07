@@ -25,7 +25,8 @@ final class ProActions {
   interface Finisher { void finish(String id, String status, String message, JSONObject data); }
   static final int CALENDAR_REQUEST = 94;
   static final String[] ACTIONS = { "set_reminder", "list_reminders", "cancel_reminder", "save_note", "list_notes", "delete_note",
-    "read_notifications", "clear_notifications", "read_calendar", "get_weather", "daily_briefing", "ring_phone", "open_jarvis_settings" };
+    "read_notifications", "clear_notifications", "read_calendar", "get_weather", "daily_briefing", "ring_phone", "open_jarvis_settings",
+    "set_busy_mode", "reply_notification" };
   private final Activity activity;
   private final Finisher done;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -58,6 +59,8 @@ final class ProActions {
       case "daily_briefing": briefing(id, args.optString("city")); break;
       case "ring_phone": ring(id); break;
       case "open_jarvis_settings": activity.startActivity(new Intent(activity, ProSettingsActivity.class)); done.finish(id, "opened", "Opened Jarvis Pro settings.", null); break;
+      case "set_busy_mode": setBusyMode(id, args); break;
+      case "reply_notification": replyNotification(id, args); break;
       default: done.finish(id, "unsupported", "That Pro action is unavailable.", null);
     }
   }
@@ -139,6 +142,46 @@ final class ProActions {
         .append(n.optString("title")).append(n.optString("text").isEmpty() ? "" : " — " + n.optString("text")).append('\n');
     }
     done.finish(id, "info", text.toString().trim(), new JSONObject().put("notifications", items));
+  }
+  private void setBusyMode(String id, JSONObject args) throws Exception {
+    boolean enabled = args.optBoolean("enabled", true);
+    String customText = args.optString("text", "").trim();
+    boolean hasAutoFlag = args.has("autoReply");
+    boolean autoReply = hasAutoFlag ? args.optBoolean("autoReply", false) : (!customText.isEmpty() || JarvisPrefs.busyAutoReply(activity));
+    if (!enabled) autoReply = false;
+    android.content.SharedPreferences.Editor ed = JarvisPrefs.get(activity).edit()
+      .putBoolean(JarvisPrefs.BUSY_MODE, enabled)
+      .putBoolean(JarvisPrefs.BUSY_AUTO_REPLY, autoReply);
+    if (!customText.isEmpty() && customText.length() <= 280) {
+      ed.putString(JarvisPrefs.BUSY_REPLY_TEXT, customText);
+    }
+    ed.apply();
+    if (enabled && !JarvisNotificationListener.enabled(activity)) {
+      notificationAccess(id);
+      return;
+    }
+    JSONObject data = new JSONObject()
+      .put("busyMode", enabled)
+      .put("autoReply", autoReply)
+      .put("replyText", JarvisPrefs.busyReplyText(activity));
+    String msg;
+    if (!enabled) {
+      msg = "Busy Mode turned off.";
+    } else if (autoReply) {
+      msg = "Busy Mode is ON with auto-reply: \"" + JarvisPrefs.busyReplyText(activity) + "\"";
+    } else {
+      msg = "Busy Mode is ON. Incoming calls and messages will be read aloud so you can reply by voice.";
+    }
+    done.finish(id, "busy_mode_changed", msg, data);
+  }
+  private void replyNotification(String id, JSONObject args) throws Exception {
+    if (!JarvisNotificationListener.enabled(activity)) { notificationAccess(id); return; }
+    String replyText = args.optString("text", "").trim();
+    String recipient = args.optString("recipient", "").trim();
+    String app = args.optString("app", "").trim();
+    JSONObject res = JarvisNotificationListener.replyToLatest(activity, recipient, app, replyText);
+    boolean ok = res.optBoolean("ok", false);
+    done.finish(id, ok ? "sent" : "not_found", res.optString("message", ok ? "Reply sent." : "Could not reply to notification."), res);
   }
   private void readCalendar(String id, JSONObject args) throws Exception {
     if (activity.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {

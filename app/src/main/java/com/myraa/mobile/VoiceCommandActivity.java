@@ -50,7 +50,7 @@ public final class VoiceCommandActivity extends Activity {
   /** Safe to run while the phone stays locked; everything else asks the user to unlock first. */
   private static final Set<String> SAFE_WHEN_LOCKED = new HashSet<>(Arrays.asList(
     "set_flashlight", "set_volume", "media_control", "device_status", "get_weather", "set_reminder",
-    "ring_phone"));
+    "ring_phone", "set_busy_mode", "reply_notification", "read_notifications"));
   private static final int MAX_FOLLOW_UPS = 3;
 
   private final Handler ui = new Handler(Looper.getMainLooper());
@@ -98,7 +98,7 @@ public final class VoiceCommandActivity extends Activity {
 
   private void start(Intent intent) {
     if (!JarvisPrefs.get(this).contains("keyCipher")) {
-      say("আগে Jarvis অ্যাপের Settings-এ Gemini API key দিন।", "Add your Gemini API key in the Jarvis app first.");
+      say("আগে Jarvis অ্যাপের Settings-এ আপনার API key দিন।", "Add your Gemini, Grok or Groq API key in the Jarvis app first.");
       return;
     }
     String command = intent == null ? "" : intent.getStringExtra(EXTRA_COMMAND);
@@ -218,7 +218,7 @@ public final class VoiceCommandActivity extends Activity {
       } catch (Exception failure) {
         store.fail(id, AiAgent.safeMessage(failure));
         reply = failure instanceof GeminiAccess.Failure ? failure.getMessage()
-          : pick("ইন্টারনেট বা Gemini-তে সমস্যা হলো, আবার বলুন।", "There was a connection problem. Please try again.");
+          : pick("ইন্টারনেট বা AI সার্ভারে সমস্যা হলো, আবার বলুন।", "There was a connection problem. Please try again.");
       }
       final String spoken = reply == null ? "" : reply;
       ui.post(() -> { working = false; if (!closed) say(spoken, spoken); });

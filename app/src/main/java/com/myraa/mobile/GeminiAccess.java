@@ -7,13 +7,46 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-/** Metadata-only credential checks and safe errors. Provider bodies never reach UI/logs. */
+/** Metadata-only credential checks, automatic provider/model detection (Gemini, xAI Grok, Groq Cloud), and safe errors. */
 public final class GeminiAccess {
+  public static final String PROVIDER_GEMINI = "gemini";
+  public static final String PROVIDER_GROK = "grok";
+  public static final String PROVIDER_GROQ = "groq";
+
+  private static final String[] PREFERRED_GROK_MODELS = {
+    "grok-3-mini", "grok-3-fast", "grok-3", "grok-2-latest", "grok-2-1212", "grok-2", "grok-beta"
+  };
+  private static final String[] PREFERRED_GROQ_MODELS = {
+    "llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct",
+    "llama-3.1-8b-instant", "qwen-qwq-32b", "gemma2-9b-it", "mixtral-8x7b-32768"
+  };
+  private static final String[] PREFERRED_GEMINI_MODELS = {
+    "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"
+  };
+
   public interface Connections { HttpsURLConnection open(URL url) throws IOException; }
   public interface ConnectionObserver { void opened(HttpsURLConnection connection); }
   private final Connections connections;
   public GeminiAccess() { this(url -> (HttpsURLConnection) url.openConnection()); }
   public GeminiAccess(Connections connections) { this.connections = connections; }
+
+  public static final class VerificationResult {
+    public final String provider;
+    public final String model;
+    public final boolean autoDetectedModel;
+    public final List<String> availableModels;
+    public VerificationResult(String provider, String model, boolean autoDetectedModel, List<String> availableModels) {
+      this.provider = provider;
+      this.model = model;
+      this.autoDetectedModel = autoDetectedModel;
+      this.availableModels = availableModels;
+    }
+    public String providerLabel() {
+      if (PROVIDER_GROK.equals(provider)) return "xAI Grok";
+      if (PROVIDER_GROQ.equals(provider)) return "Groq";
+      return "Google Gemini";
+    }
+  }
 
   public static final class Failure extends Exception {
     public final String code;
@@ -21,22 +54,73 @@ public final class GeminiAccess {
     public Failure(String code, int status, String message) { super(message); this.code = code; this.status = status; }
   }
 
+  /** Detect provider ("gemini", "grok", or "groq") from the API key prefix or model name. */
+  public static String detectProvider(String key, String model) {
+    String k = key == null ? "" : key.trim();
+    if (k.startsWith("xai-")) return PROVIDER_GROK;
+    if (k.startsWith("gsk_")) return PROVIDER_GROQ;
+    if (k.startsWith("AIza") || k.startsWith("AQ.") || k.startsWith("AQ")) return PROVIDER_GEMINI;
+    String m = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
+    if (m.startsWith("grok-")) return PROVIDER_GROK;
+    if (m.startsWith("llama-") || m.startsWith("meta-llama/") || m.startsWith("mixtral-")
+        || m.startsWith("qwen") || m.startsWith("deepseek-") || m.startsWith("gemma2-")) return PROVIDER_GROQ;
+    return PROVIDER_GEMINI;
+  }
+
+  public static boolean isProviderModelMatch(String provider, String model) {
+    if (model == null || model.trim().isEmpty()) return false;
+    String m = model.trim().toLowerCase(Locale.ROOT);
+    if (PROVIDER_GEMINI.equals(provider)) return m.startsWith("gemini-");
+    if (PROVIDER_GROK.equals(provider)) return m.startsWith("grok-");
+    if (PROVIDER_GROQ.equals(provider)) return !m.startsWith("gemini-") && !m.startsWith("grok-");
+    return false;
+  }
+
+  public static String endpointForProvider(String provider) {
+    if (PROVIDER_GROK.equals(provider)) return "https://api.x.ai/v1";
+    if (PROVIDER_GROQ.equals(provider)) return "https://api.groq.com/openai/v1";
+    return "https://generativelanguage.googleapis.com/v1beta";
+  }
+
   public static Failure failure(int status, String payload) {
-    if (status == 408 || status == 409) return new Failure("PROVIDER_BUSY", status, "Google was busy or the request timed out. Your key and conversation were kept. Try again.");
-    if (status == 429) return new Failure("QUOTA_EXCEEDED", status, "Google is rate-limiting this key right now (free tier quota or too many requests). Your key is still valid; wait about a minute, or switch to another Gemini model in Settings.");
-    if (status >= 500) return new Failure("PROVIDER_UNAVAILABLE", status, "Google is temporarily unavailable. Your key and conversation were kept. Try again later.");
+    return failure(PROVIDER_GEMINI, status, payload);
+  }
+
+  public static Failure failure(String provider, int status, String payload) {
+    String label = PROVIDER_GROK.equals(provider) ? "xAI Grok" : PROVIDER_GROQ.equals(provider) ? "Groq" : "Google";
+    if (status == 408 || status == 409) return new Failure("PROVIDER_BUSY", status, label + " was busy or the request timed out. Your key and conversation were kept. Try again.");
+    if (status == 429) return new Failure("QUOTA_EXCEEDED", status, label + " is rate-limiting this key right now (quota or too many requests). Your key is still valid; wait a moment or try another model in Settings.");
+    if (status >= 500) return new Failure("PROVIDER_UNAVAILABLE", status, label + " is temporarily unavailable. Your key and conversation were kept. Try again later.");
     String reason = "", message = "";
     try {
-      JSONObject error = new JSONObject(payload).optJSONObject("error");
+      JSONObject root = new JSONObject(payload);
+      JSONObject error = root.optJSONObject("error");
       if (error != null) {
-        message = error.optString("message");
+        message = error.optString("message", error.optString("code", ""));
         JSONArray details = error.optJSONArray("details");
         if (details != null) for (int i = 0; i < details.length(); i++) {
           JSONObject detail = details.optJSONObject(i);
           if (detail != null && !detail.optString("reason").isEmpty()) { reason = detail.optString("reason"); break; }
         }
+      } else {
+        message = root.optString("message", root.optString("error", ""));
       }
     } catch (JSONException ignored) {}
+
+    if (!PROVIDER_GEMINI.equals(provider)) {
+      String lower = message.toLowerCase(Locale.ROOT);
+      if (status == 401 || lower.contains("invalid api key") || lower.contains("incorrect api key")) {
+        return new Failure("API_KEY_INVALID", status, label + " says this API key is invalid. Check that you pasted the full key without extra spaces.");
+      }
+      if (status == 403 || lower.contains("credit") || lower.contains("billing") || lower.contains("permission")) {
+        return new Failure("PROVIDER_ACCESS_DENIED", status, label + " denied access for this key (check account credits or key permissions).");
+      }
+      if (status == 404 || lower.contains("model") && (lower.contains("not found") || lower.contains("does not exist"))) {
+        return new Failure("MODEL_UNAVAILABLE", status, label + " could not find this model for your key. Tap Save settings to auto-detect an available model.");
+      }
+      return new Failure("PROVIDER_HTTP_ERROR", status, label + " returned HTTP " + status + (message.isEmpty() ? "." : ": " + cutSafe(message)));
+    }
+
     Map<String,String> known = new LinkedHashMap<>();
     known.put("ACCOUNT_STATE_INVALID", "Google says the service account linked to this key is disabled or deleted. Create a key linked to an active service account in Google AI Studio, or have your project administrator restore it.");
     known.put("CONSUMER_SUSPENDED", "Google says this key's project or consumer is suspended. Resolve its status in Google AI Studio or Google Cloud, then check the key again. Changing Vishal Jarvis's model cannot repair a suspended project.");
@@ -58,9 +142,142 @@ public final class GeminiAccess {
     return new Failure("GOOGLE_HTTP_ERROR", status, "Google returned HTTP " + status + ". Your key and conversation were kept.");
   }
 
+  private static String cutSafe(String msg) {
+    String clean = msg.replaceAll("[\\r\\n]+", " ").trim();
+    return clean.length() > 140 ? clean.substring(0, 140) + "…" : clean;
+  }
+
   public void verify(String key, String model, ConnectionObserver observer) throws Exception {
-    if (key == null || !key.matches("[A-Za-z0-9._-]{20,300}")) throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini API key without spaces. Both AQ and AIza key formats are supported.");
-    if (model == null || !model.matches("[A-Za-z0-9._-]{1,100}")) throw new Failure("MODEL_FORMAT_INVALID", 0, "Enter a valid Gemini model identifier.");
+    verifyAndDetectModel(key, model, observer);
+  }
+
+  /**
+   * Verifies the API key (Gemini, xAI Grok, or Groq) and automatically detects the best working model
+   * for the key whenever the model field is blank, belongs to another provider, or is unavailable.
+   */
+  public VerificationResult verifyAndDetectModel(String key, String requestedModel, ConnectionObserver observer) throws Exception {
+    if (key == null || !key.matches("[A-Za-z0-9._-]{16,300}")) {
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini, Grok (xai-…) or Groq (gsk_…) API key without spaces.");
+    }
+    String reqModel = requestedModel == null ? "" : requestedModel.trim();
+    String provider = detectProvider(key, reqModel);
+
+    // If the key doesn't have a standard prefix (not AIza/AQ/xai-/gsk_), probe Grok & Groq if Gemini fails.
+    boolean knownPrefix = key.startsWith("xai-") || key.startsWith("gsk_") || key.startsWith("AIza") || key.startsWith("AQ");
+    if (PROVIDER_GROK.equals(provider) || PROVIDER_GROQ.equals(provider)) {
+      return verifyOpenAiCompatible(provider, key, reqModel, observer);
+    }
+    try {
+      return verifyGemini(key, reqModel, observer);
+    } catch (Failure geminiErr) {
+      if (!knownPrefix && (geminiErr.status == 400 || geminiErr.status == 401 || geminiErr.status == 403)) {
+        try { return verifyOpenAiCompatible(PROVIDER_GROK, key, reqModel, observer); } catch (Exception ignored) {}
+        try { return verifyOpenAiCompatible(PROVIDER_GROQ, key, reqModel, observer); } catch (Exception ignored) {}
+      }
+      throw geminiErr;
+    }
+  }
+
+  private VerificationResult verifyOpenAiCompatible(String provider, String key, String requestedModel, ConnectionObserver observer) throws Exception {
+    String baseUrl = endpointForProvider(provider);
+    HttpsURLConnection connection = null;
+    List<String> models = new ArrayList<>();
+    try {
+      connection = connections.open(new URL(baseUrl + "/models"));
+      observer.opened(connection);
+      connection.setInstanceFollowRedirects(false);
+      connection.setRequestMethod("GET");
+      connection.setConnectTimeout(10000);
+      connection.setReadTimeout(12000);
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("Authorization", "Bearer " + key);
+      int status = connection.getResponseCode();
+      if (status < 200 || status >= 300) {
+        throw failure(provider, status, read(connection.getErrorStream(), 65536));
+      }
+      JSONObject payload = new JSONObject(read(connection.getInputStream(), 65536));
+      models = parseOpenAiModels(payload);
+    } finally {
+      if (connection != null) connection.disconnect();
+      observer.opened(null);
+    }
+
+    String chosen = pickBestOpenAiModel(provider, requestedModel, models);
+    boolean autoDetected = requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen);
+    return new VerificationResult(provider, chosen, autoDetected, models);
+  }
+
+  public static List<String> parseOpenAiModels(JSONObject payload) {
+    List<String> list = new ArrayList<>();
+    if (payload == null) return list;
+    JSONArray data = payload.optJSONArray("data");
+    if (data == null) return list;
+    for (int i = 0; i < data.length(); i++) {
+      JSONObject item = data.optJSONObject(i);
+      if (item == null) continue;
+      String id = item.optString("id", "").trim();
+      if (id.isEmpty()) continue;
+      String lower = id.toLowerCase(Locale.ROOT);
+      // Exclude audio-only, TTS, guard, or embedding models
+      if (lower.contains("whisper") || lower.contains("tts") || lower.contains("embed")
+          || lower.contains("guard") || lower.contains("playai") || lower.contains("image")) continue;
+      list.add(id);
+    }
+    return list;
+  }
+
+  public static String pickBestOpenAiModel(String provider, String requestedModel, List<String> available) {
+    String req = requestedModel == null ? "" : requestedModel.trim();
+    if (!req.isEmpty() && isProviderModelMatch(provider, req)) {
+      if (available == null || available.isEmpty()) return req;
+      for (String m : available) {
+        if (m.equalsIgnoreCase(req)) return m;
+      }
+    }
+    String[] preferred = PROVIDER_GROK.equals(provider) ? PREFERRED_GROK_MODELS : PREFERRED_GROQ_MODELS;
+    if (available != null && !available.isEmpty()) {
+      for (String pref : preferred) {
+        for (String avail : available) {
+          if (avail.equalsIgnoreCase(pref)) return avail;
+        }
+      }
+      for (String pref : preferred) {
+        for (String avail : available) {
+          if (avail.toLowerCase(Locale.ROOT).startsWith(pref.toLowerCase(Locale.ROOT))) return avail;
+        }
+      }
+      return available.get(0);
+    }
+    return preferred[0];
+  }
+
+  private VerificationResult verifyGemini(String key, String requestedModel, ConnectionObserver observer) throws Exception {
+    String candidateModel = requestedModel == null ? "" : requestedModel.trim();
+    boolean autoSwitched = false;
+    if (candidateModel.isEmpty() || !isProviderModelMatch(PROVIDER_GEMINI, candidateModel) || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) {
+      candidateModel = "gemini-3.5-flash";
+      autoSwitched = true;
+    }
+    try {
+      checkSingleGeminiModel(key, candidateModel, observer);
+      return new VerificationResult(PROVIDER_GEMINI, candidateModel, autoSwitched, Collections.singletonList(candidateModel));
+    } catch (Failure err) {
+      if (err.status != 404 && !"MODEL_CHAT_UNSUPPORTED".equals(err.code)) throw err;
+      // Model not found for this Gemini key: auto-detect from Google's models list
+      List<String> available = listGeminiModels(key, observer);
+      for (String pref : PREFERRED_GEMINI_MODELS) {
+        if (available.contains(pref)) {
+          return new VerificationResult(PROVIDER_GEMINI, pref, true, available);
+        }
+      }
+      if (!available.isEmpty()) {
+        return new VerificationResult(PROVIDER_GEMINI, available.get(0), true, available);
+      }
+      throw err;
+    }
+  }
+
+  private void checkSingleGeminiModel(String key, String model, ConnectionObserver observer) throws Exception {
     HttpsURLConnection connection = null;
     try {
       connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model));
@@ -70,13 +287,41 @@ public final class GeminiAccess {
       connection.setRequestProperty("Accept", "application/json");
       connection.setRequestProperty("x-goog-api-key", key);
       int status = connection.getResponseCode();
-      if (status < 200 || status >= 300) throw failure(status, read(connection.getErrorStream(), 65536));
+      if (status < 200 || status >= 300) throw failure(PROVIDER_GEMINI, status, read(connection.getErrorStream(), 65536));
       JSONObject metadata = new JSONObject(read(connection.getInputStream(), 65536));
       JSONArray methods = metadata.optJSONArray("supportedGenerationMethods");
       boolean supported = false;
       if (methods != null) for (int i = 0; i < methods.length(); i++) if ("generateContent".equals(methods.optString(i))) supported = true;
       if (!supported) throw new Failure("MODEL_CHAT_UNSUPPORTED", 200, "This model does not support this app's text chat API. Choose a Gemini text model with generateContent support.");
     } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
+  }
+
+  private List<String> listGeminiModels(String key, ConnectionObserver observer) {
+    HttpsURLConnection connection = null;
+    List<String> out = new ArrayList<>();
+    try {
+      connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models"));
+      observer.opened(connection);
+      connection.setInstanceFollowRedirects(false); connection.setRequestMethod("GET");
+      connection.setConnectTimeout(10000); connection.setReadTimeout(12000);
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("x-goog-api-key", key);
+      if (connection.getResponseCode() != 200) return out;
+      JSONObject root = new JSONObject(read(connection.getInputStream(), 65536));
+      JSONArray models = root.optJSONArray("models");
+      if (models == null) return out;
+      for (int i = 0; i < models.length(); i++) {
+        JSONObject m = models.optJSONObject(i);
+        if (m == null) continue;
+        JSONArray methods = m.optJSONArray("supportedGenerationMethods");
+        boolean ok = false;
+        if (methods != null) for (int j = 0; j < methods.length(); j++) if ("generateContent".equals(methods.optString(j))) ok = true;
+        String name = m.optString("name", "").replaceFirst("^models/", "");
+        if (ok && name.startsWith("gemini-") && !name.contains("tts") && !name.contains("image")) out.add(name);
+      }
+    } catch (Exception ignored) {
+    } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
+    return out;
   }
 
   /** Mint a single-use Live-only credential. The durable key never enters WebView. */
@@ -94,7 +339,7 @@ public final class GeminiAccess {
         .put("newSessionExpireTime", iso.format(new Date(now + 60*1000)));
       try (OutputStream out = connection.getOutputStream()) { out.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
       int status = connection.getResponseCode();
-      if (status < 200 || status >= 300) throw failure(status, read(connection.getErrorStream(), 65536));
+      if (status < 200 || status >= 300) throw failure(PROVIDER_GEMINI, status, read(connection.getErrorStream(), 65536));
       String token = new JSONObject(read(connection.getInputStream(), 65536)).optString("name");
       if (!token.startsWith("auth_tokens/") || token.length() > 8192) throw new IOException("Invalid Live token response.");
       return token;

@@ -26,7 +26,7 @@ public final class MobileTools {
           .put("device_status").put("list_apps").put("open_camera")
           .put("set_reminder").put("list_reminders").put("cancel_reminder").put("save_note").put("list_notes").put("delete_note")
           .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
-          .put("ring_phone").put("open_jarvis_settings"),
+          .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification"),
           "description", "Which Android action to perform."),
         "app", json("type", "STRING", "description", "For send_message: whatsapp (default if user didn't specify), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: youtube, youtube_music, spotify, prime_music, gaana or jiosaavn only when the user named a player; omit it otherwise."),
         "url", json("type", "STRING", "description", "A complete https:// page address explicitly given or implied by the user. Only for open_url."),
@@ -34,7 +34,8 @@ public final class MobileTools {
         "recipient", json("type", "STRING", "description", "Whom to call or message: a saved contact name exactly as the user said it (or the exact chosen name after needs_disambiguation), a full phone number with country code, or the exact @username for Telegram, Instagram or Messenger. Contacts are resolved locally on the device. Used by call and send_message."),
         "sim", json("type", "STRING", "description", "Optional SIM slot, \"1\" or \"2\". Omit to use Android's default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2."),
         "confirm", json("type", "BOOLEAN", "description", "Optional for send_message: omit or true to send immediately in one step; pass false only if the user explicitly asked for a draft without sending."),
-        "enabled", json("type", "BOOLEAN", "description", "true turns the flashlight on, false turns it off. Only for set_flashlight."),
+        "enabled", json("type", "BOOLEAN", "description", "For set_flashlight: true turns the flashlight on, false turns it off. For set_busy_mode: true turns Busy Mode on, false turns Busy Mode off."),
+        "autoReply", json("type", "BOOLEAN", "description", "Optional for set_busy_mode: true enables automatic background replies to incoming personal messages while in Busy Mode."),
         "panel", json("type", "STRING", "enum", new JSONArray()
           .put("wifi").put("bluetooth").put("sound").put("display").put("battery").put("location")
           .put("apps").put("notifications").put("data").put("airplane").put("accessibility").put("nfc").put("home"),
@@ -49,7 +50,7 @@ public final class MobileTools {
         "location", json("type", "STRING", "description", "Optional place for a calendar event."),
         "description", json("type", "STRING", "description", "Optional notes for a calendar event."),
         "destination", json("type", "STRING", "description", "Place or address to show in Maps. Only for navigate_to."),
-        "text", json("type", "STRING", "description", "The exact text: the message body for send_message (preserve the user's intended wording), the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel."),
+        "text", json("type", "STRING", "description", "The exact text: the message body for send_message or reply_notification (preserve the user's intended wording), custom auto-reply message for set_busy_mode, the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel."),
         "atTime", json("type", "NUMBER", "description", "For set_reminder: when it should fire, as Unix epoch milliseconds computed from the local time above. Use either atTime or inMinutes."),
         "inMinutes", json("type", "INTEGER", "description", "For set_reminder: fire this many minutes from now (1-525600)."),
         "repeat", json("type", "STRING", "enum", new JSONArray().put("none").put("daily").put("weekly"), "description", "For set_reminder: repeat schedule. Default none."),
@@ -100,7 +101,9 @@ public final class MobileTools {
     prompt.append("\n## Jarvis Pro abilities\n");
     prompt.append("Reminders: for 'remind me…' use set_reminder with text and either inMinutes or atTime (epoch ms from the local time above); state the exact time set. Use list_reminders and cancel_reminder to manage them. Alarms and timers stay with set_alarm and set_timer. ");
     prompt.append("Notes: 'note this / write down…' uses save_note; list_notes and delete_note manage them. Long-term personal facts use remember_fact. ");
-    prompt.append("Notifications: read_notifications summarises recent notifications briefly, never reading OTPs or passwords. ");
+    prompt.append("Notifications & Busy Mode: read_notifications summarises recent notifications briefly, never reading OTPs or passwords. ");
+    prompt.append("When the user says 'Busy Mode অন করো' / 'Turn on Busy Mode' / 'বিজি মোড চালু করো' (or off), call set_busy_mode with enabled=true (or false). If they also specify an auto-reply message (e.g. 'কেউ মেসেজ করলে বলবে আমি ব্যস্ত আছি ১ ঘণ্টা পর কথা বলব'), pass autoReply=true and text=<their auto-reply message>. ");
+    prompt.append("When the user wants to reply directly to an incoming/recent notification (e.g. 'ওকে রিপ্লাই দাও আমি ১০ মিনিটে আসছি' or 'বলে দাও রাস্তায় আছি'), call reply_notification with text=<reply> (and optional recipient/app); if no active notification is found, fall back to send_message. ");
     prompt.append("Calendar: read_calendar with days. Weather: get_weather (omit city for home city). 'Good morning / brief me' uses daily_briefing. ");
     prompt.append("'Find my phone' uses ring_phone. 'Open Jarvis settings' uses open_jarvis_settings. ");
     prompt.append("If the user attached a photo, describe, read, translate, solve or calculate from it directly.\n");
@@ -137,6 +140,53 @@ public final class MobileTools {
     JSONObject value = new JSONObject();
     try { for (int i = 0; i < values.length; i += 2) value.put(String.valueOf(values[i]), values[i + 1]); } catch (JSONException ignored) { }
     return value;
+  }
+
+  /** OpenAI / xAI Grok / Groq compatible function tool definitions with lowercase JSON Schema types. */
+  public static JSONArray openAiTools() {
+    JSONArray source = declarations();
+    JSONArray tools = new JSONArray();
+    for (int i = 0; i < source.length(); i++) {
+      JSONObject decl = source.optJSONObject(i);
+      if (decl == null) continue;
+      JSONObject fn = new JSONObject();
+      try {
+        fn.put("name", decl.optString("name"));
+        fn.put("description", decl.optString("description"));
+        JSONObject params = decl.optJSONObject("parameters");
+        if (params != null) fn.put("parameters", lowercaseSchemaTypes(params));
+        tools.put(new JSONObject().put("type", "function").put("function", fn));
+      } catch (JSONException ignored) { }
+    }
+    return tools;
+  }
+
+  private static JSONObject lowercaseSchemaTypes(JSONObject schema) {
+    if (schema == null) return new JSONObject();
+    JSONObject copy = new JSONObject();
+    java.util.Iterator<String> keys = schema.keys();
+    while (keys.hasNext()) {
+      String key = keys.next();
+      Object val = schema.opt(key);
+      try {
+        if ("type".equals(key) && val instanceof String) {
+          copy.put(key, ((String) val).toLowerCase(Locale.ROOT));
+        } else if (val instanceof JSONObject) {
+          copy.put(key, lowercaseSchemaTypes((JSONObject) val));
+        } else if (val instanceof JSONArray) {
+          JSONArray arr = (JSONArray) val;
+          JSONArray outArr = new JSONArray();
+          for (int i = 0; i < arr.length(); i++) {
+            Object item = arr.opt(i);
+            outArr.put(item instanceof JSONObject ? lowercaseSchemaTypes((JSONObject) item) : item);
+          }
+          copy.put(key, outArr);
+        } else {
+          copy.put(key, val);
+        }
+      } catch (JSONException ignored) { }
+    }
+    return copy;
   }
 
   private MobileTools() { }

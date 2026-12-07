@@ -24,14 +24,16 @@ export type MobileAction =
   | { action: 'delete_note'; noteId: string }
   | { action: 'read_notifications'; limit?: number; app?: string }
   | { action: 'read_calendar'; days?: number }
-  | { action: 'get_weather' | 'daily_briefing'; city?: string };
+  | { action: 'get_weather' | 'daily_briefing'; city?: string }
+  | { action: 'set_busy_mode'; enabled: boolean; autoReply?: boolean; text?: string }
+  | { action: 'reply_notification'; text: string; recipient?: string; app?: string };
 
 const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'search_web', 'call', 'send_message',
   'cancel_send', 'sim_info', 'set_flashlight', 'open_wifi_settings', 'open_settings_panel', 'set_alarm',
   'set_timer', 'create_event', 'navigate_to', 'share_text', 'copy_text', 'media_control', 'set_volume',
   'device_status', 'list_apps', 'open_camera', 'set_reminder', 'list_reminders', 'cancel_reminder', 'save_note',
   'list_notes', 'delete_note', 'read_notifications', 'clear_notifications', 'read_calendar', 'get_weather', 'daily_briefing',
-  'ring_phone', 'open_jarvis_settings'];
+  'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification'];
 
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
@@ -45,7 +47,8 @@ export const MOBILE_TOOL = {
     recipient: { type: 'STRING', description: 'Whom to call or message: the name exactly as spoken in Bengali script or Latin letters, including nicknames (for example বাবা, লাবণ্য, Labanya, Labonno), or the exact chosen saved name after needs_disambiguation. Do not translate, respell or invent a number. Or a full phone number with country code, or the exact @username for Telegram, Instagram or Messenger. Used by call and send_message.' },
     sim: { type: 'STRING', description: 'Optional SIM slot, "1" or "2". Omit to use Android\'s default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2. Used by call and by send_message with app sms.' },
     confirm: { type: 'BOOLEAN', description: 'Optional for send_message: omit or true to send immediately in one step; pass false only if the user explicitly asked for a draft without sending.' },
-    enabled: { type: 'BOOLEAN', description: 'true turns the flashlight on, false turns it off. Only for set_flashlight.' },
+    enabled: { type: 'BOOLEAN', description: 'For set_flashlight: true turns the flashlight on, false turns it off. For set_busy_mode: true turns Busy Mode on, false turns Busy Mode off.' },
+    autoReply: { type: 'BOOLEAN', description: 'Optional for set_busy_mode: true enables automatic background replies to incoming personal messages while in Busy Mode.' },
     panel: { type: 'STRING', enum: ['wifi', 'bluetooth', 'sound', 'display', 'battery', 'location', 'apps', 'notifications', 'data', 'airplane', 'accessibility', 'nfc', 'home'], description: 'Which system settings panel to open. Only for open_settings_panel.' },
     hour: { type: 'INTEGER', description: 'Alarm hour on a 24-hour clock, 0-23. Only for set_alarm.' },
     minute: { type: 'INTEGER', description: 'Alarm minute, 0-59. Only for set_alarm.' },
@@ -57,7 +60,7 @@ export const MOBILE_TOOL = {
     location: { type: 'STRING', description: 'Optional place for a calendar event.' },
     description: { type: 'STRING', description: 'Optional notes for a calendar event.' },
     destination: { type: 'STRING', description: 'Place or address to show in Maps. Only for navigate_to.' },
-    text: { type: 'STRING', description: 'The exact text: the message body for send_message (never shorten or rewrite it), the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel.' },
+    text: { type: 'STRING', description: 'The exact text: the message body for send_message or reply_notification (never shorten or rewrite it), custom auto-reply message for set_busy_mode, the text to share or copy, what to remind about for set_reminder, the note body for save_note, or words from a reminder to cancel.' },
     atTime: { type: 'NUMBER', description: 'For set_reminder: when it should fire, as Unix epoch milliseconds computed from the local time. Use either atTime or inMinutes.' },
     inMinutes: { type: 'INTEGER', description: 'For set_reminder: fire this many minutes from now (1-525600).' },
     repeat: { type: 'STRING', enum: ['none', 'daily', 'weekly'], description: 'For set_reminder: repeat schedule. Default none.' },
@@ -205,6 +208,8 @@ export function parseMobileAction(input: string): MobileAction | null {
   if (weatherIn) return { action: 'get_weather', city: weatherIn[1].trim() };
   if (/^(?:good\s+morning|daily\s+briefing|brief\s+me|what'?s\s+my\s+day)$/i.test(text) || /^(?:সুপ্রভাত|গুড মর্নিং|আজকের ব্রিফিং)$/u.test(text)) return { action: 'daily_briefing' };
   if (/^(?:open\s+)?jarvis\s+(?:pro\s+)?settings$/i.test(text)) return { action: 'open_jarvis_settings' };
+  if (/^(?:turn\s+on\s+|enable\s+|start\s+)?(?:busy\s*mode|বিজি\s*মোড)(?:\s*(?:on|enable|অন|চালু))?(?:\s*(?:করো|কর|দাও|koro|karo))?$/iu.test(text)) return { action: 'set_busy_mode', enabled: true };
+  if (/^(?:turn\s+off\s+|disable\s+|stop\s+)?(?:busy\s*mode|বিজি\s*মোড)\s*(?:off|disable|অফ|বন্ধ)(?:\s*(?:করো|কর|দাও|koro|karo))?$/iu.test(text) || /^(?:turn\s+off|disable|stop|বন্ধ\s*করো|অফ\s*করো)\s+(?:busy\s*mode|বিজি\s*মোড)$/iu.test(text)) return { action: 'set_busy_mode', enabled: false };
   const remindIn = /^remind\s+me\s+in\s+(\d{1,4})\s*(m|min|mins|minute|minutes|h|hr|hour|hours)\s+(?:to\s+)?(.{1,300})$/i.exec(text);
   if (remindIn) {
     const amount = Number(remindIn[1]); const minutes = /^h/i.test(remindIn[2]) ? amount * 60 : amount;
@@ -306,6 +311,8 @@ export function describeAction(action: string, args: Record<string, unknown>): s
     case 'daily_briefing': return 'Preparing your daily briefing';
     case 'ring_phone': return 'Ringing the phone';
     case 'open_jarvis_settings': return 'Opening Jarvis Pro settings';
+    case 'set_busy_mode': return args.enabled === false ? 'Turning Busy Mode off' : 'Turning Busy Mode on';
+    case 'reply_notification': return `Replying${first('recipient') ? ` to ${first('recipient')}` : ''}`;
     default: return 'Working on your phone';
   }
 }

@@ -34,6 +34,7 @@ public final class ProSettingsActivity extends Activity {
   private static final int MIC_REQUEST = 201, CAL_REQUEST = 202, EXPORT_REQUEST = 203, IMPORT_REQUEST = 204;
   private static final String[] BACKUP_KEYS = {"memory", "language", "model", "liveModel", "quality", "spokenReplies", "textScale",
     "contactAliasesV1", JarvisPrefs.WAKE_WORD, JarvisPrefs.SECURE_ACTIONS, JarvisPrefs.FALLBACK_MODEL, JarvisPrefs.HOME_CITY,
+    JarvisPrefs.BUSY_MODE, JarvisPrefs.BUSY_AUTO_REPLY, JarvisPrefs.BUSY_REPLY_TEXT,
     NoteStore.KEY, ReminderStore.KEY};
   private static final int BG = Color.rgb(7, 12, 22), CARD = Color.rgb(16, 26, 44), ACCENT = Color.rgb(56, 189, 248), TEXT = Color.rgb(226, 236, 248), MUTED = Color.rgb(140, 160, 186);
   private LinearLayout root;
@@ -82,6 +83,19 @@ public final class ProSettingsActivity extends Activity {
     }
     wake.addView(button((Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this) ? "On: " : "Off: ") + "Open Jarvis instantly when called (display over other apps)",
       () -> open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
+
+    LinearLayout busy = card("Busy Mode", "When Busy Mode is on, Jarvis reads incoming personal messages and caller names aloud so you can stay hands-free. Turn on Auto-reply to automatically reply to incoming WhatsApp, Telegram, Instagram, Messenger and SMS notifications in the background (with a 5-minute cooldown per sender). Say \"Busy Mode on koro\" or \"Busy Mode off koro\" anytime.");
+    busy.addView(toggle("Busy Mode (read calls & messages aloud)", JarvisPrefs.busyMode(this), on -> {
+      prefs.edit().putBoolean(JarvisPrefs.BUSY_MODE, on).apply();
+      if (on && !JarvisNotificationListener.enabled(this)) {
+        toast("Allow Notification reading for Busy Mode to work.");
+        open(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+      }
+    }));
+    busy.addView(toggle("Auto-reply in Busy Mode", JarvisPrefs.busyAutoReply(this), on -> prefs.edit().putBoolean(JarvisPrefs.BUSY_AUTO_REPLY, on).apply()));
+    busy.addView(field("Auto-reply message", JarvisPrefs.busyReplyText(this), v -> {
+      if (!v.isEmpty() && v.length() <= 280) prefs.edit().putString(JarvisPrefs.BUSY_REPLY_TEXT, v).apply();
+    }));
 
     LinearLayout lock = card("Security lock", SecureGate.available(this) ? "Ask for fingerprint, face or screen lock before Jarvis places a call or sends a message." : "Set a screen lock on this phone (Android 9+) to use this.");
     lock.addView(toggle("Lock calls and messages", JarvisPrefs.secureActions(this), on -> prefs.edit().putBoolean(JarvisPrefs.SECURE_ACTIONS, on).apply()));
