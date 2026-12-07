@@ -26,19 +26,20 @@ export type MobileAction =
   | { action: 'read_calendar'; days?: number }
   | { action: 'get_weather' | 'daily_briefing'; city?: string }
   | { action: 'set_busy_mode'; enabled: boolean; autoReply?: boolean; text?: string }
-  | { action: 'reply_notification'; text: string; recipient?: string; app?: string };
+  | { action: 'reply_notification'; text: string; recipient?: string; app?: string }
+  | { action: 'lock_screen' };
 
 const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'search_web', 'call', 'send_message',
   'cancel_send', 'sim_info', 'set_flashlight', 'open_wifi_settings', 'open_settings_panel', 'set_alarm',
   'set_timer', 'create_event', 'navigate_to', 'share_text', 'copy_text', 'media_control', 'set_volume',
   'device_status', 'list_apps', 'open_camera', 'set_reminder', 'list_reminders', 'cancel_reminder', 'save_note',
   'list_notes', 'delete_note', 'read_notifications', 'clear_notifications', 'read_calendar', 'get_weather', 'daily_briefing',
-  'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification'];
+  'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification', 'lock_screen'];
 
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
   name: 'mobile_action',
-  description: 'Work the user\'s Android phone directly through supported actions: open installed apps, open an https page, play a song, album, artist, video or channel directly in a music app (YouTube, YouTube Music, Spotify, Prime Music, Gaana, JioSaavn), search YouTube or the web, place a phone call directly on Android\'s default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone\'s SIMs, toggle the flashlight, open Wi-Fi and system panels (or panel="home" to go directly to the phone Home screen), set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read live current local time, date and device status (device_status — ALWAYS call this when asked what time it is right now), list installed apps, open the camera, set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user\'s recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.',
+  description: 'Work the user\'s Android phone directly through supported actions: open installed apps, open an https page, play a song, album, artist, video or channel directly in a music app (YouTube, YouTube Music, Spotify, Prime Music, Gaana, JioSaavn), search YouTube or the web, place a phone call directly on Android\'s default SIM (or a specific SIM only if spoken), send a message directly in WhatsApp, Telegram, Instagram, Messenger or SMS in one step, reveal the phone\'s SIMs, toggle the flashlight, open Wi-Fi and system panels (or panel="home" to go directly to the phone Home screen), set alarms and timers, open a calendar event editor, open Maps navigation, share text, copy to the clipboard, send media keys, change media volume, read live current local time, date and device status (device_status — ALWAYS call this when asked what time it is right now), list installed apps, open the camera, lock the phone screen (lock_screen), set/list/cancel reminders that pop up even when the app is closed, save/list/delete quick notes, read the user\'s recent notifications (and clear them), read upcoming calendar events, get the weather for a city, give a daily briefing, ring the phone loudly to find it, and open Jarvis Pro settings. Contacts are resolved locally on the device. Never invent success: report the returned status truthfully.',
   parameters: { type: 'OBJECT', properties: {
     action: { type: 'STRING', enum: ACTION_ENUM, description: 'Which Android action to perform.' },
     app: { type: 'STRING', description: 'For send_message: whatsapp (default), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: youtube, youtube_music, spotify, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise so Android picks the best installed one.' },
@@ -210,6 +211,7 @@ export function parseMobileAction(input: string): MobileAction | null {
   if (/^(?:open\s+)?jarvis\s+(?:pro\s+)?settings$/i.test(text)) return { action: 'open_jarvis_settings' };
   if (/^(?:turn\s+on\s+|enable\s+|start\s+)?(?:busy\s*mode|বিজি\s*মোড)(?:\s*(?:on|enable|অন|চালু))?(?:\s*(?:করো|কর|দাও|koro|karo))?$/iu.test(text)) return { action: 'set_busy_mode', enabled: true };
   if (/^(?:turn\s+off\s+|disable\s+|stop\s+)?(?:busy\s*mode|বিজি\s*মোড)\s*(?:off|disable|অফ|বন্ধ)(?:\s*(?:করো|কর|দাও|koro|karo))?$/iu.test(text) || /^(?:turn\s+off|disable|stop|বন্ধ\s*করো|অফ\s*করো)\s+(?:busy\s*mode|বিজি\s*মোড)$/iu.test(text)) return { action: 'set_busy_mode', enabled: false };
+  if (/^(?:lock\s+(?:my\s+|the\s+)?(?:phone|screen|device)|turn\s+off\s+(?:my\s+|the\s+)?screen|screen\s+off|(?:my\s+)?(?:phone|screen)(?:\s*ta)?\s+(?:lock|bondho)\s*(?:koro|karo|kore\s*dao|kar\s*do)?|(?:আমার\s+)?(?:ফোন(?:টা)?|স্ক্রিন(?:টা)?|মোবাইল(?:টা)?)\s*(?:লক|বন্ধ)\s*(?:করো|কর|করে\s*দাও|দাও)?|(?:मेरा\s+)?(?:फोन|स्क्रीन|मोबाइल)\s*(?:लॉक|बंद)\s*(?:करो|कर\s*दो))$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'lock_screen' };
   const remindIn = /^remind\s+me\s+in\s+(\d{1,4})\s*(m|min|mins|minute|minutes|h|hr|hour|hours)\s+(?:to\s+)?(.{1,300})$/i.exec(text);
   if (remindIn) {
     const amount = Number(remindIn[1]); const minutes = /^h/i.test(remindIn[2]) ? amount * 60 : amount;
@@ -316,6 +318,7 @@ export function describeAction(action: string, args: Record<string, unknown>): s
     case 'open_jarvis_settings': return 'Opening Jarvis Pro settings';
     case 'set_busy_mode': return args.enabled === false ? 'Turning Busy Mode off' : 'Turning Busy Mode on';
     case 'reply_notification': return `Replying${first('recipient') ? ` to ${first('recipient')}` : ''}`;
+    case 'lock_screen': return 'Locking the phone screen';
     default: return 'Working on your phone';
   }
 }

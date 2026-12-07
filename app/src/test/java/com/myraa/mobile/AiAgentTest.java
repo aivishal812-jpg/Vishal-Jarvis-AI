@@ -50,7 +50,7 @@ public class AiAgentTest {
     assertEquals("object", params.getString("type"));
     org.json.JSONObject actionProp = params.getJSONObject("properties").getJSONObject("action");
     assertEquals("string", actionProp.getString("type"));
-    assertEquals(38, actionProp.getJSONArray("enum").length());
+    assertEquals(39, actionProp.getJSONArray("enum").length());
   }
   @Test public void answersLocalTimeQueriesAccuratelyInBengaliAndEnglish() {
     java.util.TimeZone ist = java.util.TimeZone.getTimeZone("Asia/Kolkata");

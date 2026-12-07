@@ -96,6 +96,7 @@ for (const [input, expected] of [
   ['remind me in 10 minutes to drink water', 'set_reminder'], ['open jarvis settings', 'open_jarvis_settings'],
   ['busy mode on koro', 'set_busy_mode'], ['বিজি মোড অন করো', 'set_busy_mode'], ['busy mode off koro', 'set_busy_mode'],
   ['হোম স্ক্রিনে চলে আসো', 'open_settings_panel'], ['হোম স্ক্রিনে যাও', 'open_settings_panel'], ['go to home screen', 'open_settings_panel'],
+  ['lock my phone', 'lock_screen'], ['ফোনটা লক করো', 'lock_screen'], ['স্ক্রিন লক করো', 'lock_screen'], ['phone lock koro', 'lock_screen'],
 ] as const) {
   const parsed = parseMobileAction(input) as { action?: string } | null;
   if (parsed?.action !== expected) { failed++; console.error(`FAIL ${input} -> ${parsed?.action}`); }

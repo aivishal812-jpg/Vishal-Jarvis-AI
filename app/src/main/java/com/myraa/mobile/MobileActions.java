@@ -300,7 +300,8 @@ public final class MobileActions {
       if("device_status".equals(action)){deviceStatus(id);return;}
       if("list_apps".equals(action)){listApps(id);return;}
       if("open_camera".equals(action)){openCamera(id);return;}
-      finish(id,"unsupported","Supported actions: open apps, open a web page, search YouTube/web, play a song or video in YouTube, YouTube Music, Spotify, Prime Music, Gaana or JioSaavn, call a number or saved contact (direct call, optional SIM), send WhatsApp/Telegram/Instagram/Messenger/SMS messages after confirmation, flashlight, Wi-Fi and system panels, alarms, timers, calendar events, navigation, share, copy, media and volume control, device status, SIM info, installed apps, reminders, notes, notifications, calendar, weather, daily briefing and find-my-phone.");
+      if("lock_screen".equals(action)){lockScreen(id);return;}
+      finish(id,"unsupported","Supported actions: open apps, open a web page, search YouTube/web, play a song or video in YouTube, YouTube Music, Spotify, Prime Music, Gaana or JioSaavn, call a number or saved contact (direct call, optional SIM), send WhatsApp/Telegram/Instagram/Messenger/SMS messages after confirmation, flashlight, Wi-Fi and system panels, alarms, timers, calendar events, navigation, share, copy, media and volume control, device status, SIM info, installed apps, lock screen, reminders, notes, notifications, calendar, weather, daily briefing and find-my-phone.");
     }catch(IllegalArgumentException e){finish(id,"invalid",e.getMessage());}catch(Exception e){finish(id,"failed","Android could not complete this action. Nothing was sent.");}
   }
 
@@ -780,6 +781,22 @@ public final class MobileActions {
   private void openWifiSettings(String id){
     Intent intent=Build.VERSION.SDK_INT>=29?new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY):new Intent(Settings.ACTION_WIFI_SETTINGS);
     boolean opened=launcher.open(intent);if(!opened&&Build.VERSION.SDK_INT>=29)opened=launcher.open(new Intent(Settings.ACTION_WIFI_SETTINGS));finish(id,opened?"settings_opened":"unavailable",opened?"Wi-Fi ও Internet প্যানেল খুলেছি। Android-এর নিয়মে এখানে Wi-Fi সুইচটি তোমাকেই অন করতে হবে।":"এই ফোনে Wi-Fi সেটিংস খোলা যায়নি।");
+  }
+  private void lockScreen(String id){
+    if(Build.VERSION.SDK_INT<28){
+      finish(id,"unavailable","এই Android ভার্সনে স্ক্রিন লক সাপোর্ট করে না।");
+      return;
+    }
+    MessageAutomationService svc=MessageAutomationService.get();
+    if(svc==null){
+      finish(id,"permission_required","ফোন লক করার জন্য Settings → Permissions থেকে Accessibility (Vishal Jarvis message sender) অন করুন।");
+      return;
+    }
+    boolean ok=false;
+    try{
+      ok=svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
+    }catch(RuntimeException ignored){}
+    finish(id,ok?"locked":"failed",ok?"ফোন লক করে দিয়েছি।":"ফোন লক করা যায়নি।");
   }
   private void goHomeScreen(String id){
     boolean ok=false;
