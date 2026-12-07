@@ -688,7 +688,7 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'tool-result') {
     const result = event.result || {};
-    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'vault_saved', 'vault_updated', 'proactive_changed'].includes(result.status);
+    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'vault_saved', 'vault_updated', 'proactive_changed', 'voice_muted'].includes(result.status);
     if (!good && result.message) toast(result.message, 3400);
     return;
   }
@@ -1118,6 +1118,7 @@ window.addEventListener('myraa:lifecycle', event => {
 window.addEventListener('myraa:stop-live', () => { stopVoice(); setStageState('idle'); });
 window.addEventListener('myraa:pause-live', event => {
   const paused = !!(event as CustomEvent)?.detail?.paused;
+  liveSession?.setMuted(paused);
   setStageState(paused ? 'idle' : 'listening');
 });
 window.addEventListener('pagehide', () => { stopVoice(); orb?.dispose(); });

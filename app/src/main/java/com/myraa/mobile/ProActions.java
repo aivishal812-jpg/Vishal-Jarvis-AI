@@ -28,7 +28,7 @@ final class ProActions {
   static final String[] ACTIONS = { "set_reminder", "list_reminders", "cancel_reminder", "save_note", "list_notes", "delete_note",
     "read_notifications", "clear_notifications", "read_calendar", "get_weather", "daily_briefing", "ring_phone", "open_jarvis_settings",
     "set_busy_mode", "reply_notification", "research_knowledge", "read_screen",
-    "screen_action", "open_canvas", "vault_save", "vault_query", "vault_update", "proactive_control" };
+    "screen_action", "open_canvas", "vault_save", "vault_query", "vault_update", "proactive_control", "mute_voice" };
   private final Activity activity;
   private final Finisher done;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -71,6 +71,7 @@ final class ProActions {
       case "vault_query": vaultQuery(id, args); break;
       case "vault_update": vaultUpdate(id, args); break;
       case "proactive_control": proactiveControl(id, args); break;
+      case "mute_voice": muteVoice(id, args); break;
       default: done.finish(id, "unsupported", "That Pro action is unavailable.", null);
     }
   }
@@ -462,6 +463,13 @@ final class ProActions {
     }
     JSONObject digest = ProactiveMonitor.buildSituationalDigest(activity);
     done.finish(id, "info", digest.optString("summary", "সবকিছু স্বাভাবিক আছে।"), digest);
+  }
+
+  private void muteVoice(String id, JSONObject args) throws Exception {
+    boolean muted = args.optBoolean("enabled", true);
+    LiveVoiceService.setMuted(activity, muted);
+    JSONObject data = new JSONObject().put("muted", muted);
+    done.finish(id, "voice_muted", muted ? "মাইক মিউট করেছি।" : "মাইক আনমিউট করেছি।", data);
   }
 
   private void researchKnowledge(String id, JSONObject args) {

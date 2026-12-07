@@ -36,7 +36,8 @@ export type MobileAction =
   | { action: 'vault_save'; category?: string; title?: string; text?: string; person?: string; amount?: number; direction?: string; status?: string; tags?: string }
   | { action: 'vault_query'; query?: string; category?: string; person?: string; status?: string }
   | { action: 'vault_update'; vaultId: string; status?: string; delete?: boolean }
-  | { action: 'proactive_control'; mode?: 'status' | 'toggle'; enabled?: boolean };
+  | { action: 'proactive_control'; mode?: 'status' | 'toggle'; enabled?: boolean }
+  | { action: 'mute_voice'; enabled?: boolean };
 
 const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'search_web', 'call', 'send_message',
   'cancel_send', 'sim_info', 'set_flashlight', 'open_wifi_settings', 'open_settings_panel', 'set_alarm',
@@ -45,7 +46,7 @@ const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'se
   'list_notes', 'delete_note', 'read_notifications', 'clear_notifications', 'read_calendar', 'get_weather', 'daily_briefing',
   'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification', 'lock_screen',
   'research_knowledge', 'read_screen', 'install_app',
-  'screen_action', 'open_canvas', 'vault_save', 'vault_query', 'vault_update', 'proactive_control'];
+  'screen_action', 'open_canvas', 'vault_save', 'vault_query', 'vault_update', 'proactive_control', 'mute_voice'];
 
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
@@ -59,7 +60,7 @@ export const MOBILE_TOOL = {
     recipient: { type: 'STRING', description: 'Whom to call or message: the name exactly as spoken in Bengali script or Latin letters, including nicknames, or the exact chosen saved name after needs_disambiguation. Or a phone number / @username.' },
     sim: { type: 'STRING', description: 'Optional SIM slot, "1" or "2". Omit to use Android\'s default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2.' },
     confirm: { type: 'BOOLEAN', description: 'For send_message: omit or true to send immediately; false only for draft. For screen_action: true only after explicit user confirmation for a sensitive/payment tap.' },
-    enabled: { type: 'BOOLEAN', description: 'For set_flashlight, set_busy_mode, or proactive_control: true turns on, false turns off.' },
+    enabled: { type: 'BOOLEAN', description: 'For set_flashlight, set_busy_mode, proactive_control, or mute_voice: true turns on/mutes, false turns off/unmutes.' },
     autoReply: { type: 'BOOLEAN', description: 'Optional for set_busy_mode: true enables automatic background replies to incoming personal messages while in Busy Mode.' },
     panel: { type: 'STRING', enum: ['wifi', 'bluetooth', 'sound', 'display', 'battery', 'location', 'apps', 'notifications', 'data', 'airplane', 'accessibility', 'nfc', 'home'], description: 'Which system settings panel to open. Only for open_settings_panel.' },
     hour: { type: 'INTEGER', description: 'Alarm hour on a 24-hour clock, 0-23. Only for set_alarm.' },
@@ -251,6 +252,8 @@ export function parseMobileAction(input: string): MobileAction | null {
   if (/^(?:scroll\s+down|নিচে\s+স্ক্রল\s*(?:করো|কর)?|নীচে\s+স্ক্রল\s*(?:করো|কর)?)$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'screen_action', operation: 'scroll_down' };
   if (/^(?:scroll\s+up|উপরে\s+স্ক্রল\s*(?:করো|কর)?)$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'screen_action', operation: 'scroll_up' };
   if (/^(?:stop\s+autopilot|অটোপাইলট\s*(?:বন্ধ|থামাও)\s*(?:করো|কর)?)$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'screen_action', operation: 'stop' };
+  if (/^(?:mute(?:\s+(?:yourself|mic|microphone|voice))?|মিউট(?:\s*(?:করো|কর|হও|করে\s*দাও))?|নিজেকে\s*মিউট\s*(?:করো|কর)?|মাইক\s*মিউট\s*(?:করো|কর)?)$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'mute_voice', enabled: true };
+  if (/^(?:unmute(?:\s+(?:yourself|mic|microphone|voice))?|আনমিউট(?:\s*(?:করো|কর|হও))?)$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'mute_voice', enabled: false };
   if (/^(?:lock\s+(?:my\s+|the\s+)?(?:phone|screen|device)|turn\s+off\s+(?:my\s+|the\s+)?screen|screen\s+off|(?:my\s+)?(?:phone|screen)(?:\s*ta)?\s+(?:lock|bondho)\s*(?:koro|karo|kore\s*dao|kar\s*do)?|(?:আমার\s+)?(?:ফোন(?:টা)?|স্ক্রিন(?:টা)?|মোবাইল(?:টা)?)\s*(?:লক|বন্ধ)\s*(?:করো|কর|করে\s*দাও|দাও)?|(?:मेरा\s+)?(?:फोन|स्क्रीन|मोबाइल)\s*(?:लॉक|बंद)\s*(?:करो|कर\s*दो))$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'lock_screen' };
   const remindIn = /^remind\s+me\s+in\s+(\d{1,4})\s*(m|min|mins|minute|minutes|h|hr|hour|hours)\s+(?:to\s+)?(.{1,300})$/i.exec(text);
   if (remindIn) {
@@ -377,6 +380,7 @@ export function describeAction(action: string, args: Record<string, unknown>): s
     case 'vault_query': return `Searching Knowledge Vault${first('person') ? ` for ${first('person')}` : ''}`;
     case 'vault_update': return args.delete ? 'Removing Knowledge Vault record' : 'Updating Knowledge Vault';
     case 'proactive_control': return args.mode === 'toggle' ? (args.enabled === false ? 'Turning Proactive Brain off' : 'Turning Proactive Brain on') : 'Checking Proactive status';
+    case 'mute_voice': return args.enabled === false ? 'Unmuting microphone' : 'Muting microphone';
     default: return 'Working on your phone';
   }
 }

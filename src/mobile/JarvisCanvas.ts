@@ -7,6 +7,7 @@ export interface CanvasPayload {
   title: string;
   language?: string;
   content?: string;
+  previewUrl?: string;
   items?: unknown[];
 }
 
@@ -61,7 +62,7 @@ export class JarvisCanvas {
     this.bodyEl.replaceChildren();
 
     if (kind === 'code') this.renderCode(content, language);
-    else if (kind === 'html') this.renderHtml(content);
+    else if (kind === 'html') this.renderHtml(content, typeof raw.previewUrl === 'string' ? raw.previewUrl : undefined);
     else if (kind === 'flashcards') this.renderFlashcards(items.map(normalizeFlashcard).filter((x): x is FlashcardItem => !!x));
     else if (kind === 'quiz') this.renderQuiz(items.map(normalizeQuiz).filter((x): x is QuizItem => !!x));
     else if (kind === 'chart') this.renderChart(items.map(normalizeChart).filter((x): x is ChartItem => !!x));
@@ -102,17 +103,31 @@ export class JarvisCanvas {
     this.bodyEl.appendChild(wrap);
   }
 
-  private renderHtml(html: string) {
+  private renderHtml(html: string, previewUrl?: string) {
     let mode: 'preview' | 'code' = 'preview';
     const previewBtn = this.addToolbarBtn('Live Preview', () => setMode('preview'), true);
     const codeBtn = this.addToolbarBtn('Source Code', () => setMode('code'));
+    const loadPreview = () => {
+      if (previewUrl) {
+        frame.removeAttribute('srcdoc');
+        frame.src = previewUrl;
+      } else {
+        frame.removeAttribute('src');
+        frame.srcdoc = html;
+      }
+    };
+    this.addToolbarBtn('Restart', () => {
+      setMode('preview');
+      frame.src = 'about:blank';
+      window.setTimeout(loadPreview, 24);
+    });
     this.addToolbarBtn('Copy', () => this.actions.onCopy(html));
 
     const frame = document.createElement('iframe');
     frame.className = 'canvas-iframe';
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.setAttribute('title', 'Jarvis Live HTML Preview');
-    frame.srcdoc = html;
+    loadPreview();
 
     const pre = document.createElement('pre');
     pre.className = 'canvas-code';

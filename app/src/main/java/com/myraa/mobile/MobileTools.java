@@ -120,7 +120,7 @@ public final class MobileTools {
           .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
           .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification").put("lock_screen")
           .put("research_knowledge").put("read_screen").put("install_app")
-          .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control"),
+          .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control").put("mute_voice"),
           "description", "Which Android action to perform."),
         "app", json("type", "STRING", "description", "For install_app: the name of the app to download/install from Google Play Store (e.g. Instagram, Spotify, Telegram, Flipkart). For send_message: whatsapp (default if user didn't specify), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: spotify, youtube_music, youtube, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise."),
         "url", json("type", "STRING", "description", "A complete https:// page address explicitly given or implied by the user. Used by open_url (to launch browser) or read_screen (to read and summarize a webpage internally without opening a browser)."),
@@ -128,7 +128,7 @@ public final class MobileTools {
         "recipient", json("type", "STRING", "description", "Whom to call or message: a saved contact name exactly as the user said it (or the exact chosen name after needs_disambiguation), a full phone number with country code, or the exact @username for Telegram, Instagram or Messenger. Contacts are resolved locally on the device. Used by call and send_message."),
         "sim", json("type", "STRING", "description", "Optional SIM slot, \"1\" or \"2\". Omit to use Android's default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2."),
         "confirm", json("type", "BOOLEAN", "description", "Optional for send_message: omit or true to send immediately in one step; pass false only if the user explicitly asked for a draft without sending. For screen_action: true only if the user explicitly confirmed a sensitive/payment tap."),
-        "enabled", json("type", "BOOLEAN", "description", "For set_flashlight, set_busy_mode, or proactive_control: true turns on, false turns off."),
+        "enabled", json("type", "BOOLEAN", "description", "For set_flashlight, set_busy_mode, proactive_control, or mute_voice: true turns on/mutes, false turns off/unmutes."),
         "autoReply", json("type", "BOOLEAN", "description", "Optional for set_busy_mode: true enables automatic background replies to incoming personal messages while in Busy Mode."),
         "panel", json("type", "STRING", "enum", new JSONArray()
           .put("wifi").put("bluetooth").put("sound").put("display").put("battery").put("location")
@@ -241,6 +241,7 @@ public final class MobileTools {
     prompt.append("2. LIVE INTERACTIVE HUD & CODE/VISUAL LAB (open_canvas): Whenever the user asks to show/run code, build an HTML/CSS/JS mini-app or webpage preview, study with interactive flashcards, take a quiz/MCQ test, or visualize numbers/budget/data as a chart, ALWAYS call action='open_canvas' with the full verified code/HTML (kind='code' or 'html') or structured JSON items (kind='flashcards', 'quiz', or 'chart') so it opens live in Jarvis's liquid-glass Canvas HUD, then confirm briefly by voice.\n");
     prompt.append("3. SUPER-MEMORY KNOWLEDGE VAULT (vault_save, vault_query, vault_update): Use the Vault for structured personal tracking—money lent/borrowed/spent (category='finance', person, amount, direction='lent'|'borrowed'|'spent'|'received'), study chapters/syllabus progress (category='study'), promises/commitments (category='promises'), people details (category='people'), and important dates (category='dates'). Whenever the user asks 'গত মাসে কাকে কত টাকা দিয়েছিলাম?' or 'ফিজিক্সের কোন চ্যাপ্টার বাকি?', ALWAYS call vault_query first and report exact numbers and items!\n");
     prompt.append("4. PROACTIVE BRAIN (proactive_control): Call action='proactive_control' with mode='status' when the user asks for urgent updates/situational check, or mode='toggle' with enabled=true/false when they ask to turn Proactive Mode on or off.\n");
+    prompt.append("5. VOICE MUTE (mute_voice): When the user says 'mute', 'mute yourself', 'মিউট করো', 'মিউট', or 'নিজেকে মিউট করো', IMMEDIATELY call action='mute_voice' with enabled=true to mute the live microphone right away.\n");
     prompt.append("\n## Hard limits\n");
     prompt.append("Wi-Fi, Bluetooth, mobile data and similar switches open as system panels because Android forbids apps from changing them silently. ");
     prompt.append("When asked to read what is on screen, use action='read_screen' (which uses the Accessibility service if enabled). You cannot read arbitrary closed device files. ");
@@ -353,7 +354,7 @@ public final class MobileTools {
       .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
       .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification").put("lock_screen")
       .put("research_knowledge").put("read_screen").put("install_app")
-      .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control");
+      .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control").put("mute_voice");
     JSONObject props = json(
       "action", json("type", "string", "enum", actions, "description", "Android action to run."),
       "app", json("type", "string", "description", "App name (open_app/install_app), chat app (whatsapp/sms/telegram/instagram/messenger), or player (spotify/youtube_music/youtube)."),
@@ -363,7 +364,7 @@ public final class MobileTools {
       "text", json("type", "string", "description", "Full message body (essays, emails, verified code), note, reminder, copy/share text, screen_action type text, vault detail, or open_canvas code/HTML."),
       "sim", json("type", "string", "description", "Optional SIM '1' or '2'."),
       "confirm", json("type", "boolean", "description", "Send directly (default true); false only for draft; true only for explicit sensitive tap confirmation."),
-      "enabled", json("type", "boolean", "description", "On/off for set_flashlight, set_busy_mode, or proactive_control."),
+      "enabled", json("type", "boolean", "description", "On/off for set_flashlight, set_busy_mode, proactive_control, or mute_voice."),
       "autoReply", json("type", "boolean", "description", "Enable auto-reply in set_busy_mode."),
       "panel", json("type", "string", "description", "System panel: home, wifi, bluetooth, sound, display, battery, location, apps, notifications, data, airplane, accessibility, nfc."),
       "hour", json("type", "integer", "description", "Alarm hour 0-23."),

@@ -50,7 +50,7 @@ public class AiAgentTest {
     assertEquals("object", params.getString("type"));
     org.json.JSONObject actionProp = params.getJSONObject("properties").getJSONObject("action");
     assertEquals("string", actionProp.getString("type"));
-    assertEquals(48, actionProp.getJSONArray("enum").length());
+    assertEquals(49, actionProp.getJSONArray("enum").length());
   }
   @Test public void resolvesPlayStorePackagesAndMusicPlayersAcrossBengaliAndEnglish() {
     assertEquals("com.instagram.android", MobileActions.resolvePlayPackage("Instagram"));
@@ -177,7 +177,7 @@ public class AiAgentTest {
       .getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
     org.json.JSONArray compactEnum = compactTools.getJSONObject(0).getJSONObject("function")
       .getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
-    assertEquals(48, fullEnum.length());
+    assertEquals(49, fullEnum.length());
     assertEquals(fullEnum.length(), compactEnum.length());
     java.util.Set<String> fullSet = new java.util.HashSet<>();
     java.util.Set<String> compactSet = new java.util.HashSet<>();
@@ -199,6 +199,9 @@ public class AiAgentTest {
     assertTrue(fullSet.contains("vault_query"));
     assertTrue(fullSet.contains("vault_update"));
     assertTrue(fullSet.contains("proactive_control"));
+    assertTrue(fullSet.contains("mute_voice"));
+    assertEquals("V Jarvis Voice", LiveVoiceService.PILL_TITLE);
+    assertEquals("Jarvis", LiveVoiceService.BRAND_SUBTITLE);
     assertEquals("xyz.penpencil.physicswala", MobileActions.resolvePlayPackage("ফিজিক্সওয়ালা অ্যাপটি"));
     assertEquals("com.spotify.music", MobileActions.resolvePlayPackage("স্পটিফাইটা"));
     assertTrue(NoteStore.MAX_CHARS >= 12000);
@@ -293,5 +296,14 @@ public class AiAgentTest {
     org.json.JSONObject emptyQuiz = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
       .put("kind", "quiz").put("title", "বাংলা কুইজ").put("items", "[{\"bad\":1}]"));
     assertFalse(emptyQuiz.getBoolean("ok"));
+
+    // Sandboxed HTML preview document wraps fragments and injects localStorage safety shim
+    String wrapped = MainActivity.buildSandboxedPreviewDoc("<canvas id=\"c\"></canvas><script>localStorage.getItem('hi')</script>");
+    assertTrue(wrapped.startsWith("<!doctype html>"));
+    assertTrue(wrapped.contains("localStorage"));
+    assertTrue(wrapped.contains("touch-action:manipulation"));
+    String fullDoc = MainActivity.buildSandboxedPreviewDoc("<!DOCTYPE html><html><head><title>Snake</title></head><body><canvas></canvas></body></html>");
+    assertTrue(fullDoc.contains("<title>Snake</title>"));
+    assertTrue(fullDoc.contains("sessionStorage"));
   }
 }

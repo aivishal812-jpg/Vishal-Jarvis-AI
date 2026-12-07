@@ -79,6 +79,8 @@ public class MainActivity extends Activity {
   private final Map<String, ActionWaiter> actionWaiters = new ConcurrentHashMap<>();
   private MobileActions mobileActions;
   private Runnable pendingUiAction;
+  private volatile String canvasPreviewToken = "";
+  private volatile String canvasPreviewHtml = "";
   private boolean allowBackgroundLive;
   private volatile boolean livePaused;
   private boolean stopLiveRegistered;
@@ -191,7 +193,13 @@ public class MainActivity extends Activity {
       if(result!=null){
         String st=result.optString("status","");
         if("canvas_opened".equals(st)&&result.optJSONObject("data")!=null){
-          emit(json("type","canvas","payload",result.optJSONObject("data")));
+          JSONObject canvasData=result.optJSONObject("data");
+          if("html".equals(canvasData.optString("kind"))&&!canvasData.optString("content","").isEmpty()){
+            try{canvasData.put("previewUrl",stageCanvasHtml(canvasData.optString("content")));}catch(Exception ignored){}
+          }
+          emit(json("type","canvas","payload",canvasData));
+        }else if("voice_muted".equals(st)&&result.optJSONObject("data")!=null){
+          setLivePaused(result.optJSONObject("data").optBoolean("muted",true));
         }else if("vault_saved".equals(st)||"vault_updated".equals(st)||"proactive_changed".equals(st)){
           emit(json("type","memory","status",st,"state",state(),"message",result.optString("message","")));
         }
@@ -304,6 +312,18 @@ public class MainActivity extends Activity {
         Uri uri = request.getUrl();
         if (!"https".equals(uri.getScheme()) || !"appassets.androidplatform.net".equals(uri.getHost())) return blocked();
         String file = uri.getPath();
+        if (file != null && file.startsWith("/canvas-preview/")) {
+          String expected = "/canvas-preview/" + canvasPreviewToken + ".html";
+          String html = canvasPreviewHtml;
+          if (!canvasPreviewToken.isEmpty() && expected.equals(file) && html != null && !html.isEmpty()) {
+            Map<String,String> headers = new HashMap<>();
+            headers.put("X-Content-Type-Options", "nosniff");
+            headers.put("Cache-Control", "no-store");
+            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+            return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+          }
+          return blocked();
+        }
         if (file == null || !file.startsWith("/assets/") || file.contains("..") || file.contains("\\")) return blocked();
         file = file.substring(8);
         try {
@@ -318,7 +338,7 @@ public class MainActivity extends Activity {
           if (ext.equals("bmp")) mime = "image/bmp";
           Map<String,String> headers = new HashMap<>();
           headers.put("X-Content-Type-Options", "nosniff");
-          headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'");
+          headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'none'");
           return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, getAssets().open(file));
         } catch (Exception ignored) { return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0])); }
       }
@@ -380,6 +400,49 @@ public class MainActivity extends Activity {
     });
     setContentView(wrapWebWithInsets(web));
     web.loadUrl(ORIGIN + "/assets/mobile.html");
+  }
+
+  /** Stages an HTML/JS mini-app/game for isolated iframe execution under its own sandbox CSP. */
+  private String stageCanvasHtml(String rawHtml) {
+    String token = UUID.randomUUID().toString().replace("-", "");
+    canvasPreviewHtml = buildSandboxedPreviewDoc(rawHtml);
+    canvasPreviewToken = token;
+    return ORIGIN + "/canvas-preview/" + token + ".html";
+  }
+
+  /**
+   * Ensures HTML Canvas previews work reliably inside <iframe sandbox="allow-scripts">:
+   * injects responsive viewport, touch-action: manipulation, and an in-memory localStorage/
+   * sessionStorage fallback so games accessing high-score storage never crash with SecurityError.
+   */
+  static String buildSandboxedPreviewDoc(String rawHtml) {
+    String html = rawHtml == null ? "" : rawHtml.trim();
+    String shim = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">"
+      + "<style>html,body{touch-action:manipulation;-webkit-tap-highlight-color:transparent;}button{touch-action:manipulation;}</style>"
+      + "<script>(function(){var mk=function(){var m={};return{getItem:function(k){return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m={};},key:function(i){return Object.keys(m)[i]||null;},get length(){return Object.keys(m).length;}};};"
+      + "['localStorage','sessionStorage'].forEach(function(n){try{var s=window[n];s.setItem('__t','1');s.removeItem('__t');}catch(_){try{Object.defineProperty(window,n,{value:mk(),configurable:true});}catch(__){}}});"
+      + "})();</script>";
+    String low = html.toLowerCase(Locale.ROOT);
+    if (!low.contains("<html") && !low.contains("<!doctype")) {
+      return "<!doctype html><html><head><meta charset=\"UTF-8\">" + shim
+        + "<style>body{margin:0;padding:12px;background:#0d121c;color:#eef5ff;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}</style>"
+        + "</head><body>" + html + "</body></html>";
+    }
+    int headIdx = low.indexOf("<head");
+    if (headIdx >= 0) {
+      int close = html.indexOf('>', headIdx);
+      if (close > headIdx) {
+        return html.substring(0, close + 1) + shim + html.substring(close + 1);
+      }
+    }
+    int htmlIdx = low.indexOf("<html");
+    if (htmlIdx >= 0) {
+      int close = html.indexOf('>', htmlIdx);
+      if (close > htmlIdx) {
+        return html.substring(0, close + 1) + "<head><meta charset=\"UTF-8\">" + shim + "</head>" + html.substring(close + 1);
+      }
+    }
+    return shim + html;
   }
 
   /** Keeps the WebView strictly below the Android status bar / cutout and above the navigation bar or keyboard. */
@@ -649,7 +712,7 @@ public class MainActivity extends Activity {
       runOnUiThread(()->{
         String act="";
         try{act=new JSONObject(args).optString("action","");}catch(JSONException ignored){}
-        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen","research_knowledge","read_screen","screen_action","open_canvas","vault_save","vault_query","vault_update","proactive_control").contains(act);
+        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen","research_knowledge","read_screen","screen_action","open_canvas","vault_save","vault_query","vault_update","proactive_control","mute_voice").contains(act);
         if(!foreground&&!LiveVoiceService.overlayVisible&&!(allowBackgroundLive&&bgSafe)){emit(json("type","mobile-action-result","id",id,"result",json("status","permission_required","message","Bring Vishal Jarvis back to the front, or allow Floating controls in Settings → Permissions, so it can switch apps for you.")));return;}
         if(isFinishing()){emit(json("type","mobile-action-result","id",id,"result",json("status","unavailable","message","Vishal Jarvis is closing. Open it again and repeat the request.")));return;}
         if(!foreground&&"send_message".equals(act)){
@@ -1148,9 +1211,15 @@ public class MainActivity extends Activity {
   }
   private void provisionLive(String id) { provisionLive(id, false); }
   private void provisionLive(String id, boolean renew) {
-    pendingLiveId = null; currentLiveId = id; livePaused = false; final int mine = liveGeneration.incrementAndGet();
-    if((foreground || renew)&&(Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)){
-      try{startForegroundService(new Intent(this,LiveVoiceService.class));allowBackgroundLive=true;}catch(RuntimeException ignored){if(!renew)allowBackgroundLive=false;}
+    pendingLiveId = null; currentLiveId = id; if (!renew) livePaused = false; final int mine = liveGeneration.incrementAndGet();
+    if(foreground || renew){
+      try{
+        Intent svc = new Intent(this, LiveVoiceService.class)
+          .putExtra(LiveVoiceService.EXTRA_FOREGROUND, foreground)
+          .putExtra(LiveVoiceService.EXTRA_MUTED, livePaused);
+        startForegroundService(svc);
+        allowBackgroundLive=true;
+      }catch(RuntimeException ignored){if(!renew)allowBackgroundLive=false;}
     }
     liveNetwork.execute(() -> {
       try {
@@ -1247,6 +1316,12 @@ public class MainActivity extends Activity {
           mainHandler.postDelayed(() -> {
             if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
           }, 160);
+          return;
+        }
+        String cleanVoice = text.trim().replaceAll("[.!?।]+$", "").trim();
+        if (cleanVoice.matches("(?iu)^(?:mute(?:\\s+(?:yourself|mic|microphone|voice))?|মিউট(?:\\s*(?:করো|কর|হও|করে\\s*দাও))?|নিজেকে\\s*মিউট\\s*(?:করো|কর)?|মাইক\\s*মিউট\\s*(?:করো|কর)?)$")) {
+          LiveVoiceService.setMuted(MainActivity.this, true);
+          setLivePaused(true);
           return;
         }
         handleNativeVoiceTurn(id, mine, text);
@@ -1397,7 +1472,7 @@ public class MainActivity extends Activity {
     }
   }
   @Override protected void onPause() {
-    foreground=false;AiTaskEvents.visible=false;super.onPause();boolean keep=allowBackgroundLive;
+    foreground=false;AiTaskEvents.visible=false;LiveVoiceService.setAppForeground(this,false);super.onPause();boolean keep=allowBackgroundLive;
     if(web!=null){
       safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:"+keep+",permissionPrompt:"+(pendingLiveId!=null)+"}}))");
       if(!keep){ try{web.onPause();}catch(RuntimeException ignored){} }
@@ -1406,7 +1481,7 @@ public class MainActivity extends Activity {
     if(!keep)WakeWordService.poke(this);
   }
   @Override protected void onResume() {
-    foreground=true;AiTaskEvents.visible=true;super.onResume();AiTaskCoordinator.recover(this);if(pendingUiAction!=null){Runnable action=pendingUiAction;pendingUiAction=null;action.run();}if(pendingLiveId!=null&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)provisionLive(pendingLiveId);
+    foreground=true;AiTaskEvents.visible=true;LiveVoiceService.setAppForeground(this,true);super.onResume();AiTaskCoordinator.recover(this);if(pendingUiAction!=null){Runnable action=pendingUiAction;pendingUiAction=null;action.run();}if(pendingLiveId!=null&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)provisionLive(pendingLiveId);
     if(web==null && !isFinishing() && !isDestroyed()) createWebView();
     if(web!=null){
       try{web.onResume();}catch(RuntimeException ignored){}

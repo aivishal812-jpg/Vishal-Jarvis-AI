@@ -364,6 +364,7 @@ export class MyraaAudioSession {
   private outputReady = false;
   private pendingTextMessages: string[] = [];
   private usingNativeCapture = false;
+  private muted = false;
   private lastNativeAt = 0;
   private nativeWatchdog: ReturnType<typeof setInterval> | null = null;
   private browserEnhancer = new BrowserSpeechEnhancer();
@@ -430,7 +431,31 @@ export class MyraaAudioSession {
     return this.usingNativeCapture;
   }
 
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.lastNativeAt = Date.now();
+    if (muted) {
+      this.bargeInPreRoll = [];
+      this.userSpeaking = false;
+      this.voiceFrames = 0;
+      this.bargeInSince = 0;
+    }
+    if (this.micStream) {
+      for (const track of this.micStream.getAudioTracks()) {
+        try { track.enabled = !muted; } catch { /* ignore */ }
+      }
+    }
+  }
+
   public ingestNativePcm(base64: string, speechHint: boolean): void {
+    if (this.muted) {
+      this.lastNativeAt = Date.now();
+      return;
+    }
     const bytes = base64ToUint8Array(base64);
     if (!bytes.length) return;
     this.lastNativeAt = Date.now();
@@ -481,6 +506,10 @@ export class MyraaAudioSession {
     this.lastNativeAt = Date.now();
     this.nativeWatchdog = setInterval(() => {
       if (!this.usingNativeCapture || this.currentState === 'disconnected') return;
+      if (this.muted) {
+        this.lastNativeAt = Date.now();
+        return;
+      }
       if (Date.now() - this.lastNativeAt > 2500) {
         this.ws?.recover?.();
         this.lastNativeAt = Date.now();
@@ -712,7 +741,7 @@ export class MyraaAudioSession {
           this.micProcessorNode.connect(this.inputAudioCtx.destination);
 
           this.micProcessorNode.onaudioprocess = (e) => {
-            if (this.currentState === "disconnected" || this.currentState === "connecting" || this.usingNativeCapture) return;
+            if (this.muted || this.currentState === "disconnected" || this.currentState === "connecting" || this.usingNativeCapture) return;
             
             const channelData = e.inputBuffer.getChannelData(0);
             const enhanced = this.browserEnhancer.process(channelData);

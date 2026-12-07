@@ -106,6 +106,7 @@ for (const [input, expected] of [
   ['lock my phone', 'lock_screen'], ['ফোনটা লক করো', 'lock_screen'], ['স্ক্রিন লক করো', 'lock_screen'], ['phone lock koro', 'lock_screen'],
   ['নিচে স্ক্রল করো', 'screen_action'], ['উপরে স্ক্রল করো', 'screen_action'], ['scroll down', 'screen_action'], ['অটোপাইলট বন্ধ করো', 'screen_action'],
   ['প্রো-অ্যাক্টিভ মোড অন করো', 'proactive_control'], ['proactive mode off', 'proactive_control'],
+  ['মিউট করো', 'mute_voice'], ['mute yourself', 'mute_voice'], ['unmute', 'mute_voice'],
 ] as const) {
   const parsed = parseMobileAction(input) as { action?: string } | null;
   if (parsed?.action !== expected) { failed++; console.error(`FAIL ${input} -> ${parsed?.action}`); }
@@ -126,12 +127,13 @@ if (JSON.stringify(declared) !== JSON.stringify(javaMirror)) {
   failed++;
   console.error('FAIL mobile_action enum drifted from MobileTools.java');
 }
-assert.equal(declared.length, 48);
+assert.equal(declared.length, 49);
 assert.equal(LIVE_TOOLS.length, 2);
 assert.equal(REMEMBER_TOOL.parameters.required?.[0], 'fact');
 assert.match(describeAction('set_alarm', { hour: 7, minute: 5 }), /07:05/);
 assert.match(describeAction('open_canvas', { title: 'Physics Quiz' }), /Physics Quiz/);
 assert.match(describeAction('screen_action', { operation: 'scroll_down' }), /Autopilot/);
+assert.match(describeAction('mute_voice', { enabled: true }), /Muting/);
 assert.equal(describeAction('unknown_action', {}), 'Working on your phone');
 
 console.log(`${cases.length + 4} parser cases checked, ${declared.length} actions declared, ${failed} failure(s)`);

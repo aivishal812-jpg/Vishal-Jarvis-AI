@@ -910,8 +910,8 @@ dialog input:not([type=checkbox]):not([type=range]):focus,dialog select:focus{
 .tok-num{color:#fcd34d}
 .tok-comment{color:#94a3b8;font-style:italic}
 .canvas-iframe{
-  width:100%;height:52dvh;border:1px solid var(--line-strong);border-radius:16px;
-  background:#ffffff;
+  width:100%;height:58dvh;min-height:380px;border:1px solid var(--line-strong);border-radius:16px;
+  background:#0d121c;
 }
 .canvas-counter{font-size:12px;font-weight:650;color:var(--accent);letter-spacing:.3px}
 .canvas-flash-stage{display:flex;flex-direction:column;gap:12px}
