@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
   private boolean allowBackgroundLive;
   private volatile boolean livePaused;
   private boolean stopLiveRegistered;
+  private Object liveBackCallback;
   private final BroadcastReceiver stopLiveReceiver = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
       String action = intent == null ? "" : String.valueOf(intent.getAction());
@@ -713,7 +714,7 @@ public class MainActivity extends Activity {
         String act="";
         try{act=new JSONObject(args).optString("action","");}catch(JSONException ignored){}
         boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen","research_knowledge","read_screen","screen_action","open_canvas","vault_save","vault_query","vault_update","proactive_control","mute_voice").contains(act);
-        if(!foreground&&!LiveVoiceService.overlayVisible&&!(allowBackgroundLive&&bgSafe)){emit(json("type","mobile-action-result","id",id,"result",json("status","permission_required","message","Bring Vishal Jarvis back to the front, or allow Floating controls in Settings → Permissions, so it can switch apps for you.")));return;}
+        if(!foreground&&!LiveVoiceService.running&&!LiveVoiceService.overlayVisible&&!(allowBackgroundLive&&bgSafe)){emit(json("type","mobile-action-result","id",id,"result",json("status","permission_required","message","Bring Vishal Jarvis back to the front, or allow Floating controls in Settings → Permissions, so it can switch apps for you.")));return;}
         if(isFinishing()){emit(json("type","mobile-action-result","id",id,"result",json("status","unavailable","message","Vishal Jarvis is closing. Open it again and repeat the request.")));return;}
         if(!foreground&&"send_message".equals(act)){
           if(pendingUiAction!=null){emit(json("type","mobile-action-result","id",id,"result",json("status","busy","message","Finish the current recipient selection first.")));return;}
@@ -976,7 +977,7 @@ public class MainActivity extends Activity {
           }
           public void event(JSONObject event) { if (generation.get() == token) emit(event); }
           public JSONObject tool(String name, JSONObject args) {
-            if (!foreground && !allowBackgroundLive && !LiveVoiceService.overlayVisible && MobileTools.ACTION.equals(name)) {
+            if (!foreground && !allowBackgroundLive && !LiveVoiceService.running && !LiveVoiceService.overlayVisible && MobileTools.ACTION.equals(name)) {
               return json("status", "permission_required", "message", "Open Vishal Jarvis to perform this phone action. Nothing was done in the background.");
             }
             return runTool(name, args);
@@ -1035,7 +1036,7 @@ public class MainActivity extends Activity {
     try {
       final String payload = args.toString();
       runOnUiThread(() -> {
-        if (!foreground && !allowBackgroundLive && !LiveVoiceService.overlayVisible) {
+        if (!foreground && !allowBackgroundLive && !LiveVoiceService.running && !LiveVoiceService.overlayVisible) {
           waiter.complete(json("status", "permission_required", "message", "Open Vishal Jarvis to perform this phone action. Nothing was done in the background."));
         } else {
           mobileActions.execute(actionId, MobileTools.ACTION, payload);
@@ -1197,6 +1198,7 @@ public class MainActivity extends Activity {
     pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false; livePaused = false;
     liveGeneration.incrementAndGet(); allowBackgroundLive = false;
     runOnUiThread(() -> {
+      syncLiveBackCallback(false);
       stopNativeRecognizer();
       BeepMuter.unmuteLater(300);
       if (tts != null && AiTaskEvents.speaking) {
@@ -1209,6 +1211,37 @@ public class MainActivity extends Activity {
     HttpsURLConnection connection = liveConnection; liveConnection = null; if (connection != null) connection.disconnect();
     WakeWordService.poke(this);
   }
+  private boolean isLiveCallActive() {
+    return allowBackgroundLive || LiveVoiceService.running || currentLiveId != null || nativeLiveActive;
+  }
+  private void syncLiveBackCallback(boolean active) {
+    if (Build.VERSION.SDK_INT < 33) return;
+    try {
+      if (active) {
+        if (liveBackCallback == null) {
+          android.window.OnBackInvokedCallback cb = () -> {
+            if (isLiveCallActive()) moveTaskToBack(true);
+            else finish();
+          };
+          getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+          liveBackCallback = cb;
+        }
+      } else if (liveBackCallback != null) {
+        getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+          (android.window.OnBackInvokedCallback) liveBackCallback);
+        liveBackCallback = null;
+      }
+    } catch (RuntimeException ignored) { }
+  }
+  @SuppressWarnings("deprecation")
+  @Override public void onBackPressed() {
+    if (isLiveCallActive()) {
+      moveTaskToBack(true);
+      return;
+    }
+    super.onBackPressed();
+  }
   private void provisionLive(String id) { provisionLive(id, false); }
   private void provisionLive(String id, boolean renew) {
     pendingLiveId = null; currentLiveId = id; if (!renew) livePaused = false; final int mine = liveGeneration.incrementAndGet();
@@ -1219,6 +1252,7 @@ public class MainActivity extends Activity {
           .putExtra(LiveVoiceService.EXTRA_MUTED, livePaused);
         startForegroundService(svc);
         allowBackgroundLive=true;
+        syncLiveBackCallback(true);
       }catch(RuntimeException ignored){if(!renew)allowBackgroundLive=false;}
     }
     liveNetwork.execute(() -> {
@@ -1382,7 +1416,7 @@ public class MainActivity extends Activity {
             }
           }
           @Override public JSONObject tool(String name, JSONObject args) {
-            if (!foreground && !allowBackgroundLive && !LiveVoiceService.overlayVisible && MobileTools.ACTION.equals(name)) {
+            if (!foreground && !allowBackgroundLive && !LiveVoiceService.running && !LiveVoiceService.overlayVisible && MobileTools.ACTION.equals(name)) {
               return json("status", "permission_required", "message", "Open Vishal Jarvis to perform this phone action.");
             }
             return runTool(name, args);
@@ -1497,6 +1531,7 @@ public class MainActivity extends Activity {
     pendingUiAction=null;if(mobileActions!=null)mobileActions.close();
     if(proactiveMonitor!=null){proactiveMonitor.stop();proactiveMonitor=null;}
     if(stopLiveRegistered){try{unregisterReceiver(stopLiveReceiver);}catch(IllegalArgumentException ignored){}stopLiveRegistered=false;}
+    syncLiveBackCallback(false);
     cancelLive(); liveNetwork.shutdownNow();
     synchronized (settingsLock) { settingsGeneration.incrementAndGet(); if (settingsConnection != null) settingsConnection.disconnect(); }
     settingsNetwork.shutdownNow();

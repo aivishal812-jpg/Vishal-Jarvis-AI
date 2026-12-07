@@ -200,6 +200,7 @@ public class AiAgentTest {
     assertTrue(fullSet.contains("vault_update"));
     assertTrue(fullSet.contains("proactive_control"));
     assertTrue(fullSet.contains("mute_voice"));
+    assertEquals("live_voice_call_v2", LiveVoiceService.CHANNEL_ID);
     assertEquals("V Jarvis Voice", LiveVoiceService.PILL_TITLE);
     assertEquals("Jarvis", LiveVoiceService.BRAND_SUBTITLE);
     assertEquals("xyz.penpencil.physicswala", MobileActions.resolvePlayPackage("ফিজিক্সওয়ালা অ্যাপটি"));
