@@ -90,7 +90,7 @@ export const MOBILE_TOOL = {
     submit: { type: 'BOOLEAN', description: 'For screen_action(type): press Enter/Search after typing (default true).' },
     kind: { type: 'STRING', enum: ['code', 'html', 'flashcards', 'quiz', 'chart'], description: 'For open_canvas: code, html (live runnable preview), flashcards, quiz, or chart.' },
     language: { type: 'STRING', description: 'For open_canvas(code): programming language name.' },
-    items: { type: 'STRING', description: 'For open_canvas(flashcards/quiz/chart): JSON array string.' },
+    items: { type: 'STRING', description: 'REQUIRED for open_canvas when kind is quiz, flashcards, or chart: valid JSON array string. Quiz MUST use [{"q":"Question?","options":["Opt 1","Opt 2","Opt 3","Opt 4"],"answer":0,"explain":"Why"}]. Flashcards: [{"front":"Question/Term","back":"Answer"}]. Chart: [{"label":"Name","value":123}]. Never leave empty.' },
     category: { type: 'STRING', enum: ['finance', 'study', 'people', 'promises', 'dates', 'preferences', 'general', 'all'], description: 'For vault_save/vault_query: Super-Memory Vault category.' },
     person: { type: 'STRING', description: 'For vault_save/vault_query: associated person name.' },
     amount: { type: 'NUMBER', description: 'For vault_save(finance): numeric monetary amount.' },

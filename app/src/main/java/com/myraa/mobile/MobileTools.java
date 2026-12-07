@@ -393,7 +393,7 @@ public final class MobileTools {
       "submit", json("type", "boolean", "description", "Press Enter/Search after screen_action(type)."),
       "kind", json("type", "string", "description", "Canvas HUD kind: code, html, flashcards, quiz, chart."),
       "language", json("type", "string", "description", "Code language for open_canvas."),
-      "items", json("type", "string", "description", "JSON array string for flashcards, quiz, or chart in open_canvas."),
+      "items", json("type", "string", "description", "REQUIRED JSON array string for open_canvas quiz [{\"q\":\"...\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explain\":\"...\"}], flashcards [{\"front\":\"...\",\"back\":\"...\"}], or chart [{\"label\":\"...\",\"value\":123}]."),
       "category", json("type", "string", "description", "Vault category: finance, study, people, promises, dates, preferences, general, all."),
       "person", json("type", "string", "description", "Person name for vault_save/vault_query."),
       "amount", json("type", "number", "description", "Money amount for vault_save(finance)."),

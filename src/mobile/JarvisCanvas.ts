@@ -47,8 +47,8 @@ export class JarvisCanvas {
       : 'code') as CanvasPayload['kind'];
     const title = String(raw.title || 'Jarvis Canvas').trim();
     const language = String(raw.language || (kind === 'html' ? 'html' : 'code')).trim();
-    const content = String(raw.content || '');
-    const items = Array.isArray(raw.items) ? raw.items : [];
+    const content = stripFences(String(raw.content || ''));
+    const items = coerceItems(raw.items);
 
     this.titleEl.textContent = title;
     this.badgeEl.textContent = kind === 'code' ? language.toUpperCase()
@@ -62,9 +62,9 @@ export class JarvisCanvas {
 
     if (kind === 'code') this.renderCode(content, language);
     else if (kind === 'html') this.renderHtml(content);
-    else if (kind === 'flashcards') this.renderFlashcards(items as FlashcardItem[]);
-    else if (kind === 'quiz') this.renderQuiz(items as QuizItem[]);
-    else if (kind === 'chart') this.renderChart(items as ChartItem[]);
+    else if (kind === 'flashcards') this.renderFlashcards(items.map(normalizeFlashcard).filter((x): x is FlashcardItem => !!x));
+    else if (kind === 'quiz') this.renderQuiz(items.map(normalizeQuiz).filter((x): x is QuizItem => !!x));
+    else if (kind === 'chart') this.renderChart(items.map(normalizeChart).filter((x): x is ChartItem => !!x));
 
     if (!this.dialog.open) this.dialog.showModal();
   }
@@ -372,4 +372,106 @@ function highlightCodeSafe(code: string): DocumentFragment {
   }
   if (last < code.length) frag.appendChild(document.createTextNode(code.slice(last)));
   return frag;
+}
+
+function stripFences(raw: string): string {
+  const s = raw.trim();
+  if (!s.startsWith('```')) return s;
+  const nl = s.indexOf('\n');
+  let inner = nl > 0 ? s.slice(nl + 1) : s.slice(3);
+  if (inner.endsWith('```')) inner = inner.slice(0, -3);
+  return inner.trim();
+}
+
+function coerceItems(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    const cleaned = stripFences(raw);
+    try {
+      const parsed = JSON.parse(cleaned);
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && typeof parsed === 'object') {
+        for (const k of ['items', 'questions', 'quiz', 'cards', 'flashcards', 'data']) {
+          const val = (parsed as Record<string, unknown>)[k];
+          if (Array.isArray(val)) return val;
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  if (raw && typeof raw === 'object') {
+    for (const k of ['items', 'questions', 'quiz', 'cards', 'flashcards', 'data']) {
+      const val = (raw as Record<string, unknown>)[k];
+      if (Array.isArray(val)) return val;
+    }
+  }
+  return [];
+}
+
+function pickStr(obj: Record<string, unknown>, keys: string[]): string {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return '';
+}
+
+function normalizeQuiz(raw: unknown): QuizItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const q = pickStr(o, ['q', 'question', 'prompt', 'text', 'title', 'stem']);
+  if (!q) return null;
+  const rawOpts = o.options ?? o.choices ?? o.answers ?? o.opts;
+  let options: string[] = [];
+  if (Array.isArray(rawOpts)) {
+    options = rawOpts.map(v => String(v ?? '').trim()).filter(Boolean);
+  } else if (rawOpts && typeof rawOpts === 'object') {
+    options = Object.keys(rawOpts as Record<string, unknown>).sort()
+      .map(k => String((rawOpts as Record<string, unknown>)[k] ?? '').trim()).filter(Boolean);
+  }
+  if (options.length < 2) return null;
+
+  const ansRaw = o.answer ?? o.correct ?? o.correctIndex ?? o.correct_index ?? o.correctAnswer ?? o.correct_answer ?? o.ans;
+  let answer = 0;
+  if (typeof ansRaw === 'number' && !Number.isNaN(ansRaw)) {
+    answer = ansRaw >= 0 && ansRaw < options.length ? ansRaw : ansRaw === options.length ? options.length - 1 : 0;
+  } else if (typeof ansRaw === 'string' && ansRaw.trim()) {
+    const s = ansRaw.trim().replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+    const exact = options.findIndex(opt => opt.toLowerCase() === s.toLowerCase()
+      || opt.replace(/^(?:[A-Ea-e]|[ক-ঙ]|[1-5])[.)ঃ:]\s*/, '').toLowerCase() === s.toLowerCase());
+    if (exact >= 0) answer = exact;
+    else {
+      const letter = s.replace(/[.)ঃ:].*$/, '').trim();
+      const bnIdx = 'কখগঘঙ'.indexOf(letter);
+      if (bnIdx >= 0 && bnIdx < options.length) answer = bnIdx;
+      else if (letter.length === 1 && /^[A-Ea-e]$/.test(letter)) {
+        const idx = letter.toUpperCase().charCodeAt(0) - 65;
+        if (idx >= 0 && idx < options.length) answer = idx;
+      } else if (/^\d+$/.test(letter)) {
+        const idx = Number(letter);
+        if (idx >= 0 && idx < options.length) answer = idx;
+      }
+    }
+  }
+  const explain = pickStr(o, ['explain', 'explanation', 'reason', 'hint', 'detail']);
+  return { q, options, answer, ...(explain ? { explain } : {}) };
+}
+
+function normalizeFlashcard(raw: unknown): FlashcardItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const front = pickStr(o, ['front', 'question', 'q', 'term', 'word', 'prompt', 'title']);
+  const back = pickStr(o, ['back', 'answer', 'a', 'definition', 'meaning', 'explanation', 'detail']);
+  if (!front && !back) return null;
+  return { front, back };
+}
+
+function normalizeChart(raw: unknown): ChartItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const label = pickStr(o, ['label', 'name', 'category', 'title', 'x', 'key']) || 'Item';
+  const v = o.value ?? o.amount ?? o.count ?? o.y ?? o.score ?? o.total;
+  const num = typeof v === 'number' ? v
+    : Number(String(v ?? '').replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/[^0-9.-]/g, ''));
+  if (Number.isNaN(num) || !Number.isFinite(num)) return null;
+  return { label, value: num };
 }

@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -82,8 +83,30 @@ final class ProActions {
   }
 
   private void openCanvas(String id, JSONObject args) throws Exception {
+    JSONObject normalized = normalizeCanvasPayload(args);
+    if (!normalized.optBoolean("ok")) {
+      done.finish(id, "invalid", normalized.optString("error", "Canvas ডেটা সঠিক ফরম্যাটে দাও।"), null);
+      return;
+    }
+    JSONObject payload = normalized.getJSONObject("payload");
+    String title = payload.optString("title", "Jarvis Canvas");
+    done.finish(id, "canvas_opened", "Jarvis Canvas-এ “" + title + "” খুলে দিয়েছি।", payload);
+  }
+
+  /**
+   * Resiliently normalizes open_canvas payloads from Gemini Live, Gemini Flash, Groq, or Grok.
+   * Accepts standard keys (q/options/answer/explain, front/back, label/value) as well as common
+   * LLM aliases (question/choices/correctAnswer, term/definition, name/amount), wrapper objects,
+   * markdown code fences, and Bengali numeric strings. Rejects genuinely empty/invalid items so
+   * the HUD never opens blank.
+   */
+  static JSONObject normalizeCanvasPayload(JSONObject args) throws JSONException {
     String kind = args.optString("kind", "code").trim().toLowerCase(Locale.ROOT);
+    if ("flashcard".equals(kind) || "cards".equals(kind)) kind = "flashcards";
+    if ("mcq".equals(kind) || "test".equals(kind)) kind = "quiz";
+    if ("graph".equals(kind) || "bar".equals(kind)) kind = "chart";
     if (!java.util.Arrays.asList("code", "html", "flashcards", "quiz", "chart").contains(kind)) kind = "code";
+
     String title = args.optString("title", "").trim();
     if (title.isEmpty()) {
       title = "html".equals(kind) ? "Live Web Preview"
@@ -93,30 +116,301 @@ final class ProActions {
         : "Code Lab";
     }
     String language = args.optString("language", "html".equals(kind) ? "html" : "text").trim();
-    String content = args.optString("content", args.optString("text", "")).trim();
-    String itemsRaw = args.optString("items", "").trim();
-    JSONArray itemsArr = null;
-    if (!itemsRaw.isEmpty()) {
-      try { itemsArr = new JSONArray(itemsRaw); } catch (Exception ignored) {}
-    } else if (args.optJSONArray("items") != null) {
-      itemsArr = args.optJSONArray("items");
+    String content = stripCodeFences(args.optString("content", args.optString("text", "")).trim());
+
+    if ("code".equals(kind) || "html".equals(kind)) {
+      if (content.isEmpty()) {
+        return new JSONObject().put("ok", false)
+          .put("error", "Canvas-এ দেখানোর জন্য সম্পূর্ণ কোড বা HTML `text` ফিল্ডে দাও।");
+      }
+      if (content.length() > 24000) content = content.substring(0, 24000);
+      JSONObject payload = new JSONObject()
+        .put("kind", kind).put("title", title).put("language", language).put("content", content);
+      return new JSONObject().put("ok", true).put("payload", payload);
     }
-    if (("code".equals(kind) || "html".equals(kind)) && content.isEmpty()) {
-      done.finish(id, "invalid", "Canvas-এ দেখানোর জন্য কোড বা HTML কনটেন্ট দাও।", null);
-      return;
+
+    JSONArray rawItems = extractCanvasArray(args);
+    JSONArray clean = new JSONArray();
+    if ("quiz".equals(kind)) {
+      if (rawItems != null) {
+        for (int i = 0; i < rawItems.length(); i++) {
+          JSONObject qObj = normalizeQuizItem(rawItems.optJSONObject(i));
+          if (qObj != null) clean.put(qObj);
+        }
+      }
+      if (clean.length() == 0 && !content.isEmpty()) {
+        JSONArray parsedTextQuiz = parsePlainTextQuiz(content);
+        for (int i = 0; i < parsedTextQuiz.length(); i++) clean.put(parsedTextQuiz.get(i));
+      }
+      if (clean.length() == 0) {
+        return new JSONObject().put("ok", false)
+          .put("error", "Quiz খোলার জন্য `items` ফিল্ডে সঠিক JSON array দাও: [{\"q\":\"প্রশ্ন?\",\"options\":[\"অপশন ১\",\"অপশন ২\",\"অপশন ৩\",\"অপশন ৪\"],\"answer\":0,\"explain\":\"ব্যাখ্যা\"}]। এখন আবার open_canvas কল করো।");
+      }
+    } else if ("flashcards".equals(kind)) {
+      if (rawItems != null) {
+        for (int i = 0; i < rawItems.length(); i++) {
+          JSONObject cObj = normalizeFlashcardItem(rawItems.optJSONObject(i));
+          if (cObj != null) clean.put(cObj);
+        }
+      }
+      if (clean.length() == 0) {
+        return new JSONObject().put("ok", false)
+          .put("error", "Flashcards খোলার জন্য `items` ফিল্ডে JSON array দাও: [{\"front\":\"প্রশ্ন\",\"back\":\"উত্তর\"}]। এখন আবার open_canvas কল করো।");
+      }
+    } else if ("chart".equals(kind)) {
+      if (rawItems != null) {
+        for (int i = 0; i < rawItems.length(); i++) {
+          JSONObject dObj = normalizeChartItem(rawItems.optJSONObject(i));
+          if (dObj != null) clean.put(dObj);
+        }
+      }
+      if (clean.length() == 0) {
+        return new JSONObject().put("ok", false)
+          .put("error", "Chart খোলার জন্য `items` ফিল্ডে JSON array দাও: [{\"label\":\"নাম\",\"value\":500}]। এখন আবার open_canvas কল করো।");
+      }
     }
-    if (("flashcards".equals(kind) || "quiz".equals(kind) || "chart".equals(kind)) && (itemsArr == null || itemsArr.length() == 0)) {
-      done.finish(id, "invalid", "Canvas-এ দেখানোর জন্য আইটেম লিস্ট (items JSON array) দাও।", null);
-      return;
-    }
-    if (content.length() > 24000) content = content.substring(0, 24000);
+
     JSONObject payload = new JSONObject()
-      .put("kind", kind)
-      .put("title", title)
-      .put("language", language)
-      .put("content", content);
-    if (itemsArr != null) payload.put("items", itemsArr);
-    done.finish(id, "canvas_opened", "Jarvis Canvas-এ “" + title + "” খুলে দিয়েছি।", payload);
+      .put("kind", kind).put("title", title).put("language", language)
+      .put("content", "").put("items", clean);
+    return new JSONObject().put("ok", true).put("payload", payload);
+  }
+
+  private static String stripCodeFences(String raw) {
+    if (raw == null) return "";
+    String s = raw.trim();
+    if (s.startsWith("```")) {
+      int nl = s.indexOf('\n');
+      if (nl > 0) s = s.substring(nl + 1);
+      if (s.endsWith("```")) s = s.substring(0, s.length() - 3);
+      return s.trim();
+    }
+    return s;
+  }
+
+  private static JSONArray extractCanvasArray(JSONObject args) {
+    String[] candidateKeys = { "items", "questions", "cards", "flashcards", "quiz", "data", "content", "text" };
+    for (String key : candidateKeys) {
+      if (!args.has(key)) continue;
+      Object val = args.opt(key);
+      JSONArray arr = coerceToJsonArray(val);
+      if (arr != null && arr.length() > 0) return arr;
+    }
+    return null;
+  }
+
+  private static JSONArray coerceToJsonArray(Object val) {
+    if (val == null || val == JSONObject.NULL) return null;
+    if (val instanceof JSONArray) return (JSONArray) val;
+    if (val instanceof JSONObject) return unwrapArrayFromObject((JSONObject) val);
+    if (val instanceof String) {
+      String s = stripCodeFences((String) val).trim();
+      if (s.isEmpty()) return null;
+      // Handle double-encoded JSON string
+      if (s.startsWith("\"") && s.endsWith("\"") && s.length() > 2) {
+        try {
+          Object inner = new org.json.JSONTokener(s).nextValue();
+          if (inner instanceof String) s = stripCodeFences((String) inner).trim();
+        } catch (Exception ignored) {}
+      }
+      try {
+        if (s.startsWith("[")) return new JSONArray(s);
+        if (s.startsWith("{")) return unwrapArrayFromObject(new JSONObject(s));
+      } catch (Exception ignored) {}
+      // Salvage JSON array/object embedded inside surrounding prose
+      int aStart = s.indexOf('['), aEnd = s.lastIndexOf(']');
+      if (aStart >= 0 && aEnd > aStart) {
+        try { return new JSONArray(s.substring(aStart, aEnd + 1)); } catch (Exception ignored) {}
+      }
+      int oStart = s.indexOf('{'), oEnd = s.lastIndexOf('}');
+      if (oStart >= 0 && oEnd > oStart) {
+        try { return unwrapArrayFromObject(new JSONObject(s.substring(oStart, oEnd + 1))); } catch (Exception ignored) {}
+      }
+    }
+    return null;
+  }
+
+  private static JSONArray unwrapArrayFromObject(JSONObject obj) {
+    String[] wrapKeys = { "items", "questions", "quiz", "cards", "flashcards", "data", "points", "entries", "list" };
+    for (String k : wrapKeys) {
+      JSONArray a = obj.optJSONArray(k);
+      if (a != null && a.length() > 0) return a;
+    }
+    return null;
+  }
+
+  private static String firstNonEmpty(JSONObject obj, String... keys) {
+    for (String k : keys) {
+      String v = obj.optString(k, "").trim();
+      if (!v.isEmpty() && !"null".equalsIgnoreCase(v)) return v;
+    }
+    return "";
+  }
+
+  private static JSONObject normalizeQuizItem(JSONObject raw) throws JSONException {
+    if (raw == null) return null;
+    String q = firstNonEmpty(raw, "q", "question", "prompt", "text", "title", "stem");
+    if (q.isEmpty()) return null;
+
+    java.util.List<String> opts = new java.util.ArrayList<>();
+    Object rawOpts = null;
+    for (String k : new String[] { "options", "choices", "answers", "opts" }) {
+      if (raw.has(k) && !raw.isNull(k)) { rawOpts = raw.opt(k); break; }
+    }
+    if (rawOpts instanceof JSONArray) {
+      JSONArray arr = (JSONArray) rawOpts;
+      for (int i = 0; i < arr.length(); i++) {
+        String o = String.valueOf(arr.opt(i)).trim();
+        if (!o.isEmpty() && !"null".equalsIgnoreCase(o)) opts.add(o);
+      }
+    } else if (rawOpts instanceof JSONObject) {
+      JSONObject map = (JSONObject) rawOpts;
+      java.util.List<String> keys = new java.util.ArrayList<>();
+      java.util.Iterator<String> it = map.keys();
+      while (it.hasNext()) keys.add(it.next());
+      java.util.Collections.sort(keys);
+      for (String k : keys) {
+        String o = map.optString(k, "").trim();
+        if (!o.isEmpty()) opts.add(o);
+      }
+    } else if (rawOpts instanceof String) {
+      String s = ((String) rawOpts).trim();
+      if (s.startsWith("[")) {
+        try {
+          JSONArray arr = new JSONArray(s);
+          for (int i = 0; i < arr.length(); i++) {
+            String o = String.valueOf(arr.opt(i)).trim();
+            if (!o.isEmpty()) opts.add(o);
+          }
+        } catch (Exception ignored) {}
+      } else {
+        for (String part : s.split("\\s*[|\\n;]\\s*")) {
+          String o = part.trim();
+          if (!o.isEmpty()) opts.add(o);
+        }
+      }
+    }
+    if (opts.size() < 2) {
+      for (String[] pair : new String[][] { {"a","optionA","A"}, {"b","optionB","B"}, {"c","optionC","C"}, {"d","optionD","D"} }) {
+        String v = firstNonEmpty(raw, pair);
+        if (!v.isEmpty()) opts.add(v);
+      }
+    }
+    if (opts.size() < 2) return null;
+
+    Object ansVal = null;
+    for (String k : new String[] { "answer", "correct", "correctIndex", "correct_index", "correctAnswer", "correct_answer", "correctOption", "correct_option", "ans", "rightAnswer" }) {
+      if (raw.has(k) && !raw.isNull(k)) { ansVal = raw.opt(k); break; }
+    }
+    int ansIdx = resolveAnswerIndex(ansVal, opts);
+    String explain = firstNonEmpty(raw, "explain", "explanation", "reason", "hint", "detail", "rationale");
+
+    JSONArray cleanOpts = new JSONArray();
+    for (String o : opts) cleanOpts.put(o);
+    JSONObject out = new JSONObject()
+      .put("q", q)
+      .put("options", cleanOpts)
+      .put("answer", ansIdx);
+    if (!explain.isEmpty()) out.put("explain", explain);
+    return out;
+  }
+
+  private static int resolveAnswerIndex(Object ansVal, java.util.List<String> opts) {
+    if (ansVal == null) return 0;
+    if (ansVal instanceof Number) {
+      int n = ((Number) ansVal).intValue();
+      if (n >= 0 && n < opts.size()) return n;
+      if (n == opts.size()) return opts.size() - 1;
+      return 0;
+    }
+    String s = normalizeBengaliDigits(String.valueOf(ansVal)).trim();
+    if (s.isEmpty()) return 0;
+    // Exact or case-insensitive match against option text
+    for (int i = 0; i < opts.size(); i++) {
+      String optClean = opts.get(i).replaceFirst("^(?:[A-Ea-e]|[ক-ঙ]|[1-5])[.)ঃ:]\\s*", "").trim();
+      if (opts.get(i).equalsIgnoreCase(s) || optClean.equalsIgnoreCase(s)) return i;
+    }
+    // Single letter A-E or Bengali ক-ঙ
+    String letter = s.replaceFirst("[.)ঃ:].*$", "").trim();
+    if (letter.length() == 1) {
+      char c = Character.toUpperCase(letter.charAt(0));
+      if (c >= 'A' && c < 'A' + opts.size()) return c - 'A';
+      int bnIdx = "কখগঘঙ".indexOf(letter.charAt(0));
+      if (bnIdx >= 0 && bnIdx < opts.size()) return bnIdx;
+    }
+    // Numeric index string
+    try {
+      int n = Integer.parseInt(letter);
+      if (n >= 0 && n < opts.size()) return n;
+      if (n == opts.size()) return opts.size() - 1;
+    } catch (NumberFormatException ignored) {}
+    return 0;
+  }
+
+  private static JSONObject normalizeFlashcardItem(JSONObject raw) throws JSONException {
+    if (raw == null) return null;
+    String front = firstNonEmpty(raw, "front", "question", "q", "term", "word", "prompt", "title", "sideA", "concept");
+    String back = firstNonEmpty(raw, "back", "answer", "a", "definition", "meaning", "explanation", "detail", "sideB", "value");
+    if (front.isEmpty() && back.isEmpty()) return null;
+    return new JSONObject().put("front", front).put("back", back);
+  }
+
+  private static JSONObject normalizeChartItem(JSONObject raw) throws JSONException {
+    if (raw == null) return null;
+    String label = firstNonEmpty(raw, "label", "name", "category", "title", "x", "key", "item", "month", "day");
+    Object v = null;
+    for (String k : new String[] { "value", "amount", "count", "y", "score", "number", "val", "total" }) {
+      if (raw.has(k) && !raw.isNull(k)) { v = raw.opt(k); break; }
+    }
+    if (v == null) return null;
+    double num;
+    if (v instanceof Number) {
+      num = ((Number) v).doubleValue();
+    } else {
+      String cleaned = normalizeBengaliDigits(String.valueOf(v)).replaceAll("[^0-9.-]", "");
+      if (cleaned.isEmpty()) return null;
+      try { num = Double.parseDouble(cleaned); } catch (NumberFormatException e) { return null; }
+    }
+    if (Double.isNaN(num) || Double.isInfinite(num)) return null;
+    return new JSONObject().put("label", label.isEmpty() ? "Item" : label).put("value", num);
+  }
+
+  private static String normalizeBengaliDigits(String s) {
+    if (s == null) return "";
+    StringBuilder sb = new StringBuilder(s.length());
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c >= '০' && c <= '৯') sb.append((char) ('0' + (c - '০')));
+      else sb.append(c);
+    }
+    return sb.toString();
+  }
+
+  /** Last-resort fallback if an LLM outputs a plain-text numbered quiz inside `text` instead of JSON. */
+  private static JSONArray parsePlainTextQuiz(String text) throws JSONException {
+    JSONArray out = new JSONArray();
+    String[] blocks = text.split("\\n\\s*\\n");
+    for (String block : blocks) {
+      String[] lines = block.trim().split("\\n");
+      if (lines.length < 3) continue;
+      String q = lines[0].replaceFirst("^(?:Q\\d*|প্রশ্ন\\s*\\d*|\\d+)[.)ঃ:\\s]+", "").trim();
+      java.util.List<String> opts = new java.util.ArrayList<>();
+      String ansStr = "";
+      for (int i = 1; i < lines.length; i++) {
+        String ln = lines[i].trim();
+        if (ln.matches("(?iu)^(?:answer|ans|উত্তর|সঠিক উত্তর)\\s*[:ঃ-].*$")) {
+          ansStr = ln.replaceFirst("(?iu)^(?:answer|ans|উত্তর|সঠিক উত্তর)\\s*[:ঃ-]\\s*", "").trim();
+        } else if (ln.matches("^(?:[A-Ea-e]|[ক-ঙ])[.)ঃ:]\\s*.+$")) {
+          opts.add(ln.replaceFirst("^(?:[A-Ea-e]|[ক-ঙ])[.)ঃ:]\\s*", "").trim());
+        }
+      }
+      if (!q.isEmpty() && opts.size() >= 2) {
+        JSONArray oa = new JSONArray();
+        for (String o : opts) oa.put(o);
+        out.put(new JSONObject().put("q", q).put("options", oa).put("answer", resolveAnswerIndex(ansStr, opts)));
+      }
+    }
+    return out;
   }
 
   private void vaultSave(String id, JSONObject args) throws Exception {

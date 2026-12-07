@@ -250,4 +250,48 @@ public class AiAgentTest {
     assertFalse(JarvisNotificationListener.isUrgentNotification("com.flipkart.android", "Big Sale", "Flat 50% off offer today!", false, false));
     assertFalse(JarvisNotificationListener.isUrgentNotification("com.whatsapp", "College Group (5 messages)", "Someone: ok", false, true));
   }
+  @Test public void canvasNormalizesAlternateLlmSchemasAndRejectsBlankPayloads() throws Exception {
+    // Gemini Live / Groq alternate keys: "question", "choices", text answer "কলকাতা", fenced wrapper {"questions": [...]}
+    String fencedWrapper = "```json\n{\"questions\":["
+      + "{\"question\":\"পশ্চিমবঙ্গের রাজধানী কী?\",\"choices\":[\"দিল্লি\",\"কলকাতা\",\"মুম্বাই\",\"চেন্নাই\"],\"correctAnswer\":\"কলকাতা\",\"explanation\":\"কলকাতা পশ্চিমবঙ্গের রাজধানী।\"},"
+      + "{\"question\":\"রবীন্দ্রনাথ নোবেল পান কোন সালে?\",\"options\":{\"A\":\"১৯১১\",\"B\":\"১৯১৩\",\"C\":\"১৯১৫\",\"D\":\"১৯২০\"},\"correct\":\"B\"}"
+      + "]}\n```";
+    org.json.JSONObject quizRes = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "quiz").put("title", "বাংলা কুইজ").put("items", fencedWrapper));
+    assertTrue(quizRes.getBoolean("ok"));
+    org.json.JSONArray qItems = quizRes.getJSONObject("payload").getJSONArray("items");
+    assertEquals(2, qItems.length());
+    assertEquals("পশ্চিমবঙ্গের রাজধানী কী?", qItems.getJSONObject(0).getString("q"));
+    assertEquals(1, qItems.getJSONObject(0).getInt("answer"));
+    assertEquals(1, qItems.getJSONObject(1).getInt("answer"));
+
+    // Plain-text quiz fallback in `text` field
+    org.json.JSONObject txtQuiz = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "quiz").put("text", "1. ভারতের জাতীয় ফুল কী?\nA) গোলাপ\nB) পদ্ম\nC) জবা\nউত্তর: B"));
+    assertTrue(txtQuiz.getBoolean("ok"));
+    assertEquals(1, txtQuiz.getJSONObject("payload").getJSONArray("items").getJSONObject(0).getInt("answer"));
+
+    // Flashcards with term/definition aliases
+    org.json.JSONObject cardRes = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "flashcards").put("items", "[{\"term\":\"Ohm's Law\",\"definition\":\"V = IR\"}]"));
+    assertTrue(cardRes.getBoolean("ok"));
+    assertEquals("Ohm's Law", cardRes.getJSONObject("payload").getJSONArray("items").getJSONObject(0).getString("front"));
+
+    // Chart with Bengali currency values
+    org.json.JSONObject chartRes = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "chart").put("items", "[{\"name\":\"খাবার\",\"amount\":\"₹৫০০\"}]"));
+    assertTrue(chartRes.getBoolean("ok"));
+    assertEquals(500.0, chartRes.getJSONObject("payload").getJSONArray("items").getJSONObject(0).getDouble("value"), 0.01);
+
+    // HTML code fence stripping
+    org.json.JSONObject htmlRes = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "html").put("text", "```html\n<h1>Hello</h1>\n```"));
+    assertTrue(htmlRes.getBoolean("ok"));
+    assertEquals("<h1>Hello</h1>", htmlRes.getJSONObject("payload").getString("content"));
+
+    // Genuinely empty quiz must be rejected BEFORE opening a blank HUD
+    org.json.JSONObject emptyQuiz = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "quiz").put("title", "বাংলা কুইজ").put("items", "[{\"bad\":1}]"));
+    assertFalse(emptyQuiz.getBoolean("ok"));
+  }
 }
