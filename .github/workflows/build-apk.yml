@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - uses: actions/setup-node@v4
         with:
@@ -45,23 +45,16 @@ jobs:
           npm run typecheck
           npm test
 
-      - name: Prepare signing key
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      - name: Build web assets and Android APK
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=vishaljarvis" >> "$GITHUB_ENV"
-            echo "Using the repository signing key (updates install over older builds)."
-          else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret. A temporary key is used, so uninstall the old app before installing this build."
-          fi
-
-      - name: Build APK
-        run: bash scripts/build-android.sh
+          set -o pipefail
+          npm run build:mobile-assets
+          npx tsx scripts/export-mobile-personality.ts
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/android-build.log" || {
+            python3 -c 'import pathlib; s=pathlib.Path("'"$RUNNER_TEMP"'/android-build.log").read_text(errors="replace")[-12000:]; print("::error::" + s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit 1
+          }
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
 
       - name: Read version
         id: version
@@ -70,7 +63,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Vishal-Jarvis-${{ steps.version.outputs.name }}-APK
-          path: artifacts/android/*.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -80,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ steps.version.outputs.name }}-build${{ github.run_number }}"
-          gh release create "$TAG" artifacts/android/*.apk \
+          gh release create "$TAG" app/build/outputs/apk/debug/*.apk \
             --title "Vishal Jarvis ${{ steps.version.outputs.name }} (build ${{ github.run_number }})" \
-            --notes "Automatic APK build from commit ${GITHUB_SHA::7}. Download the .apk below and install it on your Android phone." \
-            --latest
+            --notes "Debug-signed APK from commit ${GITHUB_SHA::7}. A differently signed previous installation must be uninstalled before installing this build." \
+            --prerelease
