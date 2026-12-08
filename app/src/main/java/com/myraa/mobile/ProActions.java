@@ -28,7 +28,8 @@ final class ProActions {
   static final String[] ACTIONS = { "set_reminder", "list_reminders", "cancel_reminder", "save_note", "list_notes", "delete_note",
     "read_notifications", "clear_notifications", "read_calendar", "get_weather", "daily_briefing", "ring_phone", "open_jarvis_settings",
     "set_busy_mode", "reply_notification", "research_knowledge", "read_screen",
-    "screen_action", "open_canvas", "vault_save", "vault_query", "vault_update", "proactive_control", "mute_voice", "wifi_vault" };
+    "screen_action", "open_canvas", "vault_save", "vault_query", "vault_update", "proactive_control", "mute_voice", "wifi_vault",
+    "open_map", "mcp_tool" };
   private final Activity activity;
   private final Finisher done;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -73,6 +74,8 @@ final class ProActions {
       case "proactive_control": proactiveControl(id, args); break;
       case "mute_voice": muteVoice(id, args); break;
       case "wifi_vault": wifiVault(id, args); break;
+      case "open_map": openMap(id, args); break;
+      case "mcp_tool": mcpTool(id, args); break;
       default: done.finish(id, "unsupported", "That Pro action is unavailable.", null);
     }
   }
@@ -108,7 +111,10 @@ final class ProActions {
     if ("mcq".equals(kind) || "test".equals(kind)) kind = "quiz";
     if ("bar".equals(kind)) kind = "chart";
     if ("plot".equals(kind) || "function".equals(kind) || "math_graph".equals(kind)) kind = "graph";
-    if (!java.util.Arrays.asList("code", "html", "flashcards", "quiz", "chart", "graph").contains(kind)) kind = "code";
+    if ("mermaid".equals(kind) || "flowchart".equals(kind) || "mindmap".equals(kind) || "sequence".equals(kind)) kind = "diagram";
+    if ("latex".equals(kind) || "katex".equals(kind) || "formula".equals(kind) || "equation".equals(kind)) kind = "math";
+    if ("py".equals(kind) || "pyodide".equals(kind) || "python3".equals(kind)) kind = "python";
+    if (!java.util.Arrays.asList("code", "html", "flashcards", "quiz", "chart", "graph", "diagram", "math", "python").contains(kind)) kind = "code";
 
     String title = args.optString("title", "").trim();
     if (title.isEmpty()) {
@@ -117,15 +123,24 @@ final class ProActions {
         : "quiz".equals(kind) ? "Interactive Quiz"
         : "chart".equals(kind) ? "Visual Chart"
         : "graph".equals(kind) ? "Math Function Grapher"
+        : "diagram".equals(kind) ? "Mermaid Architecture Diagram"
+        : "math".equals(kind) ? "KaTeX Math Typesetter"
+        : "python".equals(kind) ? "Pyodide Python Lab"
         : "Code Lab";
     }
-    String language = args.optString("language", "html".equals(kind) ? "html" : "graph".equals(kind) ? "math" : "text").trim();
+    String language = args.optString("language",
+      "html".equals(kind) ? "html"
+      : "graph".equals(kind) ? "math"
+      : "diagram".equals(kind) ? "mermaid"
+      : "math".equals(kind) ? "latex"
+      : "python".equals(kind) ? "python"
+      : "text").trim();
     String content = stripCodeFences(args.optString("content", args.optString("text", "")).trim());
 
-    if ("code".equals(kind) || "html".equals(kind)) {
+    if ("code".equals(kind) || "html".equals(kind) || "diagram".equals(kind) || "math".equals(kind) || "python".equals(kind)) {
       if (content.isEmpty()) {
         return new JSONObject().put("ok", false)
-          .put("error", "Canvas-এ দেখানোর জন্য সম্পূর্ণ কোড বা HTML `text` ফিল্ডে দাও।");
+          .put("error", "Canvas-এ দেখানোর জন্য সম্পূর্ণ কোড, ডায়াগ্রাম, LaTeX, Python বা HTML `text` ফিল্ডে দাও।");
       }
       if (content.length() > 96000) content = content.substring(0, 96000);
       JSONObject payload = new JSONObject()
@@ -881,6 +896,97 @@ final class ProActions {
       main.postDelayed(() -> { if (mine.isPlaying()) mine.stop(); }, 20_000);
       done.finish(id, "ringing", "Ringing loudly for 20 seconds so you can find the phone. Say ring phone again to stop.", null);
     } catch (RuntimeException e) { done.finish(id, "failed", "Android could not play the alarm sound.", null); }
+  }
+
+  // ------------------------------------------------------------ MapLibre Native 3D Vector Map
+  private void openMap(String id, JSONObject args) throws Exception {
+    String place = args.optString("destination",
+      args.optString("city",
+        args.optString("query",
+          args.optString("location",
+            args.optString("title", ""))))).trim();
+    double lat = args.has("lat") ? args.optDouble("lat", Double.NaN) : Double.NaN;
+    double lng = args.has("lng") ? args.optDouble("lng", Double.NaN) : Double.NaN;
+    double zoom = args.has("zoom") ? args.optDouble("zoom", 13.5) : 13.5;
+    double tilt = args.has("tilt") ? args.optDouble("tilt", 48.0) : 48.0;
+    try {
+      Intent intent = MapLibreActivity.createIntent(activity, place, lat, lng, zoom, tilt);
+      activity.startActivity(intent);
+      String msg = place.isEmpty()
+        ? "MapLibre 3D Vector Map খুলে দিয়েছি।"
+        : "MapLibre 3D Map-এ “" + place + "” খুলে দিয়েছি।";
+      done.finish(id, "map_opened", msg, new JSONObject().put("place", place));
+    } catch (RuntimeException e) {
+      done.finish(id, "failed", "3D Map চালু করা যায়নি।", null);
+    }
+  }
+
+  // ------------------------------------------------------------ Model Context Protocol (MCP) Client
+  private void mcpTool(String id, JSONObject args) throws Exception {
+    String mode = args.optString("mode", args.optString("operation", "list")).trim().toLowerCase(Locale.ROOT);
+    String serverRef = args.optString("title", args.optString("query", args.optString("vaultId", ""))).trim();
+    if ("list".equals(mode) || "open".equals(mode) || "status".equals(mode)) {
+      JSONArray servers = McpClientManager.listSafeMetadata(activity);
+      String msg = servers.length() == 0
+        ? "MCP Servers প্যানেল খুলে দিয়েছি। এখনো কোনো HTTPS MCP সার্ভার কানেক্ট করা নেই—সেখানে সার্ভার URL যোগ করলে আমি লাইভ টুল চালাতে পারব।"
+        : "MCP Servers প্যানেল খুলে দিয়েছি—মোট " + servers.length() + "টি MCP সার্ভার সেভ করা আছে।";
+      done.finish(id, "mcp_opened", msg, new JSONObject().put("servers", servers));
+      return;
+    }
+    if ("save".equals(mode) || "add".equals(mode)) {
+      String name = args.optString("title", args.optString("label", "MCP Server")).trim();
+      String url = args.optString("url", "").trim();
+      String token = args.optString("text", "").trim();
+      try {
+        JSONObject saved = McpClientManager.saveServer(activity, name, url, token);
+        done.finish(id, "mcp_updated", "MCP সার্ভার “" + saved.optString("name") + "” এনক্রিপ্টেড ভল্টে সেভ হয়েছে।", saved);
+      } catch (IllegalArgumentException bad) {
+        done.finish(id, "invalid", bad.getMessage(), null);
+      }
+      return;
+    }
+    if ("delete".equals(mode) || "remove".equals(mode)) {
+      boolean removed = McpClientManager.removeServer(activity, serverRef);
+      done.finish(id, removed ? "mcp_updated" : "not_found",
+        removed ? "MCP সার্ভার মুছে দিয়েছি।" : "ওই নামের কোনো MCP সার্ভার পাওয়া যায়নি।", null);
+      return;
+    }
+    if ("discover".equals(mode) || "tools".equals(mode)) {
+      network.execute(() -> {
+        JSONObject res = McpClientManager.discoverTools(activity, serverRef);
+        main.post(() -> {
+          if (res.optBoolean("ok", false)) {
+            JSONArray tools = res.optJSONArray("tools");
+            int count = tools == null ? 0 : tools.length();
+            done.finish(id, "mcp_tools", "MCP সার্ভার “" + res.optString("server") + "”-এ " + count + "টি টুল পাওয়া গেছে।", res);
+          } else {
+            done.finish(id, "failed", res.optString("message", "MCP টুল তালিকা আনা যায়নি।"), res);
+          }
+        });
+      });
+      return;
+    }
+    if ("call".equals(mode) || "run".equals(mode)) {
+      String toolName = args.optString("target", args.optString("label", "")).trim();
+      String argumentsJson = args.optString("items", args.optString("text", "{}")).trim();
+      if (toolName.isEmpty()) {
+        done.finish(id, "invalid", "কোন MCP টুল চালাতে হবে তা `target` ফিল্ডে দাও।", null);
+        return;
+      }
+      network.execute(() -> {
+        JSONObject res = McpClientManager.callTool(activity, serverRef, toolName, argumentsJson);
+        main.post(() -> {
+          if (res.optBoolean("ok", false)) {
+            String out = res.optString("output", "MCP tool executed.");
+            done.finish(id, "mcp_result", out.length() > 800 ? out.substring(0, 800) + "…" : out, res);
+          } else {
+            done.finish(id, "failed", res.optString("message", "MCP টুল চালানো যায়নি।"), res);
+          }
+        });
+      });
+      return;
+    }
+    done.finish(id, "invalid", "সঠিক MCP mode দাও: list, save, discover, call, বা delete।", null);
   }
 
   void close() { network.shutdownNow(); if (ringing != null) { try { ringing.stop(); } catch (RuntimeException ignored) { } } }

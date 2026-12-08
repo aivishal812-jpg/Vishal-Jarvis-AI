@@ -50,7 +50,7 @@ public class AiAgentTest {
     assertEquals("object", params.getString("type"));
     org.json.JSONObject actionProp = params.getJSONObject("properties").getJSONObject("action");
     assertEquals("string", actionProp.getString("type"));
-    assertEquals(50, actionProp.getJSONArray("enum").length());
+    assertEquals(52, actionProp.getJSONArray("enum").length());
   }
   @Test public void resolvesPlayStorePackagesAndMusicPlayersAcrossBengaliAndEnglish() {
     assertEquals("com.instagram.android", MobileActions.resolvePlayPackage("Instagram"));
@@ -177,7 +177,7 @@ public class AiAgentTest {
       .getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
     org.json.JSONArray compactEnum = compactTools.getJSONObject(0).getJSONObject("function")
       .getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
-    assertEquals(50, fullEnum.length());
+    assertEquals(52, fullEnum.length());
     assertEquals(fullEnum.length(), compactEnum.length());
     java.util.Set<String> fullSet = new java.util.HashSet<>();
     java.util.Set<String> compactSet = new java.util.HashSet<>();
@@ -201,6 +201,8 @@ public class AiAgentTest {
     assertTrue(fullSet.contains("proactive_control"));
     assertTrue(fullSet.contains("mute_voice"));
     assertTrue(fullSet.contains("wifi_vault"));
+    assertTrue(fullSet.contains("open_map"));
+    assertTrue(fullSet.contains("mcp_tool"));
     assertEquals("live_voice_call_v2", LiveVoiceService.CHANNEL_ID);
     assertEquals("V Jarvis Voice", LiveVoiceService.PILL_TITLE);
     assertEquals("Jarvis", LiveVoiceService.BRAND_SUBTITLE);
@@ -431,5 +433,88 @@ public class AiAgentTest {
     assertEquals("Home;5G:Net", parsed.getString("ssid"));
     assertEquals("Pass;12:34", parsed.getString("password"));
     assertEquals("WPA3", parsed.getString("security"));
+  }
+
+  @Test public void mcpClientSecurityGuardsMapLibreClampingAndSevenProStudioEngines() throws Exception {
+    // 1. MCP Kotlin SDK URL & SSRF validation
+    assertEquals("https://mcp.example.com/v1/mcp", McpClientManager.validateServerUrl("https://mcp.example.com/v1/mcp"));
+    String[] blockedUrls = new String[] {
+      "",
+      "http://mcp.example.com/mcp",
+      "https://localhost/mcp",
+      "https://127.0.0.1/mcp",
+      "https://10.0.0.1/mcp",
+      "https://192.168.1.5/mcp",
+      "https://172.16.0.9/mcp",
+      "https://169.254.169.254/latest/meta-data",
+      "https://[::1]/mcp",
+      "https://user:pass@mcp.example.com/mcp",
+      "https://internal.local/mcp"
+    };
+    for (String bad : blockedUrls) {
+      try {
+        McpClientManager.validateServerUrl(bad);
+        fail("Expected blocked MCP URL to throw: " + bad);
+      } catch (IllegalArgumentException expected) {}
+    }
+
+    // Safe metadata MUST strip Bearer tokens
+    McpClientManager.McpServer srv = McpClientManager.validateAndBuild(null, "GitHub MCP", "https://mcp.github.com/api", "ghp_super_secret_token");
+    org.json.JSONObject safeMeta = srv.toSafeMetadata();
+    assertFalse(safeMeta.has("token"));
+    assertTrue(safeMeta.getBoolean("hasToken"));
+    assertEquals("GitHub MCP", safeMeta.getString("name"));
+
+    // 2. MapLibre Native coordinate & camera bounds clamping
+    assertEquals(85.05, MapLibreActivity.clampLat(999.0), 0.001);
+    assertEquals(-85.05, MapLibreActivity.clampLat(-120.0), 0.001);
+    assertEquals(MapLibreActivity.DEFAULT_LAT, MapLibreActivity.clampLat(Double.NaN), 0.001);
+    assertEquals(180.0, MapLibreActivity.clampLng(400.0), 0.001);
+    assertEquals(20.0, MapLibreActivity.clampZoom(99.0), 0.001);
+    assertEquals(1.0, MapLibreActivity.clampZoom(-5.0), 0.001);
+    assertEquals(60.0, MapLibreActivity.clampTilt(85.0), 0.001);
+    assertEquals(0.0, MapLibreActivity.clampTilt(-10.0), 0.001);
+
+    // 3. Mermaid.js, KaTeX, and Pyodide Canvas payload normalization
+    org.json.JSONObject diagramRes = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "diagram").put("title", "Auth Flow").put("text", "```mermaid\ngraph TD\n  A[Start] --> B[End]\n```"));
+    assertTrue(diagramRes.getBoolean("ok"));
+    assertEquals("diagram", diagramRes.getJSONObject("payload").getString("kind"));
+    assertTrue(diagramRes.getJSONObject("payload").getString("content").startsWith("graph TD"));
+
+    org.json.JSONObject mathRes = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "math").put("title", "Quadratic Formula").put("text", "```latex\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n```"));
+    assertTrue(mathRes.getBoolean("ok"));
+    assertEquals("math", mathRes.getJSONObject("payload").getString("kind"));
+    assertTrue(mathRes.getJSONObject("payload").getString("content").contains("\\frac"));
+
+    org.json.JSONObject pyRes = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "python").put("title", "Primes").put("text", "```python\nprint([x for x in range(2, 20)])\n```"));
+    assertTrue(pyRes.getBoolean("ok"));
+    assertEquals("python", pyRes.getJSONObject("payload").getString("kind"));
+    assertTrue(pyRes.getJSONObject("payload").getString("content").contains("print("));
+
+    // Reject blank diagram / math / python payloads
+    assertFalse(ProActions.normalizeCanvasPayload(new org.json.JSONObject().put("kind", "diagram").put("text", "   ")).getBoolean("ok"));
+    assertFalse(ProActions.normalizeCanvasPayload(new org.json.JSONObject().put("kind", "math").put("text", "")).getBoolean("ok"));
+    assertFalse(ProActions.normalizeCanvasPayload(new org.json.JSONObject().put("kind", "python").put("text", "")).getBoolean("ok"));
+
+    // 4. Rapier.js & Tone.js offline asset rewriting + auto-injection in sandboxed preview
+    String rapierToneDoc = MainActivity.buildSandboxedPreviewDoc(
+      "<html><head></head><body><script>async function run(){ await RAPIER.init(); const s = new Tone.Synth().toDestination(); }</script></body></html>");
+    assertTrue(rapierToneDoc.contains("https://appassets.androidplatform.net/assets/canvas-rapier.js"));
+    assertTrue(rapierToneDoc.contains("https://appassets.androidplatform.net/assets/canvas-tone.js"));
+
+    String cdnRewrite = MainActivity.buildSandboxedPreviewDoc(
+      "<html><head><script src=\"https://cdn.jsdelivr.net/npm/tone@15.0.4/build/Tone.js\"></script>"
+      + "<script src=\"https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat/rapier.es.js\"></script></head><body></body></html>");
+    assertTrue(cdnRewrite.contains("https://appassets.androidplatform.net/assets/canvas-tone.js"));
+    assertTrue(cdnRewrite.contains("https://appassets.androidplatform.net/assets/canvas-rapier.js"));
+    assertFalse(cdnRewrite.contains("cdn.jsdelivr.net"));
+
+    // 5. Pyodide sandboxed runner document safely encodes user Python via Base64 (no raw script breakout)
+    String pyDoc = MainActivity.buildSandboxedPythonDoc("print('</script><img src=x onerror=alert(1)>')");
+    assertTrue(pyDoc.contains("https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js"));
+    assertFalse(pyDoc.contains("onerror=alert(1)"));
   }
 }

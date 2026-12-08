@@ -39,9 +39,26 @@ android {
         targetCompatibility JavaVersion.VERSION_1_8
     }
     testOptions { unitTests.returnDefaultValues = true }
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/INDEX.LIST',
+                'META-INF/io.netty.versions.properties',
+                'META-INF/DEPENDENCIES',
+                'META-INF/LICENSE*',
+                'META-INF/NOTICE*'
+            ]
+        }
+    }
 }
 
 dependencies {
+    implementation 'org.maplibre.gl:android-sdk:13.7.1'
+    implementation 'io.modelcontextprotocol:kotlin-sdk-client:0.8.1'
+    implementation 'io.ktor:ktor-client-core:3.2.3'
+    implementation 'io.ktor:ktor-client-cio:3.2.3'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

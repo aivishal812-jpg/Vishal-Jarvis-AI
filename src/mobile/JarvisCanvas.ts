@@ -1,3 +1,6 @@
+import katex from 'katex';
+import 'katex/dist/katex.min.css';
+import mermaid from 'mermaid';
 import { mountMathGrapher } from './MathGrapher';
 import { ProjectVault } from './ProjectVault';
 
@@ -6,7 +9,7 @@ export interface QuizItem { q: string; options: string[]; answer: number; explai
 export interface ChartItem { label: string; value: number }
 
 export interface CanvasPayload {
-  kind: 'code' | 'html' | 'graph' | 'flashcards' | 'quiz' | 'chart';
+  kind: 'code' | 'html' | 'python' | 'diagram' | 'math' | 'graph' | 'flashcards' | 'quiz' | 'chart';
   title: string;
   language?: string;
   content?: string;
@@ -22,9 +25,11 @@ export interface CanvasActions {
   onExportHtml?: (title: string, html: string) => void;
   onExportZip?: (title: string, html: string) => void;
   onStageHtml?: (html: string) => string;
+  onStagePython?: (code: string) => string;
   onAutoFix?: (title: string, html: string, errors: string[]) => void;
   onModifyWithAi?: (title: string, html: string, instruction: string) => void;
   onProjectsChanged?: () => void;
+  onOpenChange?: (open: boolean) => void;
 }
 
 interface ConsoleEntry {
@@ -63,6 +68,7 @@ export class JarvisCanvas {
     });
     this.dialog.addEventListener('close', () => {
       this.resetListeners();
+      this.actions.onOpenChange?.(false);
     });
     window.addEventListener('message', ev => {
       const data = ev.data as { type?: string; message?: string; line?: number; level?: string; fps?: number } | null;
@@ -87,19 +93,25 @@ export class JarvisCanvas {
   }
 
   open(raw: Partial<CanvasPayload>) {
-    const kind = (['code', 'html', 'graph', 'flashcards', 'quiz', 'chart'].includes(String(raw.kind || ''))
+    const allowedKinds = ['code', 'html', 'python', 'diagram', 'math', 'graph', 'flashcards', 'quiz', 'chart'];
+    const kind = (allowedKinds.includes(String(raw.kind || ''))
       ? raw.kind
       : 'code') as CanvasPayload['kind'];
     const title = String(raw.title || 'Jarvis Canvas').trim();
-    const language = String(raw.language || (kind === 'html' ? 'html' : kind === 'graph' ? 'math' : 'code')).trim();
+    const language = String(raw.language || (kind === 'html' ? 'html' : kind === 'graph' || kind === 'math' ? 'math' : kind)).trim();
     const content = stripFences(String(raw.content || ''));
     const items = coerceItems(raw.items);
 
+    const isRapier = kind === 'html' && /\bRAPIER\b/i.test(content);
+    const isTone = kind === 'html' && /\bTone\./.test(content);
     const is3d = kind === 'html' && /\bTHREE\b|webgl/i.test(content);
     const isPhysics = kind === 'html' && /\bJarvisPhysics\b|PhysicsWorld/i.test(content);
     this.titleEl.textContent = title;
     this.badgeEl.textContent = kind === 'code' ? language.toUpperCase()
-      : kind === 'html' ? (is3d ? '3D WEBGL STUDIO' : isPhysics ? '2D PHYSICS STUDIO' : 'LIVE WEB STUDIO')
+      : kind === 'html' ? (isRapier ? 'RAPIER 3D PHYSICS' : isTone ? 'TONE.JS MUSIC STUDIO' : is3d ? '3D WEBGL STUDIO' : isPhysics ? '2D PHYSICS STUDIO' : 'LIVE WEB STUDIO')
+      : kind === 'python' ? 'PYODIDE PYTHON 3'
+      : kind === 'diagram' ? 'MERMAID DIAGRAM'
+      : kind === 'math' ? 'KATEX MATH'
       : kind === 'graph' ? 'MATH GRAPHER'
       : kind === 'flashcards' ? 'FLASHCARDS'
       : kind === 'quiz' ? 'QUIZ DRILL'
@@ -112,6 +124,12 @@ export class JarvisCanvas {
     if (kind === 'code') this.renderCode(title, content, language, raw.projectId);
     else if (kind === 'html') {
       this.renderHtml(title, content, typeof raw.previewUrl === 'string' ? raw.previewUrl : undefined, raw.projectId, raw.versionNote);
+    } else if (kind === 'python') {
+      this.renderPython(title, content, typeof raw.previewUrl === 'string' ? raw.previewUrl : undefined, raw.projectId);
+    } else if (kind === 'diagram') {
+      this.renderDiagram(title, content, raw.projectId);
+    } else if (kind === 'math') {
+      this.renderMath(title, content, raw.projectId);
     } else if (kind === 'graph') {
       this.renderGraph(title, items, content, raw.projectId);
     } else if (kind === 'flashcards') {
@@ -123,6 +141,7 @@ export class JarvisCanvas {
     }
 
     if (!this.dialog.open) this.dialog.showModal();
+    this.actions.onOpenChange?.(true);
   }
 
   close() {
@@ -601,7 +620,7 @@ export class JarvisCanvas {
       counter.textContent = `Card ${idx + 1} of ${cards.length}`;
       card.classList.toggle('flipped', flipped);
       sideTag.textContent = flipped ? 'ANSWER' : 'QUESTION';
-      cardText.textContent = flipped ? String(cur.back || '') : String(cur.front || '');
+      appendMathAwareText(cardText, flipped ? String(cur.back || '') : String(cur.front || ''));
       prev.disabled = idx === 0;
       next.disabled = idx === cards.length - 1;
     };
@@ -661,13 +680,13 @@ export class JarvisCanvas {
       }
       const cur = items[idx];
       head.textContent = `Question ${idx + 1} / ${items.length} · Score ${score}`;
-      qEl.textContent = cur.q;
+      appendMathAwareText(qEl, cur.q);
       optsEl.replaceChildren();
       cur.options.forEach((opt, i) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'canvas-quiz-opt';
-        b.textContent = `${String.fromCharCode(65 + i)}. ${opt}`;
+        appendMathAwareText(b, `${String.fromCharCode(65 + i)}. ${opt}`);
         b.onclick = () => {
           if (answered) return;
           answered = true;
@@ -678,7 +697,7 @@ export class JarvisCanvas {
           if (!correct && buttons[Number(cur.answer)]) buttons[Number(cur.answer)].classList.add('correct');
           head.textContent = `Question ${idx + 1} / ${items.length} · Score ${score}`;
           if (cur.explain) {
-            explainEl.textContent = cur.explain;
+            appendMathAwareText(explainEl, cur.explain);
             explainEl.hidden = false;
           }
           nextBtn.textContent = idx === items.length - 1 ? 'See Score' : 'Next Question →';
@@ -756,11 +775,276 @@ export class JarvisCanvas {
     this.bodyEl.appendChild(wrap);
   }
 
+  private renderDiagram(title: string, initialCode: string, projectId?: string) {
+    let activeCode = initialCode || 'flowchart TD\n  A[Start] --> B[End]';
+    let lastSvg = '';
+    let editing = false;
+
+    const saved = ProjectVault.recordVersion({ projectId, title, kind: 'diagram', language: 'mermaid', content: activeCode });
+    const project = saved.project;
+    this.actions.onProjectsChanged?.();
+
+    const previewBtn = this.addToolbarBtn('🗺️ Diagram', () => toggleEdit(false), true);
+    const editBtn = this.addToolbarBtn('✎ Edit Mermaid', () => toggleEdit(true));
+    this.addToolbarBtn('Copy Code', () => this.actions.onCopy(activeCode));
+    this.addToolbarBtn('Copy SVG', () => {
+      if (lastSvg) this.actions.onCopy(lastSvg);
+    });
+
+    const stage = document.createElement('div');
+    stage.className = 'canvas-diagram-stage';
+
+    const errBox = document.createElement('div');
+    errBox.className = 'canvas-error-bar';
+    errBox.hidden = true;
+
+    const editorWrap = document.createElement('div');
+    editorWrap.className = 'canvas-code-wrap';
+    editorWrap.hidden = true;
+    const editorHead = document.createElement('div');
+    editorHead.className = 'canvas-editor-head';
+    const meta = document.createElement('span');
+    meta.className = 'canvas-code-meta-inline';
+    meta.textContent = 'MERMAID DIAGRAM SYNTAX';
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'canvas-mini-btn primary';
+    runBtn.textContent = '▶ Render Diagram';
+    runBtn.onclick = () => {
+      activeCode = editor.value.trim();
+      ProjectVault.recordVersion({ projectId: project.id, title, kind: 'diagram', language: 'mermaid', content: activeCode, note: 'edited' });
+      this.actions.onProjectsChanged?.();
+      toggleEdit(false);
+      void drawDiagram();
+    };
+    editorHead.append(meta, runBtn);
+    const editor = document.createElement('textarea');
+    editor.className = 'canvas-editor';
+    editor.value = activeCode;
+    editor.setAttribute('spellcheck', 'false');
+    editor.setAttribute('aria-label', 'Mermaid diagram source code');
+    editorWrap.append(editorHead, editor);
+
+    const toggleEdit = (next: boolean) => {
+      editing = next;
+      stage.hidden = editing;
+      editorWrap.hidden = !editing;
+      previewBtn.classList.toggle('primary', !editing);
+      editBtn.classList.toggle('primary', editing);
+    };
+
+    const drawDiagram = async () => {
+      errBox.hidden = true;
+      stage.replaceChildren();
+      const loading = document.createElement('p');
+      loading.className = 'muted';
+      loading.textContent = 'Rendering Mermaid diagram…';
+      stage.appendChild(loading);
+      try {
+        const isLight = document.documentElement.dataset.theme === 'light';
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: isLight ? 'default' : 'dark',
+          flowchart: { htmlLabels: false },
+        });
+        const renderId = `jmermaid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const { svg } = await mermaid.render(renderId, activeCode);
+        lastSvg = svg;
+        const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+        const svgNode = parsed.documentElement;
+        if (svgNode && svgNode.nodeName.toLowerCase() === 'svg') {
+          stage.replaceChildren(document.importNode(svgNode, true));
+        } else {
+          throw new Error('Could not parse Mermaid SVG output.');
+        }
+      } catch (err) {
+        stage.replaceChildren();
+        errBox.textContent = `Mermaid syntax error: ${err instanceof Error ? err.message : String(err)}`;
+        errBox.hidden = false;
+      }
+    };
+
+    this.bodyEl.append(stage, errBox, editorWrap);
+    void drawDiagram();
+  }
+
+  private renderMath(title: string, initialTex: string, projectId?: string) {
+    let activeTex = initialTex || '$$E = mc^2$$';
+    let editing = false;
+
+    const saved = ProjectVault.recordVersion({ projectId, title, kind: 'math', language: 'latex', content: activeTex });
+    const project = saved.project;
+    this.actions.onProjectsChanged?.();
+
+    const previewBtn = this.addToolbarBtn('∑ Rendered', () => toggleEdit(false), true);
+    const editBtn = this.addToolbarBtn('✎ Edit LaTeX', () => toggleEdit(true));
+    this.addToolbarBtn('Copy LaTeX', () => this.actions.onCopy(activeTex));
+
+    const stage = document.createElement('div');
+    stage.className = 'canvas-math-stage';
+
+    const editorWrap = document.createElement('div');
+    editorWrap.className = 'canvas-code-wrap';
+    editorWrap.hidden = true;
+    const editorHead = document.createElement('div');
+    editorHead.className = 'canvas-editor-head';
+    const meta = document.createElement('span');
+    meta.className = 'canvas-code-meta-inline';
+    meta.textContent = 'KATEX LATEX SOURCE ($$...$$ display · $...$ inline)';
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'canvas-mini-btn primary';
+    runBtn.textContent = '▶ Render Math';
+    runBtn.onclick = () => {
+      activeTex = editor.value.trim();
+      ProjectVault.recordVersion({ projectId: project.id, title, kind: 'math', language: 'latex', content: activeTex, note: 'edited' });
+      this.actions.onProjectsChanged?.();
+      toggleEdit(false);
+      drawMath();
+    };
+    editorHead.append(meta, runBtn);
+    const editor = document.createElement('textarea');
+    editor.className = 'canvas-editor';
+    editor.value = activeTex;
+    editor.setAttribute('spellcheck', 'false');
+    editor.setAttribute('aria-label', 'LaTeX math source editor');
+    editorWrap.append(editorHead, editor);
+
+    const toggleEdit = (next: boolean) => {
+      editing = next;
+      stage.hidden = editing;
+      editorWrap.hidden = !editing;
+      previewBtn.classList.toggle('primary', !editing);
+      editBtn.classList.toggle('primary', editing);
+    };
+
+    const drawMath = () => {
+      stage.replaceChildren();
+      const blocks = activeTex.split(/\n{2,}/).filter(b => b.trim());
+      if (!blocks.length) {
+        const empty = document.createElement('p');
+        empty.className = 'muted';
+        empty.textContent = 'No LaTeX equations provided.';
+        stage.appendChild(empty);
+        return;
+      }
+      for (const block of blocks) {
+        const card = document.createElement('div');
+        card.className = 'canvas-math-block';
+        appendMathAwareText(card, block.trim(), true);
+        stage.appendChild(card);
+      }
+    };
+
+    this.bodyEl.append(stage, editorWrap);
+    drawMath();
+  }
+
+  private renderPython(title: string, initialCode: string, initialPreviewUrl?: string, projectId?: string) {
+    let activeCode = initialCode || 'print("Hello from Pyodide Python 3!")';
+    const saved = ProjectVault.recordVersion({ projectId, title, kind: 'python', language: 'python', content: activeCode });
+    const project = saved.project;
+    this.actions.onProjectsChanged?.();
+
+    const runPython = () => {
+      activeCode = editor.value;
+      ProjectVault.recordVersion({ projectId: project.id, title, kind: 'python', language: 'python', content: activeCode, note: 'run' });
+      this.actions.onProjectsChanged?.();
+      const url = this.actions.onStagePython?.(activeCode) || '';
+      if (url) {
+        frame.removeAttribute('srcdoc');
+        frame.src = 'about:blank';
+        window.setTimeout(() => { frame.src = url; }, 24);
+      } else {
+        frame.srcdoc = '<!doctype html><body style="background:#080d16;color:#9eb3d1;font-family:monospace;padding:12px">Pyodide Python execution runs inside the Vishal Jarvis Android app.</body>';
+      }
+    };
+
+    this.addToolbarBtn('▶ Run Python', runPython, true);
+    this.addToolbarBtn('Copy Code', () => this.actions.onCopy(editor.value));
+    this.addToolbarBtn('Share', () => this.actions.onShare(editor.value));
+
+    const editorWrap = document.createElement('div');
+    editorWrap.className = 'canvas-code-wrap';
+    const editorHead = document.createElement('div');
+    editorHead.className = 'canvas-editor-head';
+    const meta = document.createElement('span');
+    meta.className = 'canvas-code-meta-inline';
+    meta.textContent = 'PYTHON 3 (PYODIDE WEBASSEMBLY)';
+    editorHead.appendChild(meta);
+    const editor = document.createElement('textarea');
+    editor.className = 'canvas-editor canvas-python-editor';
+    editor.value = activeCode;
+    editor.setAttribute('spellcheck', 'false');
+    editor.setAttribute('autocapitalize', 'off');
+    editor.setAttribute('autocomplete', 'off');
+    editor.setAttribute('aria-label', 'Python 3 live code editor');
+    editorWrap.append(editorHead, editor);
+
+    const frameWrap = document.createElement('div');
+    frameWrap.className = 'canvas-iframe-wrap canvas-python-runner';
+    const frame = document.createElement('iframe');
+    frame.className = 'canvas-iframe canvas-python-frame';
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('title', 'Pyodide Python 3 Live Console');
+    frameWrap.appendChild(frame);
+
+    this.bodyEl.append(editorWrap, frameWrap);
+    if (initialPreviewUrl) {
+      frame.src = initialPreviewUrl;
+    } else {
+      runPython();
+    }
+  }
+
   private renderEmpty(msg: string) {
     const p = document.createElement('p');
     p.className = 'muted';
     p.textContent = msg;
     this.bodyEl.appendChild(p);
+  }
+}
+
+/**
+ * Safely renders mixed plain text and LaTeX math ($...$ inline and $$...$$ display)
+ * using KaTeX with `trust: false` and pure text nodes for non-math text (zero raw innerHTML XSS).
+ */
+function appendMathAwareText(target: HTMLElement, raw: string, treatBareLatex = false) {
+  target.replaceChildren();
+  const text = String(raw || '');
+  const hasDelimiters = /\$\$[\s\S]+?\$\$|\$[^$\n]+\$/.test(text);
+  if (treatBareLatex && !hasDelimiters && /\\[a-zA-Z]+|[_^]\{/.test(text)) {
+    const box = document.createElement('div');
+    box.className = 'canvas-math-display';
+    katex.render(text, box, { displayMode: true, throwOnError: false, trust: false, strict: false });
+    target.appendChild(box);
+    return;
+  }
+  const re = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) {
+      const seg = text.slice(last, m.index);
+      const span = document.createElement('span');
+      span.className = 'canvas-math-text';
+      span.textContent = seg;
+      target.appendChild(span);
+    }
+    const isDisplay = m[1] !== undefined;
+    const expr = (isDisplay ? m[1] : m[2]).trim();
+    const node = document.createElement(isDisplay ? 'div' : 'span');
+    node.className = isDisplay ? 'canvas-math-display' : 'canvas-math-inline';
+    katex.render(expr, node, { displayMode: isDisplay, throwOnError: false, trust: false, strict: false });
+    target.appendChild(node);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) {
+    const tail = document.createElement('span');
+    tail.className = 'canvas-math-text';
+    tail.textContent = text.slice(last);
+    target.appendChild(tail);
   }
 }
 

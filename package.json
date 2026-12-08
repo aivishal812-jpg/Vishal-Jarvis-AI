@@ -14,10 +14,15 @@
     "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts"
   },
   "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.14.0",
+    "katex": "^0.16.21",
+    "mermaid": "^11.4.1",
     "mmd-parser": "^1.0.4",
-    "three": "^0.180.0"
+    "three": "^0.180.0",
+    "tone": "^15.0.4"
   },
   "devDependencies": {
+    "@types/katex": "^0.16.7",
     "@types/node": "^22.20.5",
     "@types/three": "^0.185.1",
     "tsx": "^4.21.0",

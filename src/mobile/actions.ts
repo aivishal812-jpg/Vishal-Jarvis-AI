@@ -32,13 +32,15 @@ export type MobileAction =
   | { action: 'read_screen'; url?: string }
   | { action: 'install_app'; app: string }
   | { action: 'screen_action'; operation: 'inspect' | 'tap' | 'type' | 'scroll_down' | 'scroll_up' | 'back' | 'stop'; target?: string; text?: string; elementIndex?: number; submit?: boolean; confirm?: boolean }
-  | { action: 'open_canvas'; kind: 'code' | 'html' | 'graph' | 'flashcards' | 'quiz' | 'chart'; title?: string; language?: string; text?: string; items?: string }
+  | { action: 'open_canvas'; kind: 'code' | 'html' | 'python' | 'diagram' | 'math' | 'graph' | 'flashcards' | 'quiz' | 'chart'; title?: string; language?: string; text?: string; items?: string }
   | { action: 'vault_save'; category?: string; title?: string; text?: string; person?: string; amount?: number; direction?: string; status?: string; tags?: string }
   | { action: 'vault_query'; query?: string; category?: string; person?: string; status?: string }
   | { action: 'vault_update'; vaultId: string; status?: string; delete?: boolean }
   | { action: 'proactive_control'; mode?: 'status' | 'toggle'; enabled?: boolean }
   | { action: 'mute_voice'; enabled?: boolean }
-  | { action: 'wifi_vault'; mode?: 'save' | 'show' | 'connect' | 'list' | 'delete' | 'settings'; title?: string; text?: string; label?: string; query?: string; category?: string; vaultId?: string };
+  | { action: 'wifi_vault'; mode?: 'save' | 'show' | 'connect' | 'list' | 'delete' | 'settings'; title?: string; text?: string; label?: string; query?: string; category?: string; vaultId?: string }
+  | { action: 'open_map'; destination?: string; city?: string; query?: string }
+  | { action: 'mcp_tool'; mode?: 'list' | 'save' | 'discover' | 'call' | 'delete'; title?: string; url?: string; text?: string; target?: string; items?: string };
 
 const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'search_web', 'call', 'send_message',
   'cancel_send', 'sim_info', 'set_flashlight', 'open_wifi_settings', 'open_settings_panel', 'set_alarm',
@@ -47,7 +49,8 @@ const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'se
   'list_notes', 'delete_note', 'read_notifications', 'clear_notifications', 'read_calendar', 'get_weather', 'daily_briefing',
   'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification', 'lock_screen',
   'research_knowledge', 'read_screen', 'install_app',
-  'screen_action', 'open_canvas', 'vault_save', 'vault_query', 'vault_update', 'proactive_control', 'mute_voice', 'wifi_vault'];
+  'screen_action', 'open_canvas', 'vault_save', 'vault_query', 'vault_update', 'proactive_control', 'mute_voice', 'wifi_vault',
+  'open_map', 'mcp_tool'];
 
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
@@ -90,16 +93,16 @@ export const MOBILE_TOOL = {
     target: { type: 'STRING', description: 'For screen_action(tap/type): visible button label or input box hint.' },
     elementIndex: { type: 'INTEGER', description: 'For screen_action(tap): element index returned by screen_action(inspect).' },
     submit: { type: 'BOOLEAN', description: 'For screen_action(type): press Enter/Search after typing (default true).' },
-    kind: { type: 'STRING', enum: ['code', 'html', 'graph', 'flashcards', 'quiz', 'chart'], description: 'For open_canvas: html (live runnable website, web app, 2D game with offline canvas-physics.js window.JarvisPhysics, or 3D Three.js WebGL game using offline canvas-three.js window.THREE), graph (interactive 2D math graphing calculator), code, flashcards, quiz, or chart.' },
+    kind: { type: 'STRING', enum: ['code', 'html', 'python', 'diagram', 'math', 'graph', 'flashcards', 'quiz', 'chart'], description: 'For open_canvas: html (live runnable website, 2D physics game via canvas-physics.js, 3D Three.js + OrbitControls + Rapier3D physics game via canvas-three.js & canvas-rapier.js, or Tone.js synthesizer via canvas-tone.js), python (live Pyodide WebAssembly Python), diagram (Mermaid flowchart/mindmap), math (KaTeX LaTeX formulas), graph (interactive 2D math grapher), code, flashcards, quiz, or chart.' },
     language: { type: 'STRING', description: 'For open_canvas(code): programming language name.' },
-    items: { type: 'STRING', description: 'REQUIRED for open_canvas when kind is graph, quiz, flashcards, or chart: valid JSON array string. Graph: ["x^2 - 4x + 3", "sin(x)"]. Quiz MUST use [{"q":"Question?","options":["Opt 1","Opt 2","Opt 3","Opt 4"],"answer":0,"explain":"Why"}]. Flashcards: [{"front":"Question/Term","back":"Answer"}]. Chart: [{"label":"Name","value":123}]. Never leave empty.' },
+    items: { type: 'STRING', description: 'REQUIRED for open_canvas when kind is graph, quiz, flashcards, or chart: valid JSON array string. Also JSON arguments object string for mcp_tool(mode="call").' },
     category: { type: 'STRING', enum: ['finance', 'study', 'people', 'promises', 'dates', 'preferences', 'general', 'all'], description: 'For vault_save/vault_query: Super-Memory Vault category.' },
     person: { type: 'STRING', description: 'For vault_save/vault_query: associated person name.' },
     amount: { type: 'NUMBER', description: 'For vault_save(finance): numeric monetary amount.' },
     status: { type: 'STRING', enum: ['open', 'done', 'settled', 'all'], description: 'For vault_save/vault_query/vault_update: record status.' },
     vaultId: { type: 'STRING', description: 'For vault_update: vault record id.' },
     delete: { type: 'BOOLEAN', description: 'For vault_update: true deletes the record.' },
-    mode: { type: 'STRING', enum: ['status', 'toggle', 'save', 'show', 'connect', 'list', 'delete', 'settings'], description: 'For proactive_control: status or toggle. For wifi_vault: save, show, connect, list, delete, or settings.' },
+    mode: { type: 'STRING', enum: ['status', 'toggle', 'save', 'show', 'connect', 'list', 'delete', 'settings', 'discover', 'call'], description: 'For proactive_control: status|toggle. For wifi_vault: save|show|connect|list|delete|settings. For mcp_tool: list|save|discover|call|delete.' },
   }, required: ['action'] },
 };
 
@@ -236,6 +239,11 @@ export function parseMobileAction(input: string): MobileAction | null {
   if (call) return { action: 'call', recipient: call[1].trim() };
   if (/^(?:(?:show|get|open)\s+)?(?:my\s+)?wi-?fi\s+(?:password|vault|passcode)|(?:আমার\s+)?(?:ওয়াইফাই|ওয়াইফাই|ওয়াই-ফাই|ওয়াই-ফাই)(?:য়ের|এর)?\s*(?:পাসওয়ার্ড|পাসওয়ার্ড|ভল্ট)\s*(?:দেখাও|বলো|খোলো)?$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'wifi_vault', mode: 'show' };
   if (/^(?:re-?connect|connect)\s+(?:to\s+)?(?:my\s+)?wi-?fi|(?:আমার\s+)?(?:ওয়াইফাই|ওয়াইফাই|ওয়াই-ফাই|ওয়াই-ফাই)(?:টা)?\s*(?:রিকানেক্ট|কানেক্ট)\s*(?:করো|করে\s*দাও|দাও)?$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'wifi_vault', mode: 'connect' };
+  const cleanNoPunct = text.replace(/[.!?।]+$/u, '');
+  const map3d = /^(?:open\s+)?(?:3d\s+map|maplibre)(?:\s+(?:of|for|in)\s+(.+))?$/i.exec(cleanNoPunct)
+    || /^(?:(.+?)(?:ের|এর|র)?\s+)?(?:3d|থ্রিডি)\s*(?:ম্যাপ|map)\s*(?:খোলো|দেখাও|ওপেন\s*করো|open)?$/iu.exec(cleanNoPunct);
+  if (map3d) return { action: 'open_map', destination: (map3d[1] || '').trim() };
+  if (/^(?:open\s+)?mcp(?:\s+servers?)?$/i.test(cleanNoPunct)) return { action: 'mcp_tool', mode: 'list' };
   if (/^(?:(?:ওয়াই|ওয়াই).?ফাই|wifi|wi-fi|ইন্টারনেট)(?:\s*(?:অন|চালু|on|enable))?\s*(?:করো|চালু করো|খোলো|open)?$/iu.test(text) || /^(?:(?:ওয়াই|ওয়াই).?ফাই|wifi|wi-fi)\s*(?:সেটিংস|settings)\s*(?:খোলো|open)?$/iu.test(text) || /^(?:turn\s+on\s+)?wi-?fi\s+(?:on|enable)$/i.test(text)) return { action: 'open_wifi_settings' };
   if (/^(?:ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|torch|flashlight)\s*(?:অন|চালু|on|ওপেন|খোলো|open)(?:\s*করো)?$/iu.test(text) || /^(?:অন|চালু|ওপেন|open)\s*(?:করো\s*)?(?:ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|torch|flashlight)$/iu.test(text) || /^turn\s+on\s+(?:the\s+)?flashlight$/i.test(text)) return { action: 'set_flashlight', enabled: true };
   if (/^(?:ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|torch|flashlight)\s*(?:অফ|বন্ধ|off)(?:\s*করো)?$/iu.test(text) || /^(?:বন্ধ|অফ)\s*(?:করো\s*)?(?:ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|torch|flashlight)$/iu.test(text) || /^turn\s+off\s+(?:the\s+)?flashlight$/i.test(text)) return { action: 'set_flashlight', enabled: false };
@@ -385,6 +393,8 @@ export function describeAction(action: string, args: Record<string, unknown>): s
     case 'proactive_control': return args.mode === 'toggle' ? (args.enabled === false ? 'Turning Proactive Brain off' : 'Turning Proactive Brain on') : 'Checking Proactive status';
     case 'mute_voice': return args.enabled === false ? 'Unmuting microphone' : 'Muting microphone';
     case 'wifi_vault': return first('mode') === 'connect' ? `Reconnecting Wi-Fi${first('query') ? ` “${first('query')}”` : ''}` : first('mode') === 'save' ? `Saving Wi-Fi “${first('title')}”` : 'Opening encrypted Wi-Fi Vault';
+    case 'open_map': return `Opening 3D Map${first('destination') || first('city') || first('query') ? `: ${first('destination') || first('city') || first('query')}` : ''}`;
+    case 'mcp_tool': return first('mode') === 'call' ? `Running MCP tool “${first('target')}”` : first('mode') === 'discover' ? `Inspecting MCP tools on ${first('title') || 'server'}` : 'Opening MCP Servers';
     default: return 'Working on your phone';
   }
 }

@@ -108,6 +108,7 @@
     <provider android:name=".CaptureProvider" android:authorities="com.myraa.mobile.capture" android:exported="false" android:grantUriPermissions="true" />
     <activity android:name=".VoiceCommandActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="com.myraa.mobile.voice" android:launchMode="singleTask" android:configChanges="orientation|screenSize|keyboardHidden" />
     <activity android:name=".ProSettingsActivity" android:exported="false" android:label="Jarvis Pro settings" />
+    <activity android:name=".MapLibreActivity" android:exported="false" android:label="Jarvis 3D Map" android:configChanges="orientation|screenSize|keyboardHidden" />
     <activity android:name=".MainActivity" android:launchMode="singleTask" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
       <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
       <intent-filter><action android:name="android.intent.action.ASSIST" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>

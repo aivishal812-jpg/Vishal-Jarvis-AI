@@ -5,7 +5,15 @@ import { parseMobileAction } from './actions';
 import { LiveCloudOrb } from './LiveCloudOrb';
 import { ICONS, type StageActivityState } from './visualizer';
 import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
-import { ProjectVault, OFFLINE_HTML_STARTER, OFFLINE_3D_STARTER } from './ProjectVault';
+import {
+  ProjectVault,
+  OFFLINE_HTML_STARTER,
+  OFFLINE_3D_STARTER,
+  OFFLINE_TONE_SYNTH_STARTER,
+  OFFLINE_MERMAID_STARTER,
+  OFFLINE_KATEX_STARTER,
+  OFFLINE_PYTHON_STARTER,
+} from './ProjectVault';
 
 interface MemoryFact { id: string; text: string; at: number }
 interface VaultItem {
@@ -18,12 +26,15 @@ interface WifiNetworkMeta {
 interface RevealedWifi {
   id: string; ssid: string; password: string; security: string; label?: string; qrString?: string;
 }
+interface McpServerMeta {
+  id: string; name: string; url: string; hasToken?: boolean; updatedAt?: number;
+}
 interface PermissionState { microphone: boolean; contacts: boolean; camera: boolean; notifications: boolean; overlay: boolean; phone?: boolean; sms?: boolean; accessibility?: boolean }
 interface Turn { role: string; text: string; at?: number }
 interface AppState {
   history: Turn[]; model: string; provider?: string; liveModel?: string; quality: string; language: string;
   keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
-  ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; wifiVault?: WifiNetworkMeta[]; permissions?: PermissionState;
+  ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; wifiVault?: WifiNetworkMeta[]; mcpServers?: McpServerMeta[]; permissions?: PermissionState;
   textScale?: number; voiceVolume?: number; safeGraphics?: boolean; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
   lastFailedTask?: {id: string; text: string; message: string};
   pro?: {
@@ -42,6 +53,10 @@ interface Bridge {
   saveVaultItem?(json: string): string; deleteVaultItem?(id: string): void; toggleVaultStatus?(id: string, status: string): void;
   saveWifiNetwork?(json: string): string; revealWifiPassword?(idOrSsid: string): void;
   connectWifiNetwork?(idOrSsid: string): void; deleteWifiNetwork?(idOrSsid: string): void; openSystemWifiSettings?(): void;
+  openMapLibre?(place: string): void;
+  stageCanvasPython?(code: string): string;
+  saveMcpServer?(json: string): string; deleteMcpServer?(idOrName: string): void;
+  discoverMcpTools?(idOrName: string): void; callMcpTool?(json: string): void;
   setProactiveMode?(enabled: boolean): void;
   requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
@@ -113,6 +128,7 @@ const MENU_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const MEMORY_RING_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="10" r="3"/><path d="M6.8 18.4c1.2-2.2 3.1-3.4 5.2-3.4s4 1.2 5.2 3.4"/></svg>`;
 const STUDIO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="14" y1="5" x2="10" y2="19"/></svg>`;
 const WIFI_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>`;
+const MCP_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><line x1="8.3" y1="10.9" x2="15.7" y2="7.1"/><line x1="8.3" y1="13.1" x2="15.7" y2="16.9"/></svg>`;
 
 const GLASS_WAVE_SVG = `
   <div class="glass-wave-bg" aria-hidden="true">
@@ -233,6 +249,20 @@ app.innerHTML = `
             <span id="wifi-count-inline" class="memory-inline-count">0</span>
           </span>
           <i id="wifi-badge" class="drawer-badge">0</i>
+        </button>
+      </div>
+
+      <div class="drawer-group">
+        <div class="drawer-row-head">
+          ${MCP_ICON}
+          <span>MCP Tools</span>
+        </div>
+        <button id="mcp-button" class="drawer-memory-btn" aria-label="Open MCP Tool Servers">
+          <span class="memory-orb-left">
+            <span class="memory-orb-ring" aria-hidden="true">${MCP_ICON}</span>
+            <span id="mcp-count-inline" class="memory-inline-count">0</span>
+          </span>
+          <i id="mcp-badge" class="drawer-badge">0</i>
         </button>
       </div>
 
@@ -370,15 +400,41 @@ app.innerHTML = `
 
   <dialog id="studio-dialog" aria-label="Jarvis Coding and Math Studio">
     <div class="sheet-handle" aria-hidden="true"></div>
-    <form method="dialog" class="dialog-heading"><h2>Coding &amp; Math Studio</h2><button aria-label="Close studio" value="close">${ICONS.close}</button></form>
-    <p class="muted">Instant offline tools &amp; your saved websites, 3D games, code, and graphs.</p>
+    <form method="dialog" class="dialog-heading"><h2>Jarvis Pro Studio</h2><button aria-label="Close studio" value="close">${ICONS.close}</button></form>
+    <p class="muted">3D Physics, Tone.js Music, Pyodide Python, Mermaid Diagrams, KaTeX Math &amp; Native 3D Maps.</p>
     <div class="studio-quick-grid">
-      <button type="button" id="studio-open-graph" class="studio-quick-btn"><strong>📈 Math Grapher</strong><small>Plot, pan, zoom &amp; slope f'(x)</small></button>
+      <button type="button" id="studio-open-3d" class="studio-quick-btn"><strong>🧊 Rapier 3D Physics</strong><small>Three.js + Orbit + WASM</small></button>
+      <button type="button" id="studio-open-tone" class="studio-quick-btn"><strong>🎵 Tone.js Synth</strong><small>Offline beats &amp; piano</small></button>
+      <button type="button" id="studio-open-python" class="studio-quick-btn"><strong>🐍 Python Lab</strong><small>Live Pyodide Python 3</small></button>
+      <button type="button" id="studio-open-diagram" class="studio-quick-btn"><strong>🗺️ Mermaid Diagrams</strong><small>Flowcharts &amp; mind-maps</small></button>
+      <button type="button" id="studio-open-math" class="studio-quick-btn"><strong>∑ KaTeX Math</strong><small>Print-quality LaTeX</small></button>
+      <button type="button" id="studio-open-map" class="studio-quick-btn"><strong>🌍 3D Vector Map</strong><small>MapLibre Native 3D</small></button>
+      <button type="button" id="studio-open-graph" class="studio-quick-btn"><strong>📈 Math Grapher</strong><small>Plot, pan &amp; slope f'(x)</small></button>
       <button type="button" id="studio-open-web" class="studio-quick-btn"><strong>🌐 Web Sandbox</strong><small>Live HTML/CSS/JS editor</small></button>
-      <button type="button" id="studio-open-3d" class="studio-quick-btn"><strong>🧊 3D Sandbox</strong><small>Offline Three.js WebGL2</small></button>
     </div>
     <div class="studio-section-title">Saved Projects <span id="studio-total-pill" class="pill">0</span></div>
     <ul id="studio-project-list" class="studio-project-list"></ul>
+  </dialog>
+
+  <dialog id="mcp-dialog" aria-label="Model Context Protocol Servers">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <form method="dialog" class="dialog-heading"><h2>MCP Tool Servers</h2><button aria-label="Close MCP servers" value="close">${ICONS.close}</button></form>
+    <p class="muted">Connect public HTTPS Model Context Protocol (MCP) servers. Tokens are hardware-encrypted on this phone and private/local IPs are blocked.</p>
+    <div class="wifi-form">
+      <label>Server Name<input id="mcp-name" maxlength="60" autocomplete="off" placeholder="e.g. GitHub MCP or Weather MCP"></label>
+      <label>HTTPS Endpoint URL<input id="mcp-url" type="url" maxlength="320" autocomplete="off" placeholder="https://example.com/mcp"></label>
+      <label>Bearer Token (optional)<input id="mcp-token" type="password" maxlength="512" autocomplete="off" placeholder="Encrypted via Android Keystore"></label>
+      <div class="button-row">
+        <button type="button" id="mcp-save-btn" class="primary">Save MCP Server</button>
+      </div>
+    </div>
+    <p id="mcp-status" class="muted" role="status" aria-live="polite"></p>
+    <div class="studio-section-title">Connected Servers <span id="mcp-total-pill" class="pill">0</span></div>
+    <ul id="mcp-list" class="wifi-list"></ul>
+    <div id="mcp-tools-panel" class="mcp-tools-panel" hidden>
+      <div class="studio-section-title" id="mcp-tools-heading">Discovered Tools</div>
+      <div id="mcp-tools-list" class="mcp-tools-list"></div>
+    </div>
   </dialog>
 
   <dialog id="wifi-dialog" aria-label="Encrypted Wi-Fi Vault">
@@ -652,6 +708,7 @@ function refreshSettings() {
   refreshKeyStatus();
   renderMemory();
   renderWifiVault();
+  renderMcpServers();
   renderPermissions();
 }
 
@@ -715,8 +772,10 @@ function renderStudioVault() {
     top.className = 'studio-project-meta';
     const kindBadge = document.createElement('span');
     kindBadge.className = 'vault-cat-badge';
+    const isRapier = proj.kind === 'html' && /\bRAPIER\b/i.test(latest?.content || '');
+    const isTone = proj.kind === 'html' && /\bTone\./.test(latest?.content || '');
     const is3d = proj.kind === 'html' && /\bTHREE\b|webgl/i.test(latest?.content || '');
-    kindBadge.textContent = is3d ? '3D WEBGL' : proj.kind.toUpperCase();
+    kindBadge.textContent = isRapier ? 'RAPIER 3D' : isTone ? 'TONE.JS' : is3d ? '3D WEBGL' : proj.kind.toUpperCase();
     const verBadge = document.createElement('span');
     verBadge.className = 'pill';
     verBadge.textContent = `${proj.versions.length}v`;
@@ -736,6 +795,19 @@ function renderStudioVault() {
           previewUrl: previewUrl || undefined,
           projectId: proj.id,
         });
+      } else if (proj.kind === 'python') {
+        const previewUrl = bridge?.stageCanvasPython?.(latest.content) || '';
+        canvasHud?.open({
+          kind: 'python',
+          title: proj.title,
+          content: latest.content,
+          previewUrl: previewUrl || undefined,
+          projectId: proj.id,
+        });
+      } else if (proj.kind === 'diagram') {
+        canvasHud?.open({ kind: 'diagram', title: proj.title, content: latest.content, projectId: proj.id });
+      } else if (proj.kind === 'math') {
+        canvasHud?.open({ kind: 'math', title: proj.title, content: latest.content, projectId: proj.id });
       } else if (proj.kind === 'graph') {
         let eqs: string[] = [];
         try { eqs = JSON.parse(latest.content); } catch { eqs = [latest.content]; }
@@ -903,6 +975,90 @@ function openWifiVault() {
   if (!dlg.open) dlg.showModal();
 }
 
+function renderMcpServers() {
+  const servers = state.mcpServers || [];
+  const count = String(servers.length);
+  const inline = document.getElementById('mcp-count-inline');
+  if (inline) inline.textContent = count;
+  const badge = document.getElementById('mcp-badge');
+  if (badge) badge.textContent = count;
+  const pill = document.getElementById('mcp-total-pill');
+  if (pill) pill.textContent = count;
+
+  const list = document.getElementById('mcp-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!servers.length) {
+    const empty = document.createElement('li');
+    empty.className = 'muted wifi-empty';
+    empty.textContent = 'No MCP servers configured yet. Add an HTTPS MCP server above to discover and run external tools.';
+    list.appendChild(empty);
+    return;
+  }
+  for (const srv of servers) {
+    const li = document.createElement('li');
+    li.className = 'wifi-card';
+    const top = document.createElement('div');
+    top.className = 'wifi-card-top';
+    const info = document.createElement('div');
+    info.className = 'wifi-card-info';
+    const badges = document.createElement('div');
+    badges.className = 'vault-item-top';
+    const protoBadge = document.createElement('span');
+    protoBadge.className = 'vault-cat-badge';
+    protoBadge.textContent = 'HTTPS MCP';
+    badges.appendChild(protoBadge);
+    if (srv.hasToken) {
+      const tok = document.createElement('span');
+      tok.className = 'pill';
+      tok.textContent = 'Token Encrypted';
+      badges.appendChild(tok);
+    }
+    const title = document.createElement('div');
+    title.className = 'vault-item-title';
+    title.textContent = srv.name;
+    const sub = document.createElement('div');
+    sub.className = 'vault-item-sub';
+    sub.textContent = srv.url;
+    info.append(badges, title, sub);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'studio-project-del';
+    delBtn.innerHTML = ICONS.close;
+    delBtn.setAttribute('aria-label', `Delete MCP server ${srv.name}`);
+    delBtn.onclick = () => {
+      if (!bridge?.deleteMcpServer) { toast('MCP servers run inside the Android app.'); return; }
+      if (confirm(`Remove MCP server "${srv.name}"?`)) {
+        bridge.deleteMcpServer(srv.id);
+      }
+    };
+    top.append(info, delBtn);
+
+    const actions = document.createElement('div');
+    actions.className = 'wifi-card-actions';
+    const discoverBtn = document.createElement('button');
+    discoverBtn.type = 'button';
+    discoverBtn.className = 'wifi-action-btn primary';
+    discoverBtn.textContent = 'Discover Tools';
+    discoverBtn.onclick = () => {
+      if (!bridge?.discoverMcpTools) { toast('MCP client runs inside the Android app.'); return; }
+      el('mcp-status').textContent = `Connecting to "${srv.name}"…`;
+      bridge.discoverMcpTools(srv.id);
+    };
+    actions.appendChild(discoverBtn);
+    li.append(top, actions);
+    list.appendChild(li);
+  }
+}
+
+function openMcpDialog() {
+  setDrawerOpen(false);
+  renderMcpServers();
+  const dlg = el<HTMLDialogElement>('mcp-dialog');
+  if (!dlg.open) dlg.showModal();
+}
+
 function remember(text: string) {
   const value = text.trim();
   if (value.length < 3) { el('memory-status').textContent = 'Write a little more so the fact is useful.'; return; }
@@ -996,8 +1152,58 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'tool-result') {
     const result = event.result || {};
-    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'vault_saved', 'vault_updated', 'proactive_changed', 'voice_muted', 'wifi_connecting', 'wifi_revealed', 'wifi_vault_opened', 'wifi_vault_updated'].includes(result.status);
+    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'vault_saved', 'vault_updated', 'proactive_changed', 'voice_muted', 'wifi_connecting', 'wifi_revealed', 'wifi_vault_opened', 'wifi_vault_updated', 'map_opened', 'mcp_opened', 'mcp_updated', 'mcp_tools', 'mcp_result'].includes(result.status);
     if (!good && result.message) toast(result.message, 3400);
+    return;
+  }
+  if (event.type === 'mcp-open') {
+    if (event.state) state = event.state;
+    openMcpDialog();
+    renderMcpServers();
+    if (event.message) el('mcp-status').textContent = String(event.message);
+    return;
+  }
+  if (event.type === 'mcp-servers') {
+    if (event.state) state = event.state;
+    renderMcpServers();
+    if (event.message) {
+      el('mcp-status').textContent = String(event.message);
+      toast(String(event.message), 2600);
+    }
+    return;
+  }
+  if (event.type === 'mcp-tools' && event.result) {
+    if (event.state) state = event.state;
+    const res = event.result;
+    const panel = el('mcp-tools-panel');
+    const list = el('mcp-tools-list');
+    list.replaceChildren();
+    if (!res.ok) {
+      el('mcp-status').textContent = String(res.message || 'Could not list MCP tools.');
+      panel.hidden = true;
+      return;
+    }
+    const tools = Array.isArray(res.tools) ? res.tools : [];
+    el('mcp-status').textContent = `Connected to "${res.server}" · ${tools.length} tool(s) available.`;
+    el('mcp-tools-heading').textContent = `Tools on ${res.server} (${tools.length})`;
+    if (!tools.length) {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = 'This MCP server did not expose any tools.';
+      list.appendChild(empty);
+    } else {
+      for (const tool of tools) {
+        const chip = document.createElement('div');
+        chip.className = 'mcp-tool-chip';
+        const nm = document.createElement('strong');
+        nm.textContent = String(tool.name || 'tool');
+        const desc = document.createElement('small');
+        desc.textContent = String(tool.description || 'MCP executable tool');
+        chip.append(nm, desc);
+        list.appendChild(chip);
+      }
+    }
+    panel.hidden = false;
     return;
   }
   if (event.type === 'wifi-revealed' && event.entry) {
@@ -1211,6 +1417,25 @@ el('settings').onclick = openSettings;
 el('memory-button').onclick = openMemory;
 el('studio-button').onclick = openStudio;
 el('wifi-button').onclick = openWifiVault;
+el('mcp-button').onclick = openMcpDialog;
+el('mcp-save-btn').onclick = () => {
+  if (!bridge?.saveMcpServer) { el('mcp-status').textContent = 'MCP Servers run inside the Android app.'; return; }
+  const name = el<HTMLInputElement>('mcp-name').value.trim();
+  const url = el<HTMLInputElement>('mcp-url').value.trim();
+  const token = el<HTMLInputElement>('mcp-token').value.trim();
+  try {
+    const res = JSON.parse(bridge.saveMcpServer(JSON.stringify({ name, url, token })) || '{}');
+    if (res.message) el('mcp-status').textContent = String(res.message);
+    if (res.ok) {
+      el<HTMLInputElement>('mcp-name').value = '';
+      el<HTMLInputElement>('mcp-url').value = '';
+      el<HTMLInputElement>('mcp-token').value = '';
+      vibe([10, 28, 10]);
+    }
+  } catch {
+    el('mcp-status').textContent = 'Could not save MCP server.';
+  }
+};
 el('wifi-open-settings').onclick = () => {
   if (!bridge?.openSystemWifiSettings) { toast('Open Phone Wi-Fi Settings inside the Android app.'); return; }
   bridge.openSystemWifiSettings();
@@ -1272,7 +1497,30 @@ el('studio-open-web').onclick = () => {
 el('studio-open-3d').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
   const url = bridge?.stageCanvasHtml?.(OFFLINE_3D_STARTER) || '';
-  canvasHud?.open({ kind: 'html', title: '3D WebGL Sandbox', content: OFFLINE_3D_STARTER, previewUrl: url || undefined });
+  canvasHud?.open({ kind: 'html', title: 'Rapier 3D Physics Sandbox', content: OFFLINE_3D_STARTER, previewUrl: url || undefined });
+};
+el('studio-open-tone').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(OFFLINE_TONE_SYNTH_STARTER) || '';
+  canvasHud?.open({ kind: 'html', title: 'Tone.js Beat & Synth Studio', content: OFFLINE_TONE_SYNTH_STARTER, previewUrl: url || undefined });
+};
+el('studio-open-python').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasPython?.(OFFLINE_PYTHON_STARTER) || '';
+  canvasHud?.open({ kind: 'python', title: 'Pyodide Python 3 Lab', content: OFFLINE_PYTHON_STARTER, previewUrl: url || undefined });
+};
+el('studio-open-diagram').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  canvasHud?.open({ kind: 'diagram', title: 'Jarvis Architecture Flowchart', content: OFFLINE_MERMAID_STARTER });
+};
+el('studio-open-math').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  canvasHud?.open({ kind: 'math', title: 'KaTeX Formula Showcase', content: OFFLINE_KATEX_STARTER });
+};
+el('studio-open-map').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  if (!bridge?.openMapLibre) { toast('3D Vector Map runs inside the Android app.'); return; }
+  bridge.openMapLibre('');
 };
 el('theme-button').onclick = () => {
   vibe(8);
@@ -1494,7 +1742,7 @@ el<HTMLInputElement>('reduce-motion').addEventListener('change', () => {
   localStorage.setItem(MOTION_KEY, String(reduce));
 });
 
-for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dialog']) {
+for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dialog', 'mcp-dialog']) {
   const dialog = el<HTMLDialogElement>(id);
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
 }
@@ -1544,7 +1792,12 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
     else toast('ZIP export runs inside the Android app.', 2200);
   },
   onStageHtml: html => bridge?.stageCanvasHtml?.(html) || '',
+  onStagePython: code => bridge?.stageCanvasPython?.(code) || '',
   onProjectsChanged: () => renderStudioVault(),
+  onOpenChange: open => {
+    if (open) orb?.stop();
+    else if (foreground && !document.hidden) orb?.start();
+  },
   onAutoFix: (title, html, errors) => {
     if (!bridge) { toast('Auto-Fix runs inside the Android app.'); return; }
     canvasHud?.close();

@@ -83,6 +83,8 @@ public class MainActivity extends Activity {
   private Runnable pendingUiAction;
   private volatile String canvasPreviewToken = "";
   private volatile String canvasPreviewHtml = "";
+  private volatile String canvasPythonToken = "";
+  private volatile String canvasPythonHtml = "";
   private volatile String pendingExportHtml = "";
   private volatile String pendingExportTitle = "";
   private boolean allowBackgroundLive;
@@ -209,10 +211,17 @@ public class MainActivity extends Activity {
         String st=result.optString("status","");
         if("canvas_opened".equals(st)&&result.optJSONObject("data")!=null){
           JSONObject canvasData=result.optJSONObject("data");
-          if("html".equals(canvasData.optString("kind"))&&!canvasData.optString("content","").isEmpty()){
+          String ck=canvasData.optString("kind");
+          if("html".equals(ck)&&!canvasData.optString("content","").isEmpty()){
             try{canvasData.put("previewUrl",stageCanvasHtml(canvasData.optString("content")));}catch(Exception ignored){}
+          }else if("python".equals(ck)&&!canvasData.optString("content","").isEmpty()){
+            try{canvasData.put("previewUrl",stageCanvasPython(canvasData.optString("content")));}catch(Exception ignored){}
           }
           emit(json("type","canvas","payload",canvasData));
+        }else if("mcp_opened".equals(st)){
+          emit(json("type","mcp-open","state",state(),"message",result.optString("message","")));
+        }else if("mcp_updated".equals(st)){
+          emit(json("type","mcp-servers","status",st,"state",state(),"message",result.optString("message","")));
         }else if("wifi_revealed".equals(st)&&localWifiReveal!=null){
           emit(json("type","wifi-revealed","entry",localWifiReveal,"state",state()));
         }else if("wifi_vault_opened".equals(st)){
@@ -331,8 +340,17 @@ public class MainActivity extends Activity {
       }
       @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
         Uri uri = request.getUrl();
-        if (!"https".equals(uri.getScheme()) || !"appassets.androidplatform.net".equals(uri.getHost())) return blocked();
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
         String file = uri.getPath();
+        // Strictly allowlisted HTTPS CDN hosts ONLY for Pyodide Python WebAssembly runtime inside sandboxed runner
+        if ("https".equals(scheme) && host != null) {
+          boolean pyodideAllowed = ("cdn.jsdelivr.net".equals(host) && file != null && file.startsWith("/pyodide/"))
+            || "files.pythonhosted.org".equals(host)
+            || "pypi.org".equals(host);
+          if (pyodideAllowed) return null;
+        }
+        if (!"https".equals(scheme) || !"appassets.androidplatform.net".equals(host)) return blocked();
         if (file != null && file.startsWith("/canvas-preview/")) {
           String expected = "/canvas-preview/" + canvasPreviewToken + ".html";
           String html = canvasPreviewHtml;
@@ -340,7 +358,19 @@ public class MainActivity extends Activity {
             Map<String,String> headers = new HashMap<>();
             headers.put("X-Content-Type-Options", "nosniff");
             headers.put("Cache-Control", "no-store");
-            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js " + ORIGIN + "/assets/canvas-rapier.js " + ORIGIN + "/assets/canvas-tone.js; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+            return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+          }
+          return blocked();
+        }
+        if (file != null && file.startsWith("/canvas-python/")) {
+          String expected = "/canvas-python/" + canvasPythonToken + ".html";
+          String html = canvasPythonHtml;
+          if (!canvasPythonToken.isEmpty() && expected.equals(file) && html != null && !html.isEmpty()) {
+            Map<String,String> headers = new HashMap<>();
+            headers.put("X-Content-Type-Options", "nosniff");
+            headers.put("Cache-Control", "no-store");
+            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/pyodide/; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; worker-src blob:; connect-src data: blob: https://cdn.jsdelivr.net/pyodide/ https://files.pythonhosted.org/ https://pypi.org/; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
             return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
           }
           return blocked();
@@ -357,13 +387,17 @@ public class MainActivity extends Activity {
           if (ext.equals("png")) mime = "image/png";
           if (ext.equals("jpg") || ext.equals("jpeg")) mime = "image/jpeg";
           if (ext.equals("bmp")) mime = "image/bmp";
+          if (ext.equals("svg")) mime = "image/svg+xml";
+          if (ext.equals("woff2")) mime = "font/woff2";
+          if (ext.equals("woff")) mime = "font/woff";
+          if (ext.equals("ttf")) mime = "font/ttf";
           Map<String,String> headers = new HashMap<>();
           headers.put("X-Content-Type-Options", "nosniff");
-          if ("canvas-three.js".equals(file) || "canvas-physics.js".equals(file)) {
+          if ("canvas-three.js".equals(file) || "canvas-physics.js".equals(file) || "canvas-rapier.js".equals(file) || "canvas-tone.js".equals(file)) {
             headers.put("Access-Control-Allow-Origin", "*");
             headers.put("Cache-Control", "public, max-age=86400");
           }
-          headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'none'");
+          headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'none'");
           return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, getAssets().open(file));
         } catch (Exception ignored) { return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0])); }
       }
@@ -435,24 +469,82 @@ public class MainActivity extends Activity {
     return ORIGIN + "/canvas-preview/" + token + ".html";
   }
 
+  /** Stages an isolated Pyodide WebAssembly CPython runner page under its own scoped CSP. */
+  private String stageCanvasPython(String rawCode) {
+    String token = UUID.randomUUID().toString().replace("-", "");
+    canvasPythonHtml = buildSandboxedPythonDoc(rawCode);
+    canvasPythonToken = token;
+    return ORIGIN + "/canvas-python/" + token + ".html";
+  }
+
+  static String buildSandboxedPythonDoc(String rawCode) {
+    String code = rawCode == null ? "" : rawCode;
+    String b64 = Base64.encodeToString(code.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    return "<!doctype html><html><head><meta charset=\"UTF-8\">"
+      + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">"
+      + "<style>html,body{margin:0;padding:12px;background:#080d16;color:#e6f2ff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.5;}"
+      + "#status{color:#6ee7ff;font-weight:700;margin-bottom:8px;font-size:12px;}"
+      + "#out{white-space:pre-wrap;word-break:break-word;margin:0;}"
+      + "#err{white-space:pre-wrap;word-break:break-word;color:#ff8596;margin:8px 0 0;}"
+      + "</style></head><body>"
+      + "<div id=\"status\">🐍 Loading Pyodide WebAssembly Python 3…</div>"
+      + "<pre id=\"out\"></pre><pre id=\"err\"></pre>"
+      + "<script src=\"https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js\"></script>"
+      + "<script>(async function(){"
+      + "var statusEl=document.getElementById('status'),outEl=document.getElementById('out'),errEl=document.getElementById('err');"
+      + "var post=function(p){try{window.parent&&window.parent.postMessage(p,'*');}catch(_){}};"
+      + "var b64='" + b64 + "';"
+      + "var bytes=Uint8Array.from(atob(b64),function(c){return c.charCodeAt(0);});"
+      + "var pyCode=new TextDecoder().decode(bytes);"
+      + "try{"
+      + "if(typeof loadPyodide!=='function'){throw new Error('Pyodide CDN unreachable. Check internet connection for first-time Python load.');}"
+      + "var pyodide=await loadPyodide({indexURL:'https://cdn.jsdelivr.net/pyodide/v0.27.5/full/'});"
+      + "statusEl.textContent='▶ Running Python 3…';"
+      + "pyodide.setStdout({batched:function(line){outEl.textContent+=line+'\\n';post({type:'jarvis-python-output',stream:'stdout',text:line});}});"
+      + "pyodide.setStderr({batched:function(line){errEl.textContent+=line+'\\n';post({type:'jarvis-python-output',stream:'stderr',text:line});}});"
+      + "var t0=performance.now();"
+      + "var res=await pyodide.runPythonAsync(pyCode);"
+      + "var ms=Math.round(performance.now()-t0);"
+      + "if(res!==undefined&&res!==null&&String(res).length>0&&!outEl.textContent.trim()){outEl.textContent+=String(res)+'\\n';}"
+      + "statusEl.textContent='✓ Python finished in '+ms+' ms';"
+      + "post({type:'jarvis-python-done',ok:true,ms:ms});"
+      + "}catch(e){"
+      + "var msg=String(e&&e.message||e||'Python error');"
+      + "statusEl.textContent='⚠ Python Error';"
+      + "errEl.textContent+=(errEl.textContent?'\\n':'')+msg;"
+      + "post({type:'jarvis-python-done',ok:false,error:msg.slice(0,320)});"
+      + "}"
+      + "})();</script></body></html>";
+  }
+
   /**
-   * Ensures HTML Canvas previews (websites, 2D games, and 3D Three.js WebGL games) work reliably
-   * inside <iframe sandbox="allow-scripts">:
-   * 1. Rewrites any external Three.js CDN script tags to the local offline r180 bundle (and auto-injects
-   *    it whenever THREE.* is referenced), so 3D games render offline at 60fps with zero CDN failure.
-   * 2. Injects responsive viewport, touch-action, an in-memory localStorage/sessionStorage fallback,
+   * Ensures HTML Canvas previews (websites, 2D physics games, 3D Three.js + Rapier3D physics games,
+   * and Tone.js music synthesizers) work reliably inside <iframe sandbox="allow-scripts">:
+   * 1. Rewrites external Three.js, Rapier3D, and Tone.js CDN script tags to local offline bundles
+   *    (and auto-injects them whenever referenced), so 3D physics & synths run offline at 60fps.
+   * 2. Injects responsive viewport, touch-action, an in-memory storage fallback,
    *    and a runtime error bridge to Jarvis Canvas's 1-tap Auto-Fix console.
    */
   static String buildSandboxedPreviewDoc(String rawHtml) {
     String html = rawHtml == null ? "" : rawHtml.trim();
     String localThreeUrl = ORIGIN + "/assets/canvas-three.js";
     String localPhysicsUrl = ORIGIN + "/assets/canvas-physics.js";
-    // Redirect any external Three.js CDN <script> tag to our bundled offline Three.js r180 engine.
+    String localRapierUrl = ORIGIN + "/assets/canvas-rapier.js";
+    String localToneUrl = ORIGIN + "/assets/canvas-tone.js";
+    // Redirect external Three.js, Rapier3D, and Tone.js CDN <script> tags to our bundled offline engines.
     html = html.replaceAll(
       "(?is)<script\\b[^>]*\\bsrc\\s*=\\s*[\"']https?://[^\"']*three(?:\\.min|\\.module|\\.cjs|\\.core)?[^\"']*\\.js[^\"']*[\"'][^>]*>\\s*</script>",
       "<script src=\"" + localThreeUrl + "\"></script>"
     );
-    boolean usesThree = html.contains("THREE.") || html.contains("new THREE") || html.contains("window.THREE");
+    html = html.replaceAll(
+      "(?is)<script\\b[^>]*\\bsrc\\s*=\\s*[\"']https?://[^\"']*rapier[^\"']*\\.js[^\"']*[\"'][^>]*>\\s*</script>",
+      "<script src=\"" + localRapierUrl + "\"></script>"
+    );
+    html = html.replaceAll(
+      "(?is)<script\\b[^>]*\\bsrc\\s*=\\s*[\"']https?://[^\"']*tone(?:\\.min)?[^\"']*\\.js[^\"']*[\"'][^>]*>\\s*</script>",
+      "<script src=\"" + localToneUrl + "\"></script>"
+    );
+    boolean usesThree = html.contains("THREE.") || html.contains("new THREE") || html.contains("window.THREE") || html.contains("OrbitControls");
     boolean hasLocalThree = html.contains(localThreeUrl);
     String threeTag = (usesThree && !hasLocalThree)
       ? "<script src=\"" + localThreeUrl + "\"></script>"
@@ -461,6 +553,16 @@ public class MainActivity extends Activity {
     boolean hasLocalPhysics = html.contains(localPhysicsUrl);
     String physicsTag = (usesPhysics && !hasLocalPhysics)
       ? "<script src=\"" + localPhysicsUrl + "\"></script>"
+      : "";
+    boolean usesRapier = html.contains("RAPIER.") || html.contains("window.RAPIER");
+    boolean hasLocalRapier = html.contains(localRapierUrl);
+    String rapierTag = (usesRapier && !hasLocalRapier)
+      ? "<script src=\"" + localRapierUrl + "\"></script>"
+      : "";
+    boolean usesTone = html.contains("Tone.") || html.contains("new Tone") || html.contains("window.Tone");
+    boolean hasLocalTone = html.contains(localToneUrl);
+    String toneTag = (usesTone && !hasLocalTone)
+      ? "<script src=\"" + localToneUrl + "\"></script>"
       : "";
     String shim = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">"
       + "<style>html,body{touch-action:manipulation;-webkit-tap-highlight-color:transparent;}button{touch-action:manipulation;}</style>"
@@ -473,7 +575,7 @@ public class MainActivity extends Activity {
       + "['log','warn','error'].forEach(function(lv){var orig=console[lv];console[lv]=function(){try{var parts=[];for(var i=0;i<arguments.length;i++){var a=arguments[i];parts.push(typeof a==='object'&&a!==null?(function(o){try{return JSON.stringify(o);}catch(_){return String(o);}})(a):String(a));}post({type:'jarvis-canvas-console',level:lv,text:parts.join(' ').slice(0,300)});}catch(_){}if(orig){try{orig.apply(console,arguments);}catch(_){}}};});"
       + "var fc=0,ft=performance.now();function fpsTick(now){fc++;if(now-ft>=700){var fps=Math.round((fc*1000)/(now-ft));post({type:'jarvis-canvas-fps',fps:fps});fc=0;ft=now;}requestAnimationFrame(fpsTick);}requestAnimationFrame(fpsTick);"
       + "})();</script>"
-      + threeTag + physicsTag;
+      + threeTag + physicsTag + rapierTag + toneTag;
     String low = html.toLowerCase(Locale.ROOT);
     if (!low.contains("<html") && !low.contains("<!doctype")) {
       return "<!doctype html><html><head><meta charset=\"UTF-8\">" + shim
@@ -593,7 +695,8 @@ public class MainActivity extends Activity {
       "pendingTasks", AiTaskStore.get(this).pendingCount(),
       "floatingControlsAllowed", Settings.canDrawOverlays(this), "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"),
       "permissions", permissions, "memory", memoryArray(), "vault", KnowledgeVaultStore.all(this),
-      "wifiVault", WifiVaultStore.listMetadata(this));
+      "wifiVault", WifiVaultStore.listMetadata(this),
+      "mcpServers", McpClientManager.listSafeMetadata(this));
     try {
       value.put("pro", json("wakeWord", JarvisPrefs.wakeWord(this), "wakeStatus", WakeWordService.lastStatus,
         "busyMode", JarvisPrefs.busyMode(this), "busyAutoReply", JarvisPrefs.busyAutoReply(this),
@@ -765,7 +868,7 @@ public class MainActivity extends Activity {
       runOnUiThread(()->{
         String act="";
         try{act=new JSONObject(args).optString("action","");}catch(JSONException ignored){}
-        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen","research_knowledge","read_screen","screen_action","open_canvas","vault_save","vault_query","vault_update","proactive_control","mute_voice").contains(act);
+        boolean bgSafe=Arrays.asList("device_status","get_weather","daily_briefing","read_notifications","clear_notifications","read_calendar","set_reminder","list_reminders","cancel_reminder","save_note","list_notes","delete_note","set_flashlight","set_volume","media_control","set_busy_mode","reply_notification","ring_phone","sim_info","list_apps","copy_text","lock_screen","research_knowledge","read_screen","screen_action","open_canvas","vault_save","vault_query","vault_update","proactive_control","mute_voice","mcp_tool").contains(act);
         if(!foreground&&!LiveVoiceService.running&&!LiveVoiceService.overlayVisible&&!(allowBackgroundLive&&bgSafe)){emit(json("type","mobile-action-result","id",id,"result",json("status","permission_required","message","Bring Vishal Jarvis back to the front, or allow Floating controls in Settings → Permissions, so it can switch apps for you.")));return;}
         if(isFinishing()){emit(json("type","mobile-action-result","id",id,"result",json("status","unavailable","message","Vishal Jarvis is closing. Open it again and repeat the request.")));return;}
         if(!foreground&&"send_message".equals(act)){
@@ -965,6 +1068,58 @@ public class MainActivity extends Activity {
     @JavascriptInterface public String stageCanvasHtml(String html) {
       if (html == null || html.trim().isEmpty() || html.length() > 160000) return "";
       return MainActivity.this.stageCanvasHtml(html);
+    }
+    @JavascriptInterface public String stageCanvasPython(String code) {
+      if (code == null || code.trim().isEmpty() || code.length() > 80000) return "";
+      return MainActivity.this.stageCanvasPython(code);
+    }
+    @JavascriptInterface public void openMapLibre(String place) {
+      runOnUiThread(() -> {
+        try {
+          startActivity(MapLibreActivity.createIntent(MainActivity.this, place == null ? "" : place.trim(), Double.NaN, Double.NaN, 13.5, 48.0));
+        } catch (RuntimeException ignored) {
+          error("map", "Could not open 3D Map.", null);
+        }
+      });
+    }
+    @JavascriptInterface public String saveMcpServer(String rawJson) {
+      try {
+        JSONObject req = new JSONObject(rawJson == null ? "{}" : rawJson);
+        String name = req.optString("name", "").trim();
+        String url = req.optString("url", "").trim();
+        String token = req.optString("token", "").trim();
+        JSONObject saved = McpClientManager.saveServer(MainActivity.this, name, url, token);
+        String msg = "MCP server “" + saved.optString("name") + "” saved securely.";
+        emit(json("type", "mcp-servers", "status", "saved", "state", state(), "message", msg));
+        return json("ok", true, "server", saved, "message", msg).toString();
+      } catch (Exception e) {
+        String msg = e.getMessage() == null ? "Could not save MCP server." : e.getMessage();
+        emit(json("type", "mcp-servers", "status", "rejected", "state", state(), "message", msg));
+        return json("ok", false, "message", msg).toString();
+      }
+    }
+    @JavascriptInterface public void deleteMcpServer(String idOrName) {
+      boolean removed = McpClientManager.removeServer(MainActivity.this, idOrName);
+      emit(json("type", "mcp-servers", "status", removed ? "deleted" : "unchanged", "state", state(),
+        "message", removed ? "MCP server removed." : "Server already removed."));
+    }
+    @JavascriptInterface public void discoverMcpTools(String idOrName) {
+      settingsNetwork.execute(() -> {
+        JSONObject res = McpClientManager.discoverTools(MainActivity.this, idOrName);
+        emit(json("type", "mcp-tools", "result", res, "state", state()));
+      });
+    }
+    @JavascriptInterface public void callMcpTool(String rawJson) {
+      settingsNetwork.execute(() -> {
+        try {
+          JSONObject req = new JSONObject(rawJson == null ? "{}" : rawJson);
+          JSONObject res = McpClientManager.callTool(MainActivity.this,
+            req.optString("server", ""), req.optString("tool", ""), req.optString("arguments", "{}"));
+          emit(json("type", "mcp-call-result", "result", res));
+        } catch (Exception e) {
+          emit(json("type", "mcp-call-result", "result", json("ok", false, "message", "Invalid MCP call payload.")));
+        }
+      });
     }
     @JavascriptInterface public void exportCanvasHtml(String title, String html) {
       if (html == null || html.trim().isEmpty() || html.length() > 160000) return;
@@ -1428,7 +1583,7 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR WEBSITES, 3D GAMES, 2D PHYSICS, CODING & MATH GRAPHS: Whenever the user asks you to build a website, web app, 2D game, or 3D game, ALWAYS call mobile_action(action='open_canvas', kind='html', title=..., text=<COMPLETE agency-grade single-file HTML5>) — offline Three.js r180 (`window.THREE`) is pre-bundled at `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` for real WebGL 3D games and offline 2D rigid-body physics (`window.JarvisPhysics`) is pre-bundled at `<script src=\"https://appassets.androidplatform.net/assets/canvas-physics.js\"></script>`! When the user asks to graph or plot a math equation/function (e.g. y = sin(x), x^2 - 4x + 3), call mobile_action(action='open_canvas', kind='graph', title=..., items='[\"x^2 - 4x + 3\"]') for an instant interactive zoomable graph! For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE, self-audited, bug-free text/code into `text` — NEVER shorten it! Keep only your spoken confirmation brief. For math problems, solve fast with verified steps and exact arithmetic. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen (স্ক্রিনে কী আছে / স্ক্রিন পড়ো / এটা কী দেখাচ্ছে / read my screen / what's on my screen), ALWAYS call mobile_action with action='read_screen' immediately and read/summarize the returned text or visual screen frame clearly. CRITICAL FOR TIME: Whenever the user asks what time it is right now (এখন বাজছে কটা / এখন কটা বাজে / টাইম কটা বাজে / সময় কত / what time is it), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock — NEVER guess or read the stale session-start time. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo). If the user asks to go to the Home screen (হোম স্ক্রিনে চলে আসো / go to home screen), call open_settings_panel with panel='home'. If the user asks to lock the phone (Lock my phone / ফোন লক করো / স্ক্রিন লক করো / ফোন বন্ধ করো), call mobile_action with action='lock_screen'."));
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR WEBSITES, 3D PHYSICS GAMES, MUSIC SYNTH, PYTHON, DIAGRAMS, MATH & 3D MAPS: For websites, 2D/3D games, or music synthesizers, call mobile_action(action='open_canvas', kind='html', title=..., text=<complete single-file HTML5>) using pre-bundled offline Three.js + OrbitControls (canvas-three.js), Rapier 3D physics (canvas-rapier.js `window.RAPIER`), 2D physics (canvas-physics.js `window.JarvisPhysics`), or Tone.js synth (canvas-tone.js `window.Tone`). For runnable Python call open_canvas(kind='python'), for Mermaid flowcharts/mindmaps call open_canvas(kind='diagram'), for KaTeX LaTeX formulas call open_canvas(kind='math'), for interactive graphs call open_canvas(kind='graph'), for native 3D vector maps call open_map(destination=...), and for external MCP server tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE, self-audited, bug-free text/code into `text` — NEVER shorten it! Keep only your spoken confirmation brief. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
