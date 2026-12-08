@@ -45,23 +45,8 @@ jobs:
           npm run typecheck
           npm test
 
-      - name: Prepare signing key
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=vishaljarvis" >> "$GITHUB_ENV"
-            echo "Using the repository signing key (updates install over older builds)."
-          else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret. A temporary key is used, so uninstall the old app before installing this build."
-          fi
-
-      - name: Build APK
-        run: bash scripts/build-android.sh
+      - name: Build and test Android APK
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
 
       - name: Read version
         id: version
@@ -70,17 +55,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Vishal-Jarvis-${{ steps.version.outputs.name }}-APK
-          path: artifacts/android/*.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
 
       - name: Publish GitHub release
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ steps.version.outputs.name }}-build${{ github.run_number }}"
-          gh release create "$TAG" artifacts/android/*.apk \
+          gh release create "$TAG" app/build/outputs/apk/debug/*.apk \
             --title "Vishal Jarvis ${{ steps.version.outputs.name }} (build ${{ github.run_number }})" \
             --notes "Automatic APK build from commit ${GITHUB_SHA::7}. Download the .apk below and install it on your Android phone." \
             --latest
