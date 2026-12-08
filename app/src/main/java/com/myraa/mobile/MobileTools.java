@@ -120,7 +120,7 @@ public final class MobileTools {
           .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
           .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification").put("lock_screen")
           .put("research_knowledge").put("read_screen").put("install_app")
-          .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control").put("mute_voice"),
+          .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control").put("mute_voice").put("wifi_vault"),
           "description", "Which Android action to perform."),
         "app", json("type", "STRING", "description", "For install_app: the name of the app to download/install from Google Play Store (e.g. Instagram, Spotify, Telegram, Flipkart). For send_message: whatsapp (default if user didn't specify), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: spotify, youtube_music, youtube, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise."),
         "url", json("type", "STRING", "description", "A complete https:// page address explicitly given or implied by the user. Used by open_url (to launch browser) or read_screen (to read and summarize a webpage internally without opening a browser)."),
@@ -174,8 +174,8 @@ public final class MobileTools {
           "description", "For vault_save / vault_query / vault_update: record status."),
         "vaultId", json("type", "STRING", "description", "For vault_update: the id (e.g. v-abc1234) returned by vault_query."),
         "delete", json("type", "BOOLEAN", "description", "For vault_update: true deletes the vault record permanently."),
-        "mode", json("type", "STRING", "enum", new JSONArray().put("status").put("toggle"),
-          "description", "For proactive_control: 'status' returns battery, urgent messages, reminders & open vault items; 'toggle' turns Proactive Brain on/off.")
+        "mode", json("type", "STRING", "enum", new JSONArray().put("status").put("toggle").put("save").put("show").put("connect").put("list").put("delete").put("settings"),
+          "description", "For proactive_control: 'status' or 'toggle'. For wifi_vault: 'save' (store Wi-Fi SSID in title & password in text into hardware-encrypted Android Keystore vault), 'show' (biometric-unlocked local display on screen), 'connect' (1-tap Android Wi-Fi reconnect), 'list' (open Wi-Fi Vault), 'delete', or 'settings' (open Android Wi-Fi settings to view already-connected Wi-Fi via Share QR).")
       ),
       new String[] { "action" });
     tools.put(action);
@@ -242,6 +242,7 @@ public final class MobileTools {
     prompt.append("3. SUPER-MEMORY KNOWLEDGE VAULT (vault_save, vault_query, vault_update): Use the Vault for structured personal tracking—money lent/borrowed/spent (category='finance', person, amount, direction='lent'|'borrowed'|'spent'|'received'), study chapters/syllabus progress (category='study'), promises/commitments (category='promises'), people details (category='people'), and important dates (category='dates'). Whenever the user asks 'গত মাসে কাকে কত টাকা দিয়েছিলাম?' or 'ফিজিক্সের কোন চ্যাপ্টার বাকি?', ALWAYS call vault_query first and report exact numbers and items!\n");
     prompt.append("4. PROACTIVE BRAIN (proactive_control): Call action='proactive_control' with mode='status' when the user asks for urgent updates/situational check, or mode='toggle' with enabled=true/false when they ask to turn Proactive Mode on or off.\n");
     prompt.append("5. VOICE MUTE (mute_voice): When the user says 'mute', 'mute yourself', 'মিউট করো', 'মিউট', or 'নিজেকে মিউট করো', IMMEDIATELY call action='mute_voice' with enabled=true to mute the live microphone right away.\n");
+    prompt.append("6. HARDWARE-ENCRYPTED WI-FI PASSWORD VAULT & 1-TAP RECONNECT (wifi_vault): NEVER store Wi-Fi passwords in plain Memory or Knowledge Vault — ALWAYS use action='wifi_vault'! Save a Wi-Fi network with mode='save', title=<SSID>, text=<password>, label=<Home/Office>. Show a saved Wi-Fi password safely on-screen (after fingerprint/PIN lock, never spoken aloud) with mode='show', query=<SSID or label>. Reconnect a saved Wi-Fi with mode='connect', query=<SSID or label>. Open the Wi-Fi Vault sheet with mode='list'. If the user forgot a password that was NEVER saved in Jarvis before, explain honestly that Android blocks third-party apps from reading system-saved Wi-Fi passwords and call mode='settings' so they can view it via Phone Wi-Fi Settings → Share (QR) and save it in Jarvis Wi-Fi Vault.\n");
     prompt.append("\n## Hard limits\n");
     prompt.append("Wi-Fi, Bluetooth, mobile data and similar switches open as system panels because Android forbids apps from changing them silently. ");
     prompt.append("When asked to read what is on screen, use action='read_screen' (which uses the Accessibility service if enabled). You cannot read arbitrary closed device files. ");
@@ -283,6 +284,7 @@ public final class MobileTools {
     prompt.append("- Autopilot (multi-step app control): screen_action(operation='inspect'|'tap'|'type'|'scroll_down'|'scroll_up'|'back'|'stop', target, text, elementIndex). Never bypass payment/delete confirmation_required.\n");
     prompt.append("- Live Interactive HUD Canvas: open_canvas(kind='code'|'html'|'graph'|'flashcards'|'quiz'|'chart', title, language, text, items) for runnable HTML/3D/2D-physics previews, interactive math graphs, syntax-highlighted code, flashcards, MCQ quizzes, or charts.\n");
     prompt.append("- Super-Memory Vault (finance/study/people/promises/dates): vault_save(category,title,text,person,amount,direction), vault_query(query,category,person,status), vault_update(vaultId,status,delete). Proactive digest/toggle: proactive_control(mode='status'|'toggle', enabled).\n");
+    prompt.append("- Encrypted Wi-Fi Password Vault & Reconnect: wifi_vault(mode='save'|'show'|'connect'|'list'|'delete'|'settings', title=<SSID>, text=<password>, label=<Home/Office>, query=<SSID>). Never store Wi-Fi passwords in remember_fact; always use wifi_vault.\n");
     prompt.append("- Save durable personal facts proactively with remember_fact(fact).\n");
     prompt.append("## Master Writing, Email & Self-Verified Coding\n");
     prompt.append("- WRITING & EMAILS: When asked to write an essay, biography, article, letter, or formal Gmail (e.g. on Dr. B. R. Ambedkar) and send via WhatsApp/SMS or copy/save, write a comprehensive, well-structured piece (250–600 words with Title/Subject, organized paragraphs, accurate facts, proper sign-off) and put the ENTIRE complete text into send_message's `text` parameter — NEVER shorten it to 1–2 sentences! Keep only your spoken confirmation short.\n");
@@ -354,7 +356,7 @@ public final class MobileTools {
       .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
       .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification").put("lock_screen")
       .put("research_knowledge").put("read_screen").put("install_app")
-      .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control").put("mute_voice");
+      .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control").put("mute_voice").put("wifi_vault");
     JSONObject props = json(
       "action", json("type", "string", "enum", actions, "description", "Android action to run."),
       "app", json("type", "string", "description", "App name (open_app/install_app), chat app (whatsapp/sms/telegram/instagram/messenger), or player (spotify/youtube_music/youtube)."),
@@ -401,7 +403,7 @@ public final class MobileTools {
       "status", json("type", "string", "description", "Vault status: open, done, settled, all."),
       "vaultId", json("type", "string", "description", "Vault record id for vault_update."),
       "delete", json("type", "boolean", "description", "True to delete record in vault_update."),
-      "mode", json("type", "string", "description", "For proactive_control: status or toggle.")
+      "mode", json("type", "string", "description", "proactive_control: status|toggle. wifi_vault: save|show|connect|list|delete|settings.")
     );
     try {
       tools.put(new JSONObject().put("type", "function").put("function", json(

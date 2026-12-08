@@ -192,6 +192,16 @@ public class MainActivity extends Activity {
       }
     });
     mobileActions=new MobileActions(this,(id,result)->{
+      JSONObject localWifiReveal=null;
+      if(result!=null&&"wifi_revealed".equals(result.optString("status",""))&&result.optJSONObject("data")!=null){
+        JSONObject rawReveal=result.optJSONObject("data");
+        try{
+          localWifiReveal=new JSONObject(rawReveal.toString());
+          // CRITICAL SECURITY: strip plaintext Wi-Fi password & QR secret before returning tool result to any cloud LLM
+          rawReveal.remove("password");
+          rawReveal.remove("qrString");
+        }catch(Exception ignored){}
+      }
       ActionWaiter waiter=actionWaiters.remove(id);
       if(waiter!=null)waiter.complete(result);
       emit(json("type","mobile-action-result","id",id,"result",result));
@@ -203,6 +213,12 @@ public class MainActivity extends Activity {
             try{canvasData.put("previewUrl",stageCanvasHtml(canvasData.optString("content")));}catch(Exception ignored){}
           }
           emit(json("type","canvas","payload",canvasData));
+        }else if("wifi_revealed".equals(st)&&localWifiReveal!=null){
+          emit(json("type","wifi-revealed","entry",localWifiReveal,"state",state()));
+        }else if("wifi_vault_opened".equals(st)){
+          emit(json("type","wifi-vault-open","state",state(),"message",result.optString("message","")));
+        }else if("wifi_vault_updated".equals(st)){
+          emit(json("type","wifi-vault","status",st,"state",state(),"message",result.optString("message","")));
         }else if("voice_muted".equals(st)&&result.optJSONObject("data")!=null){
           setLivePaused(result.optJSONObject("data").optBoolean("muted",true));
         }else if("vault_saved".equals(st)||"vault_updated".equals(st)||"proactive_changed".equals(st)){
@@ -576,7 +592,8 @@ public class MainActivity extends Activity {
       "safeGraphics", safeGraphics,
       "pendingTasks", AiTaskStore.get(this).pendingCount(),
       "floatingControlsAllowed", Settings.canDrawOverlays(this), "liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview"),
-      "permissions", permissions, "memory", memoryArray(), "vault", KnowledgeVaultStore.all(this));
+      "permissions", permissions, "memory", memoryArray(), "vault", KnowledgeVaultStore.all(this),
+      "wifiVault", WifiVaultStore.listMetadata(this));
     try {
       value.put("pro", json("wakeWord", JarvisPrefs.wakeWord(this), "wakeStatus", WakeWordService.lastStatus,
         "busyMode", JarvisPrefs.busyMode(this), "busyAutoReply", JarvisPrefs.busyAutoReply(this),
@@ -833,6 +850,75 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void setProactiveMode(boolean enabled) {
       prefs.edit().putBoolean(JarvisPrefs.PROACTIVE_MODE, enabled).apply();
       emit(json("type", "state", "state", state()));
+    }
+    @JavascriptInterface public String saveWifiNetwork(String rawJson) {
+      try {
+        JSONObject req = new JSONObject(rawJson == null ? "{}" : rawJson);
+        String qrText = req.optString("qrText", "").trim();
+        String ssid = req.optString("ssid", "").trim();
+        String password = req.optString("password", "");
+        String security = req.optString("security", "WPA2");
+        String label = req.optString("label", "").trim();
+        if (!qrText.isEmpty()) {
+          JSONObject parsed = WifiVaultStore.parseWifiQr(qrText);
+          if (parsed == null) {
+            String msg = "সঠিক Wi-Fi QR টেক্সট দাও (যেমন WIFI:T:WPA;S:MyWifi;P:MyPass;;)।";
+            emit(json("type", "wifi-vault", "status", "rejected", "state", state(), "message", msg));
+            return json("ok", false, "message", msg).toString();
+          }
+          ssid = parsed.optString("ssid", ssid);
+          password = parsed.optString("password", password);
+          security = parsed.optString("security", security);
+        }
+        JSONObject saved = WifiVaultStore.save(MainActivity.this, ssid, password, security, label);
+        String msg = "“" + saved.optString("ssid") + "” Wi-Fi Vault-এ নিরাপদে সেভ হয়েছে।";
+        emit(json("type", "wifi-vault", "status", "wifi_vault_updated", "state", state(), "message", msg));
+        return json("ok", true, "network", saved, "message", msg).toString();
+      } catch (Exception e) {
+        String msg = e.getMessage() == null ? "Wi-Fi সেভ করা যায়নি।" : e.getMessage();
+        emit(json("type", "wifi-vault", "status", "rejected", "state", state(), "message", msg));
+        return json("ok", false, "message", msg).toString();
+      }
+    }
+    @JavascriptInterface public void revealWifiPassword(String idOrSsid) {
+      runOnUiThread(() -> {
+        WifiVaultStore.WifiEntry entry = WifiVaultStore.find(MainActivity.this, idOrSsid);
+        if (entry == null) {
+          emit(json("type", "wifi-vault", "status", "not_found", "state", state(), "message", "ওই Wi-Fi নেটওয়ার্কটি পাওয়া যায়নি।"));
+          return;
+        }
+        SecureGate.ask(MainActivity.this, "Unlock Wi-Fi password for " + entry.ssid, new SecureGate.Done() {
+          @Override public void allowed() {
+            try {
+              emit(json("type", "wifi-revealed", "entry", entry.toRevealedJson(), "state", state()));
+            } catch (Exception ignored) {
+              emit(json("type", "wifi-vault", "status", "failed", "state", state(), "message", "পাসওয়ার্ড ডিক্রিপ্ট করা যায়নি।"));
+            }
+          }
+          @Override public void denied(String message) {
+            emit(json("type", "wifi-vault", "status", "denied", "state", state(), "message", "স্ক্রিন লক / ফিঙ্গারপ্রিন্ট যাচাই করা হয়নি।"));
+          }
+        });
+      });
+    }
+    @JavascriptInterface public void connectWifiNetwork(String idOrSsid) {
+      runOnUiThread(() -> {
+        WifiVaultStore.WifiEntry entry = WifiVaultStore.find(MainActivity.this, idOrSsid);
+        try {
+          JSONObject res = WifiVaultStore.connectNetwork(MainActivity.this, entry);
+          emit(json("type", "wifi-vault", "status", res.optString("status", "wifi_connecting"), "state", state(), "message", res.optString("message", "")));
+        } catch (Exception e) {
+          emit(json("type", "wifi-vault", "status", "failed", "state", state(), "message", "Wi-Fi রিকানেক্ট করা যায়নি।"));
+        }
+      });
+    }
+    @JavascriptInterface public void deleteWifiNetwork(String idOrSsid) {
+      boolean removed = WifiVaultStore.remove(MainActivity.this, idOrSsid);
+      emit(json("type", "wifi-vault", "status", removed ? "wifi_vault_updated" : "unchanged", "state", state(),
+        "message", removed ? "Wi-Fi নেটওয়ার্কটি মুছে ফেলা হয়েছে।" : "নেটওয়ার্কটি আগেই মুছে গেছে।"));
+    }
+    @JavascriptInterface public void openSystemWifiSettings() {
+      runOnUiThread(() -> WifiVaultStore.openSystemWifiSettings(MainActivity.this));
     }
     @JavascriptInterface public void copyText(String text) {
       String body = text == null ? "" : text;

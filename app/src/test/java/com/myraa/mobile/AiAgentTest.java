@@ -50,7 +50,7 @@ public class AiAgentTest {
     assertEquals("object", params.getString("type"));
     org.json.JSONObject actionProp = params.getJSONObject("properties").getJSONObject("action");
     assertEquals("string", actionProp.getString("type"));
-    assertEquals(49, actionProp.getJSONArray("enum").length());
+    assertEquals(50, actionProp.getJSONArray("enum").length());
   }
   @Test public void resolvesPlayStorePackagesAndMusicPlayersAcrossBengaliAndEnglish() {
     assertEquals("com.instagram.android", MobileActions.resolvePlayPackage("Instagram"));
@@ -177,7 +177,7 @@ public class AiAgentTest {
       .getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
     org.json.JSONArray compactEnum = compactTools.getJSONObject(0).getJSONObject("function")
       .getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
-    assertEquals(49, fullEnum.length());
+    assertEquals(50, fullEnum.length());
     assertEquals(fullEnum.length(), compactEnum.length());
     java.util.Set<String> fullSet = new java.util.HashSet<>();
     java.util.Set<String> compactSet = new java.util.HashSet<>();
@@ -200,6 +200,7 @@ public class AiAgentTest {
     assertTrue(fullSet.contains("vault_update"));
     assertTrue(fullSet.contains("proactive_control"));
     assertTrue(fullSet.contains("mute_voice"));
+    assertTrue(fullSet.contains("wifi_vault"));
     assertEquals("live_voice_call_v2", LiveVoiceService.CHANNEL_ID);
     assertEquals("V Jarvis Voice", LiveVoiceService.PILL_TITLE);
     assertEquals("Jarvis", LiveVoiceService.BRAND_SUBTITLE);
@@ -387,5 +388,48 @@ public class AiAgentTest {
     assertTrue(physicsDoc.contains("https://appassets.androidplatform.net/assets/canvas-physics.js"));
     assertTrue(physicsDoc.contains("jarvis-canvas-console"));
     assertTrue(physicsDoc.contains("jarvis-canvas-fps"));
+  }
+
+  @Test public void wifiVaultValidatesCredentialsStripsSecretsAndParsesQr() throws Exception {
+    WifiVaultStore.WifiEntry wpa2 = WifiVaultStore.validateAndBuild(null, "Airtel_Home_5G", "MySecret#2026", "WPA2", "Home");
+    assertEquals("Airtel_Home_5G", wpa2.ssid);
+    assertEquals("WPA2", wpa2.security);
+    assertEquals("Home", wpa2.label);
+    assertTrue(wpa2.id.startsWith("wifi-"));
+
+    // Safe metadata MUST NEVER expose password or qrString
+    org.json.JSONObject safe = wpa2.toSafeMetadata();
+    assertFalse(safe.has("password"));
+    assertFalse(safe.has("qrString"));
+    assertTrue(safe.getBoolean("hasPassword"));
+    assertEquals("Airtel_Home_5G", safe.getString("ssid"));
+
+    // Revealed JSON includes password and valid QR string
+    org.json.JSONObject revealed = wpa2.toRevealedJson();
+    assertEquals("MySecret#2026", revealed.getString("password"));
+    assertTrue(revealed.getString("qrString").startsWith("WIFI:T:WPA;S:Airtel_Home_5G;"));
+
+    // Open Wi-Fi allows empty password
+    WifiVaultStore.WifiEntry open = WifiVaultStore.validateAndBuild(null, "CafeGuest", "", "OPEN", "Cafe");
+    assertEquals("OPEN", open.security);
+    assertEquals("", open.password);
+
+    // Rejects blank SSID and short WPA2 password
+    try {
+      WifiVaultStore.validateAndBuild(null, "   ", "12345678", "WPA2", "");
+      fail("Expected blank SSID to throw");
+    } catch (IllegalArgumentException expected) {}
+    try {
+      WifiVaultStore.validateAndBuild(null, "MyWifi", "1234", "WPA2", "");
+      fail("Expected short WPA2 password to throw");
+    } catch (IllegalArgumentException expected) {}
+
+    // QR round-trip with escaped special characters (; and :)
+    String qr = WifiVaultStore.buildWifiQrString("Home;5G:Net", "Pass;12:34", "WPA3");
+    org.json.JSONObject parsed = WifiVaultStore.parseWifiQr(qr);
+    assertNotNull(parsed);
+    assertEquals("Home;5G:Net", parsed.getString("ssid"));
+    assertEquals("Pass;12:34", parsed.getString("password"));
+    assertEquals("WPA3", parsed.getString("security"));
   }
 }

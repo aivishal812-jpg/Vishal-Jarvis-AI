@@ -12,12 +12,18 @@ interface VaultItem {
   id: string; category: string; title: string; detail?: string; person?: string;
   amount?: number; direction?: string; status?: string; tags?: string; at?: number;
 }
+interface WifiNetworkMeta {
+  id: string; ssid: string; security: string; label?: string; hasPassword?: boolean; updatedAt?: number;
+}
+interface RevealedWifi {
+  id: string; ssid: string; password: string; security: string; label?: string; qrString?: string;
+}
 interface PermissionState { microphone: boolean; contacts: boolean; camera: boolean; notifications: boolean; overlay: boolean; phone?: boolean; sms?: boolean; accessibility?: boolean }
 interface Turn { role: string; text: string; at?: number }
 interface AppState {
   history: Turn[]; model: string; provider?: string; liveModel?: string; quality: string; language: string;
   keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
-  ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; permissions?: PermissionState;
+  ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; wifiVault?: WifiNetworkMeta[]; permissions?: PermissionState;
   textScale?: number; voiceVolume?: number; safeGraphics?: boolean; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
   lastFailedTask?: {id: string; text: string; message: string};
   pro?: {
@@ -34,6 +40,8 @@ interface Bridge {
   openFloatingSettings(): void; cancelMobileAction(id: string): void; rememberFact(text: string): string;
   deleteFact(id: string): void; clearMemory(): void; copyText(text: string): void; shareText(text: string): void;
   saveVaultItem?(json: string): string; deleteVaultItem?(id: string): void; toggleVaultStatus?(id: string, status: string): void;
+  saveWifiNetwork?(json: string): string; revealWifiPassword?(idOrSsid: string): void;
+  connectWifiNetwork?(idOrSsid: string): void; deleteWifiNetwork?(idOrSsid: string): void; openSystemWifiSettings?(): void;
   setProactiveMode?(enabled: boolean): void;
   requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
@@ -63,6 +71,8 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let proactiveTimer: ReturnType<typeof setTimeout> | undefined;
 let activeVaultTab = 'all';
 let canvasHud: JarvisCanvas | null = null;
+let revealedWifi: RevealedWifi | null = null;
+let revealedWifiTimer: ReturnType<typeof setTimeout> | undefined;
 
 const actionRequests = new Map<string, { resolve: (result: any) => void; timer: ReturnType<typeof setTimeout> }>();
 
@@ -102,6 +112,7 @@ function stopVoice() {
 const MENU_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="8" x2="20" y2="8"/><line x1="4" y1="16" x2="15" y2="16"/></svg>`;
 const MEMORY_RING_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="10" r="3"/><path d="M6.8 18.4c1.2-2.2 3.1-3.4 5.2-3.4s4 1.2 5.2 3.4"/></svg>`;
 const STUDIO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="14" y1="5" x2="10" y2="19"/></svg>`;
+const WIFI_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>`;
 
 const GLASS_WAVE_SVG = `
   <div class="glass-wave-bg" aria-hidden="true">
@@ -208,6 +219,20 @@ app.innerHTML = `
             <span id="studio-count-inline" class="memory-inline-count">0</span>
           </span>
           <i id="studio-badge" class="drawer-badge">0</i>
+        </button>
+      </div>
+
+      <div class="drawer-group">
+        <div class="drawer-row-head">
+          ${WIFI_ICON}
+          <span>Wi-Fi Vault</span>
+        </div>
+        <button id="wifi-button" class="drawer-memory-btn" aria-label="Open Encrypted Wi-Fi Vault">
+          <span class="memory-orb-left">
+            <span class="memory-orb-ring" aria-hidden="true">${WIFI_ICON}</span>
+            <span id="wifi-count-inline" class="memory-inline-count">0</span>
+          </span>
+          <i id="wifi-badge" class="drawer-badge">0</i>
         </button>
       </div>
 
@@ -354,6 +379,39 @@ app.innerHTML = `
     </div>
     <div class="studio-section-title">Saved Projects <span id="studio-total-pill" class="pill">0</span></div>
     <ul id="studio-project-list" class="studio-project-list"></ul>
+  </dialog>
+
+  <dialog id="wifi-dialog" aria-label="Encrypted Wi-Fi Vault">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <form method="dialog" class="dialog-heading"><h2>Wi-Fi Vault</h2><button aria-label="Close Wi-Fi Vault" value="close">${ICONS.close}</button></form>
+    <div class="wifi-help-card">
+      <p class="muted"><strong>Forgot your current Wi-Fi password?</strong> Android blocks apps from reading old system passwords directly. If your phone is connected right now, open Wi-Fi Settings → tap your network → tap <strong>Share (QR)</strong> to view it once, then save it here for 1-tap reconnect.</p>
+      <button type="button" id="wifi-open-settings" class="wifi-settings-btn">Open Phone Wi-Fi Settings</button>
+    </div>
+    <div class="wifi-form">
+      <label>Wi-Fi Name (SSID)<input id="wifi-ssid" maxlength="32" autocomplete="off" placeholder="e.g. Airtel_Home_5G"></label>
+      <label>Wi-Fi Password
+        <div class="wifi-pass-row">
+          <input id="wifi-pass" type="password" maxlength="63" autocomplete="off" placeholder="8–63 characters (leave blank for Open Wi-Fi)">
+          <button type="button" id="wifi-pass-toggle" class="wifi-toggle-btn" aria-label="Show or hide typed password">Show</button>
+        </div>
+      </label>
+      <div class="wifi-meta-row">
+        <label>Security<select id="wifi-sec">
+          <option value="WPA2">WPA2 / WPA</option>
+          <option value="WPA3">WPA3 (SAE)</option>
+          <option value="OPEN">Open (No password)</option>
+        </select></label>
+        <label>Label (optional)<input id="wifi-label" maxlength="40" autocomplete="off" placeholder="Home, Office"></label>
+      </div>
+      <label>Or paste Android Share QR text<input id="wifi-qr" maxlength="260" autocomplete="off" placeholder="WIFI:T:WPA;S:MyWifi;P:MyPassword;;"></label>
+      <div class="button-row">
+        <button type="button" id="wifi-save-btn" class="primary">Save to Encrypted Vault</button>
+      </div>
+    </div>
+    <p id="wifi-status" class="muted" role="status" aria-live="polite"></p>
+    <div class="studio-section-title">Saved Wi-Fi Networks <span id="wifi-total-pill" class="pill">0</span></div>
+    <ul id="wifi-list" class="wifi-list"></ul>
   </dialog>
 
   <dialog id="canvas-dialog" aria-label="Jarvis Interactive Canvas">
@@ -593,6 +651,7 @@ function refreshSettings() {
   el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · com.myraa.mobile`.trim();
   refreshKeyStatus();
   renderMemory();
+  renderWifiVault();
   renderPermissions();
 }
 
@@ -707,6 +766,143 @@ function openStudio() {
   el<HTMLDialogElement>('studio-dialog').showModal();
 }
 
+function clearRevealedWifi(rerender = true) {
+  clearTimeout(revealedWifiTimer);
+  revealedWifiTimer = undefined;
+  revealedWifi = null;
+  if (rerender) renderWifiVault();
+}
+
+function renderWifiVault() {
+  const nets = state.wifiVault || [];
+  const count = String(nets.length);
+  const inline = document.getElementById('wifi-count-inline');
+  if (inline) inline.textContent = count;
+  const badge = document.getElementById('wifi-badge');
+  if (badge) badge.textContent = count;
+  const pill = document.getElementById('wifi-total-pill');
+  if (pill) pill.textContent = count;
+
+  const list = document.getElementById('wifi-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!nets.length) {
+    const empty = document.createElement('li');
+    empty.className = 'muted wifi-empty';
+    empty.textContent = 'No Wi-Fi saved yet. Add your Wi-Fi above (hardware-encrypted on this phone) to view it safely and reconnect in 1 tap.';
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const net of nets) {
+    const li = document.createElement('li');
+    li.className = 'wifi-card';
+
+    const top = document.createElement('div');
+    top.className = 'wifi-card-top';
+    const info = document.createElement('div');
+    info.className = 'wifi-card-info';
+    const badges = document.createElement('div');
+    badges.className = 'vault-item-top';
+    const secBadge = document.createElement('span');
+    secBadge.className = 'vault-cat-badge';
+    secBadge.textContent = net.security || 'WPA2';
+    badges.appendChild(secBadge);
+    if (net.label) {
+      const lbl = document.createElement('span');
+      lbl.className = 'pill';
+      lbl.textContent = net.label;
+      badges.appendChild(lbl);
+    }
+    const title = document.createElement('div');
+    title.className = 'vault-item-title';
+    title.textContent = net.ssid;
+    info.append(badges, title);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'studio-project-del';
+    delBtn.innerHTML = ICONS.close;
+    delBtn.setAttribute('aria-label', `Delete Wi-Fi ${net.ssid}`);
+    delBtn.onclick = () => {
+      if (!bridge?.deleteWifiNetwork) { toast('Wi-Fi Vault runs inside the Android app.'); return; }
+      if (confirm(`Remove "${net.ssid}" from Encrypted Wi-Fi Vault?`)) {
+        bridge.deleteWifiNetwork(net.id);
+      }
+    };
+    top.append(info, delBtn);
+
+    const isRevealed = !!revealedWifi && (revealedWifi.id === net.id || revealedWifi.ssid.toLowerCase() === net.ssid.toLowerCase());
+    const actions = document.createElement('div');
+    actions.className = 'wifi-card-actions';
+
+    const revealBtn = document.createElement('button');
+    revealBtn.type = 'button';
+    revealBtn.className = 'wifi-action-btn';
+    revealBtn.textContent = isRevealed ? 'Hide Password' : 'Unlock & Show';
+    revealBtn.onclick = () => {
+      if (isRevealed) { clearRevealedWifi(); return; }
+      if (!bridge?.revealWifiPassword) { toast('Biometric reveal runs inside the Android app.'); return; }
+      el('wifi-status').textContent = 'Confirm your fingerprint or screen lock to unlock password…';
+      bridge.revealWifiPassword(net.id);
+    };
+
+    const connectBtn = document.createElement('button');
+    connectBtn.type = 'button';
+    connectBtn.className = 'wifi-action-btn primary';
+    connectBtn.textContent = 'Reconnect';
+    connectBtn.onclick = () => {
+      if (!bridge?.connectWifiNetwork) { toast('Wi-Fi reconnect runs inside the Android app.'); return; }
+      vibe(12);
+      bridge.connectWifiNetwork(net.id);
+    };
+    actions.append(revealBtn, connectBtn);
+    li.append(top, actions);
+
+    if (isRevealed && revealedWifi) {
+      const box = document.createElement('div');
+      box.className = 'wifi-revealed-box';
+      const labelEl = document.createElement('div');
+      labelEl.className = 'wifi-revealed-label';
+      labelEl.textContent = revealedWifi.password ? 'Unlocked Password (auto-hides in 30s · local only)' : 'Open Wi-Fi (no password required)';
+      const passEl = document.createElement('code');
+      passEl.className = 'wifi-revealed-pass';
+      passEl.textContent = revealedWifi.password || '(Open network)';
+      const subActions = document.createElement('div');
+      subActions.className = 'wifi-revealed-actions';
+      if (revealedWifi.password) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'canvas-mini-btn';
+        copyBtn.textContent = 'Copy Password';
+        const secret = revealedWifi.password;
+        copyBtn.onclick = () => {
+          bridge?.copyText(secret);
+          toast('Wi-Fi password copied.', 1800);
+        };
+        subActions.appendChild(copyBtn);
+      }
+      const hideBtn = document.createElement('button');
+      hideBtn.type = 'button';
+      hideBtn.className = 'canvas-mini-btn';
+      hideBtn.textContent = 'Hide now';
+      hideBtn.onclick = () => clearRevealedWifi();
+      subActions.appendChild(hideBtn);
+      box.append(labelEl, passEl, subActions);
+      li.appendChild(box);
+    }
+
+    list.appendChild(li);
+  }
+}
+
+function openWifiVault() {
+  setDrawerOpen(false);
+  renderWifiVault();
+  const dlg = el<HTMLDialogElement>('wifi-dialog');
+  if (!dlg.open) dlg.showModal();
+}
+
 function remember(text: string) {
   const value = text.trim();
   if (value.length < 3) { el('memory-status').textContent = 'Write a little more so the fact is useful.'; return; }
@@ -800,8 +996,36 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'tool-result') {
     const result = event.result || {};
-    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'vault_saved', 'vault_updated', 'proactive_changed', 'voice_muted'].includes(result.status);
+    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'vault_saved', 'vault_updated', 'proactive_changed', 'voice_muted', 'wifi_connecting', 'wifi_revealed', 'wifi_vault_opened', 'wifi_vault_updated'].includes(result.status);
     if (!good && result.message) toast(result.message, 3400);
+    return;
+  }
+  if (event.type === 'wifi-revealed' && event.entry) {
+    if (event.state) state = event.state;
+    clearTimeout(revealedWifiTimer);
+    revealedWifi = event.entry as RevealedWifi;
+    revealedWifiTimer = setTimeout(() => clearRevealedWifi(), 30000);
+    vibe([10, 28, 10]);
+    openWifiVault();
+    renderWifiVault();
+    el('wifi-status').textContent = `Unlocked "${revealedWifi.ssid}". Auto-hides in 30 seconds.`;
+    return;
+  }
+  if (event.type === 'wifi-vault-open') {
+    if (event.state) state = event.state;
+    openWifiVault();
+    renderWifiVault();
+    if (event.message) el('wifi-status').textContent = String(event.message);
+    return;
+  }
+  if (event.type === 'wifi-vault') {
+    if (event.state) state = event.state;
+    if (event.status === 'deleted' || event.status === 'saved') clearRevealedWifi(false);
+    renderWifiVault();
+    if (event.message) {
+      el('wifi-status').textContent = String(event.message);
+      toast(String(event.message), 2800);
+    }
     return;
   }
   if (event.type === 'live-native') {
@@ -986,6 +1210,56 @@ el('drawer-backdrop').onclick = () => setDrawerOpen(false);
 el('settings').onclick = openSettings;
 el('memory-button').onclick = openMemory;
 el('studio-button').onclick = openStudio;
+el('wifi-button').onclick = openWifiVault;
+el('wifi-open-settings').onclick = () => {
+  if (!bridge?.openSystemWifiSettings) { toast('Open Phone Wi-Fi Settings inside the Android app.'); return; }
+  bridge.openSystemWifiSettings();
+};
+el('wifi-pass-toggle').onclick = () => {
+  const input = el<HTMLInputElement>('wifi-pass');
+  const nextType = input.type === 'password' ? 'text' : 'password';
+  input.type = nextType;
+  el('wifi-pass-toggle').textContent = nextType === 'password' ? 'Show' : 'Hide';
+};
+el<HTMLSelectElement>('wifi-sec').addEventListener('change', () => {
+  const isOpen = el<HTMLSelectElement>('wifi-sec').value === 'OPEN';
+  const passInput = el<HTMLInputElement>('wifi-pass');
+  passInput.disabled = isOpen;
+  if (isOpen) passInput.value = '';
+});
+el('wifi-save-btn').onclick = () => {
+  if (!bridge?.saveWifiNetwork) { el('wifi-status').textContent = 'Wi-Fi Vault runs inside the Android app.'; return; }
+  const qrText = el<HTMLInputElement>('wifi-qr').value.trim();
+  const ssid = el<HTMLInputElement>('wifi-ssid').value.trim();
+  const password = el<HTMLInputElement>('wifi-pass').value;
+  const security = el<HTMLSelectElement>('wifi-sec').value;
+  const label = el<HTMLInputElement>('wifi-label').value.trim();
+  const payload: Record<string, string> = qrText
+    ? { qrText, label }
+    : { ssid, password, security, label };
+  try {
+    const res = JSON.parse(bridge.saveWifiNetwork(JSON.stringify(payload)) || '{}');
+    if (res.message) el('wifi-status').textContent = String(res.message);
+    if (res.status === 'saved') {
+      el<HTMLInputElement>('wifi-ssid').value = '';
+      el<HTMLInputElement>('wifi-pass').value = '';
+      el<HTMLInputElement>('wifi-pass').type = 'password';
+      el('wifi-pass-toggle').textContent = 'Show';
+      el<HTMLInputElement>('wifi-label').value = '';
+      el<HTMLInputElement>('wifi-qr').value = '';
+      vibe([10, 30, 10]);
+    }
+  } catch {
+    el('wifi-status').textContent = 'Could not save Wi-Fi details.';
+  }
+};
+el<HTMLDialogElement>('wifi-dialog').addEventListener('close', () => {
+  clearRevealedWifi(false);
+  el<HTMLInputElement>('wifi-pass').value = '';
+  el<HTMLInputElement>('wifi-pass').type = 'password';
+  el('wifi-pass-toggle').textContent = 'Show';
+  el<HTMLInputElement>('wifi-qr').value = '';
+});
 el('studio-open-graph').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
   canvasHud?.open({ kind: 'graph', title: 'Math Function Grapher', items: ['sin(x)', 'x^2 - 4'] });
@@ -1220,7 +1494,7 @@ el<HTMLInputElement>('reduce-motion').addEventListener('change', () => {
   localStorage.setItem(MOTION_KEY, String(reduce));
 });
 
-for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog']) {
+for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dialog']) {
   const dialog = el<HTMLDialogElement>(id);
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
 }

@@ -28,7 +28,7 @@ final class ProActions {
   static final String[] ACTIONS = { "set_reminder", "list_reminders", "cancel_reminder", "save_note", "list_notes", "delete_note",
     "read_notifications", "clear_notifications", "read_calendar", "get_weather", "daily_briefing", "ring_phone", "open_jarvis_settings",
     "set_busy_mode", "reply_notification", "research_knowledge", "read_screen",
-    "screen_action", "open_canvas", "vault_save", "vault_query", "vault_update", "proactive_control", "mute_voice" };
+    "screen_action", "open_canvas", "vault_save", "vault_query", "vault_update", "proactive_control", "mute_voice", "wifi_vault" };
   private final Activity activity;
   private final Finisher done;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -72,6 +72,7 @@ final class ProActions {
       case "vault_update": vaultUpdate(id, args); break;
       case "proactive_control": proactiveControl(id, args); break;
       case "mute_voice": muteVoice(id, args); break;
+      case "wifi_vault": wifiVault(id, args); break;
       default: done.finish(id, "unsupported", "That Pro action is unavailable.", null);
     }
   }
@@ -495,6 +496,100 @@ final class ProActions {
     LiveVoiceService.setMuted(activity, muted);
     JSONObject data = new JSONObject().put("muted", muted);
     done.finish(id, "voice_muted", muted ? "মাইক মিউট করেছি।" : "মাইক আনমিউট করেছি।", data);
+  }
+
+  private void wifiVault(String id, JSONObject args) throws Exception {
+    String op = args.optString("mode", args.optString("operation", "")).trim().toLowerCase(Locale.ROOT);
+    String ssid = args.optString("title", args.optString("ssid", "")).trim();
+    String password = args.optString("text", args.optString("password", "")).trim();
+    String query = args.optString("query", !ssid.isEmpty() ? ssid : args.optString("label", "")).trim();
+    String label = args.optString("label", "").trim();
+    String security = args.optString("category", args.optString("security", "WPA2")).trim();
+    if (op.isEmpty()) {
+      if (!ssid.isEmpty() && !password.isEmpty()) op = "save";
+      else if (password.regionMatches(true, 0, "WIFI:", 0, 5)) op = "save";
+      else op = "show";
+    }
+    if ("save".equals(op) || "add".equals(op)) {
+      if (password.regionMatches(true, 0, "WIFI:", 0, 5)) {
+        JSONObject qr = WifiVaultStore.parseWifiQr(password);
+        if (qr != null) {
+          ssid = qr.optString("ssid", ssid);
+          password = qr.optString("password", "");
+          security = qr.optString("security", security);
+        }
+      }
+      try {
+        JSONObject saved = WifiVaultStore.save(activity, ssid, password, security, label);
+        done.finish(id, "wifi_vault_updated",
+          "“" + saved.optString("ssid") + "” ওয়াইফাই নিরাপদে এনক্রিপ্টেড Wi-Fi Vault-এ সেভ করেছি।", saved);
+      } catch (IllegalArgumentException bad) {
+        done.finish(id, "invalid", bad.getMessage(), null);
+      }
+      return;
+    }
+    if ("delete".equals(op) || "remove".equals(op)) {
+      String key = args.optString("vaultId", !query.isEmpty() ? query : ssid).trim();
+      boolean removed = WifiVaultStore.remove(activity, key);
+      done.finish(id, removed ? "wifi_vault_updated" : "not_found",
+        removed ? "Wi-Fi Vault থেকে নেটওয়ার্কটি মুছে দিয়েছি।" : "ওই নামের কোনো সেভ করা Wi-Fi পাওয়া যায়নি।", null);
+      return;
+    }
+    if ("settings".equals(op) || "recover".equals(op)) {
+      main.post(() -> WifiVaultStore.openSystemWifiSettings(activity));
+      done.finish(id, "settings_opened",
+        "অ্যান্ড্রয়েড নিরাপত্তার কারণে আগে থেকে সেভ করা সিস্টেম Wi-Fi পাসওয়ার্ড কোনো অ্যাপ পড়তে পারে না। ফোনের Wi-Fi সেটিংস খুলে দিয়েছি—কানেক্টেড Wi-Fi-তে ট্যাপ করে Share (QR Code) দেখলেই পাসওয়ার্ডটা দেখাবে, তারপর সেটা Jarvis Wi-Fi Vault-এ সেভ করে রাখো।",
+        null);
+      return;
+    }
+    if ("list".equals(op) || "open".equals(op)) {
+      JSONArray list = WifiVaultStore.listMetadata(activity);
+      String msg = list.length() == 0
+        ? "Wi-Fi Vault খুলে দিয়েছি। এখনো কোনো Wi-Fi সেভ করা নেই—এখানে নাম ও পাসওয়ার্ড সেভ করে রাখলে পরে ১ ট্যাপেই দেখতে ও রিকানেক্ট করতে পারবে।"
+        : "Wi-Fi Vault খুলে দিয়েছি—মোট " + list.length() + "টি Wi-Fi সেভ করা আছে।";
+      done.finish(id, "wifi_vault_opened", msg, new JSONObject().put("networks", list));
+      return;
+    }
+    if ("connect".equals(op) || "reconnect".equals(op)) {
+      WifiVaultStore.WifiEntry entry = WifiVaultStore.find(activity, query);
+      if (entry == null) {
+        done.finish(id, "wifi_vault_opened",
+          "Wi-Fi Vault-এ এখনো এই ওয়াইফাই সেভ করা নেই। একবার Wi-Fi Vault-এ নাম ও পাসওয়ার্ড সেভ করে নাও, তারপর বললেই রিকানেক্ট করে দেব।",
+          new JSONObject().put("networks", WifiVaultStore.listMetadata(activity)));
+        return;
+      }
+      main.post(() -> {
+        try {
+          JSONObject res = WifiVaultStore.connectNetwork(activity, entry);
+          done.finish(id, res.optString("status", "wifi_connecting"), res.optString("message", "Wi-Fi রিকানেক্ট শুরু করেছি।"), res);
+        } catch (Exception e) {
+          done.finish(id, "failed", "Wi-Fi রিকানেক্ট শুরু করা যায়নি।", null);
+        }
+      });
+      return;
+    }
+    // Default: "show" / "reveal" — requires Biometric / Screen Lock, displays password locally on screen ONLY (never sent to cloud LLM!)
+    WifiVaultStore.WifiEntry entry = WifiVaultStore.find(activity, query);
+    if (entry == null) {
+      done.finish(id, "wifi_vault_opened",
+        "Wi-Fi Vault-এ কোনো পাসওয়ার্ড সেভ করা নেই। অ্যান্ড্রয়েড অন্য অ্যাপকে ফোনের পুরনো Wi-Fi পাসওয়ার্ড পড়তে দেয় না—তাই ফোনের Wi-Fi Settings → Share (QR) থেকে দেখে এখানে একবার সেভ করে রাখো, আমি নিরাপদে মনে রাখব ও রিকানেক্ট করে দেব।",
+        new JSONObject().put("networks", WifiVaultStore.listMetadata(activity)));
+      return;
+    }
+    main.post(() -> SecureGate.ask(activity, "Unlock Wi-Fi password for " + entry.ssid, new SecureGate.Done() {
+      @Override public void allowed() {
+        try {
+          done.finish(id, "wifi_revealed",
+            "নিরাপত্তা যাচাই সম্পন্ন—তোমার স্ক্রিনে “" + entry.ssid + "” ওয়াইফাইয়ের পাসওয়ার্ড ও Reconnect বাটন দেখিয়ে দিয়েছি।",
+            entry.toRevealedJson());
+        } catch (Exception e) {
+          done.finish(id, "failed", "পাসওয়ার্ড দেখানো যায়নি।", null);
+        }
+      }
+      @Override public void denied(String message) {
+        done.finish(id, "denied", "ফিঙ্গারপ্রিন্ট বা স্ক্রিন লক যাচাই ছাড়া Wi-Fi পাসওয়ার্ড দেখানো যাবে না।", null);
+      }
+    }));
   }
 
   private void researchKnowledge(String id, JSONObject args) {

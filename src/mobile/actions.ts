@@ -37,7 +37,8 @@ export type MobileAction =
   | { action: 'vault_query'; query?: string; category?: string; person?: string; status?: string }
   | { action: 'vault_update'; vaultId: string; status?: string; delete?: boolean }
   | { action: 'proactive_control'; mode?: 'status' | 'toggle'; enabled?: boolean }
-  | { action: 'mute_voice'; enabled?: boolean };
+  | { action: 'mute_voice'; enabled?: boolean }
+  | { action: 'wifi_vault'; mode?: 'save' | 'show' | 'connect' | 'list' | 'delete' | 'settings'; title?: string; text?: string; label?: string; query?: string; category?: string; vaultId?: string };
 
 const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'search_web', 'call', 'send_message',
   'cancel_send', 'sim_info', 'set_flashlight', 'open_wifi_settings', 'open_settings_panel', 'set_alarm',
@@ -46,7 +47,7 @@ const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'se
   'list_notes', 'delete_note', 'read_notifications', 'clear_notifications', 'read_calendar', 'get_weather', 'daily_briefing',
   'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification', 'lock_screen',
   'research_knowledge', 'read_screen', 'install_app',
-  'screen_action', 'open_canvas', 'vault_save', 'vault_query', 'vault_update', 'proactive_control', 'mute_voice'];
+  'screen_action', 'open_canvas', 'vault_save', 'vault_query', 'vault_update', 'proactive_control', 'mute_voice', 'wifi_vault'];
 
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
@@ -98,7 +99,7 @@ export const MOBILE_TOOL = {
     status: { type: 'STRING', enum: ['open', 'done', 'settled', 'all'], description: 'For vault_save/vault_query/vault_update: record status.' },
     vaultId: { type: 'STRING', description: 'For vault_update: vault record id.' },
     delete: { type: 'BOOLEAN', description: 'For vault_update: true deletes the record.' },
-    mode: { type: 'STRING', enum: ['status', 'toggle'], description: 'For proactive_control: status or toggle.' },
+    mode: { type: 'STRING', enum: ['status', 'toggle', 'save', 'show', 'connect', 'list', 'delete', 'settings'], description: 'For proactive_control: status or toggle. For wifi_vault: save, show, connect, list, delete, or settings.' },
   }, required: ['action'] },
 };
 
@@ -233,6 +234,8 @@ export function parseMobileAction(input: string): MobileAction | null {
   const text = digits(input.trim()).replace(/^(?:hey\s+)?(?:vishal\s+jarvis|vishal|roisal\s+jarvis|roisal|jarvis|myraa|myra|মায়া|মায়া)[,\s:]+/iu, '').replace(/^(?:please|can you|could you)\s+/i, '').trim();
   let call = /^(?:কল\s*(?:করো|কর|দাও)?|ফোন\s*করো|call(?:\s+to)?|dial)\s*[:,ঃ-]?\s*(?:এই\s+নম্বর(?:ে)?\s*)?([+0-9][0-9 ()-]{6,22})$/iu.exec(text) || /^([+0-9][0-9 ()-]{6,22})\s*(?:নম্বরে\s*)?(?:কল\s*করো|ফোন\s*করো)$/iu.exec(text);
   if (call) return { action: 'call', recipient: call[1].trim() };
+  if (/^(?:(?:show|get|open)\s+)?(?:my\s+)?wi-?fi\s+(?:password|vault|passcode)|(?:আমার\s+)?(?:ওয়াইফাই|ওয়াইফাই|ওয়াই-ফাই|ওয়াই-ফাই)(?:য়ের|এর)?\s*(?:পাসওয়ার্ড|পাসওয়ার্ড|ভল্ট)\s*(?:দেখাও|বলো|খোলো)?$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'wifi_vault', mode: 'show' };
+  if (/^(?:re-?connect|connect)\s+(?:to\s+)?(?:my\s+)?wi-?fi|(?:আমার\s+)?(?:ওয়াইফাই|ওয়াইফাই|ওয়াই-ফাই|ওয়াই-ফাই)(?:টা)?\s*(?:রিকানেক্ট|কানেক্ট)\s*(?:করো|করে\s*দাও|দাও)?$/iu.test(text.replace(/[.!?।]+$/u, ''))) return { action: 'wifi_vault', mode: 'connect' };
   if (/^(?:(?:ওয়াই|ওয়াই).?ফাই|wifi|wi-fi|ইন্টারনেট)(?:\s*(?:অন|চালু|on|enable))?\s*(?:করো|চালু করো|খোলো|open)?$/iu.test(text) || /^(?:(?:ওয়াই|ওয়াই).?ফাই|wifi|wi-fi)\s*(?:সেটিংস|settings)\s*(?:খোলো|open)?$/iu.test(text) || /^(?:turn\s+on\s+)?wi-?fi\s+(?:on|enable)$/i.test(text)) return { action: 'open_wifi_settings' };
   if (/^(?:ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|torch|flashlight)\s*(?:অন|চালু|on|ওপেন|খোলো|open)(?:\s*করো)?$/iu.test(text) || /^(?:অন|চালু|ওপেন|open)\s*(?:করো\s*)?(?:ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|torch|flashlight)$/iu.test(text) || /^turn\s+on\s+(?:the\s+)?flashlight$/i.test(text)) return { action: 'set_flashlight', enabled: true };
   if (/^(?:ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|torch|flashlight)\s*(?:অফ|বন্ধ|off)(?:\s*করো)?$/iu.test(text) || /^(?:বন্ধ|অফ)\s*(?:করো\s*)?(?:ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|torch|flashlight)$/iu.test(text) || /^turn\s+off\s+(?:the\s+)?flashlight$/i.test(text)) return { action: 'set_flashlight', enabled: false };
@@ -381,6 +384,7 @@ export function describeAction(action: string, args: Record<string, unknown>): s
     case 'vault_update': return args.delete ? 'Removing Knowledge Vault record' : 'Updating Knowledge Vault';
     case 'proactive_control': return args.mode === 'toggle' ? (args.enabled === false ? 'Turning Proactive Brain off' : 'Turning Proactive Brain on') : 'Checking Proactive status';
     case 'mute_voice': return args.enabled === false ? 'Unmuting microphone' : 'Muting microphone';
+    case 'wifi_vault': return first('mode') === 'connect' ? `Reconnecting Wi-Fi${first('query') ? ` “${first('query')}”` : ''}` : first('mode') === 'save' ? `Saving Wi-Fi “${first('title')}”` : 'Opening encrypted Wi-Fi Vault';
     default: return 'Working on your phone';
   }
 }
