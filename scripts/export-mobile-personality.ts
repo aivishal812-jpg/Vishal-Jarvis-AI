@@ -5,15 +5,27 @@ import { MYRAA_PERSONALITY } from '../shared/conversation';
 
 await fs.writeFile('app/src/main/assets/personality.txt', MYRAA_PERSONALITY);
 
-// Bundle Three.js r180 + OrbitControls locally as an offline global (window.THREE) for Jarvis Canvas 3D games.
+// Bundle Three.js r180 + High-Graphics AAA Addons (OrbitControls, GLTFLoader, RGBELoader,
+// RoomEnvironment, Sky, Water, EffectComposer, RenderPass, UnrealBloomPass, OutputPass) offline.
 await build({
   stdin: {
     contents: [
       "import * as THREE from 'three';",
       "import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';",
-      "const ThreeWithAddons = Object.assign({}, THREE, { OrbitControls });",
-      "(globalThis as unknown as { THREE: typeof ThreeWithAddons; OrbitControls: typeof OrbitControls }).THREE = ThreeWithAddons;",
-      "(globalThis as unknown as { OrbitControls: typeof OrbitControls }).OrbitControls = OrbitControls;",
+      "import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';",
+      "import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';",
+      "import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';",
+      "import { Sky } from 'three/examples/jsm/objects/Sky.js';",
+      "import { Water } from 'three/examples/jsm/objects/Water.js';",
+      "import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';",
+      "import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';",
+      "import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';",
+      "import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';",
+      "const addons = { OrbitControls, GLTFLoader, RGBELoader, RoomEnvironment, Sky, Water, EffectComposer, RenderPass, UnrealBloomPass, OutputPass };",
+      "const ThreeWithAddons = Object.assign({}, THREE, addons);",
+      "const g = globalThis as unknown as Record<string, unknown>;",
+      "g.THREE = ThreeWithAddons;",
+      "Object.assign(g, addons);",
     ].join('\n'),
     resolveDir: path.resolve(process.cwd()),
     loader: 'ts',

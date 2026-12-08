@@ -14,6 +14,10 @@ import {
   OFFLINE_KATEX_STARTER,
   OFFLINE_PYTHON_STARTER,
 } from './ProjectVault';
+import {
+  OFFLINE_FIGHTER_JET_3D_STARTER,
+  OFFLINE_3D_HERO_ADVENTURE_STARTER,
+} from './HighGraphics3DStarters';
 
 interface MemoryFact { id: string; text: string; at: number }
 interface VaultItem {
@@ -401,8 +405,10 @@ app.innerHTML = `
   <dialog id="studio-dialog" aria-label="Jarvis Coding and Math Studio">
     <div class="sheet-handle" aria-hidden="true"></div>
     <form method="dialog" class="dialog-heading"><h2>Jarvis Pro Studio</h2><button aria-label="Close studio" value="close">${ICONS.close}</button></form>
-    <p class="muted">3D Physics, Tone.js Music, Pyodide Python, Mermaid Diagrams, KaTeX Math &amp; Native 3D Maps.</p>
+    <p class="muted">60 FPS High-Graphics 3D Games, Rapier Physics, Tone.js Music, Pyodide Python, Diagrams, KaTeX &amp; 3D Maps.</p>
     <div class="studio-quick-grid">
+      <button type="button" id="studio-open-jet3d" class="studio-quick-btn"><strong>✈️ 3D Fighter Jet</strong><small>60 FPS · Sky, Ocean &amp; Bloom</small></button>
+      <button type="button" id="studio-open-hero3d" class="studio-quick-btn"><strong>🏃 3D Hero World</strong><small>60 FPS · Animated Platformer</small></button>
       <button type="button" id="studio-open-3d" class="studio-quick-btn"><strong>🧊 Rapier 3D Physics</strong><small>Three.js + Orbit + WASM</small></button>
       <button type="button" id="studio-open-tone" class="studio-quick-btn"><strong>🎵 Tone.js Synth</strong><small>Offline beats &amp; piano</small></button>
       <button type="button" id="studio-open-python" class="studio-quick-btn"><strong>🐍 Python Lab</strong><small>Live Pyodide Python 3</small></button>
@@ -1493,6 +1499,16 @@ el('studio-open-web').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
   const url = bridge?.stageCanvasHtml?.(OFFLINE_HTML_STARTER) || '';
   canvasHud?.open({ kind: 'html', title: 'Jarvis Web Sandbox', content: OFFLINE_HTML_STARTER, previewUrl: url || undefined });
+};
+el('studio-open-jet3d').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(OFFLINE_FIGHTER_JET_3D_STARTER) || '';
+  canvasHud?.open({ kind: 'html', title: 'Ace Falcon 3D · 60 FPS Fighter Jet', content: OFFLINE_FIGHTER_JET_3D_STARTER, previewUrl: url || undefined });
+};
+el('studio-open-hero3d').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(OFFLINE_3D_HERO_ADVENTURE_STARTER) || '';
+  canvasHud?.open({ kind: 'html', title: 'Super 3D Hero World · 60 FPS', content: OFFLINE_3D_HERO_ADVENTURE_STARTER, previewUrl: url || undefined });
 };
 el('studio-open-3d').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
