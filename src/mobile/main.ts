@@ -5,6 +5,7 @@ import { parseMobileAction } from './actions';
 import { LiveCloudOrb } from './LiveCloudOrb';
 import { ICONS, type StageActivityState } from './visualizer';
 import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
+import { ProjectVault, OFFLINE_HTML_STARTER, OFFLINE_3D_STARTER } from './ProjectVault';
 
 interface MemoryFact { id: string; text: string; at: number }
 interface VaultItem {
@@ -34,7 +35,7 @@ interface Bridge {
   deleteFact(id: string): void; clearMemory(): void; copyText(text: string): void; shareText(text: string): void;
   saveVaultItem?(json: string): string; deleteVaultItem?(id: string): void; toggleVaultStatus?(id: string, status: string): void;
   setProactiveMode?(enabled: boolean): void;
-  requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; shareTranscript(): void;
+  requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
 }
 declare global {
@@ -100,6 +101,7 @@ function stopVoice() {
 
 const MENU_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="8" x2="20" y2="8"/><line x1="4" y1="16" x2="15" y2="16"/></svg>`;
 const MEMORY_RING_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="10" r="3"/><path d="M6.8 18.4c1.2-2.2 3.1-3.4 5.2-3.4s4 1.2 5.2 3.4"/></svg>`;
+const STUDIO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="14" y1="5" x2="10" y2="19"/></svg>`;
 
 const GLASS_WAVE_SVG = `
   <div class="glass-wave-bg" aria-hidden="true">
@@ -192,6 +194,20 @@ app.innerHTML = `
             <span id="memory-count-inline" class="memory-inline-count">0</span>
           </span>
           <i id="memory-badge" class="drawer-badge">0</i>
+        </button>
+      </div>
+
+      <div class="drawer-group">
+        <div class="drawer-row-head">
+          ${STUDIO_ICON}
+          <span>Studio</span>
+        </div>
+        <button id="studio-button" class="drawer-memory-btn" aria-label="Open Coding and Math Studio">
+          <span class="memory-orb-left">
+            <span class="memory-orb-ring" aria-hidden="true">${STUDIO_ICON}</span>
+            <span id="studio-count-inline" class="memory-inline-count">0</span>
+          </span>
+          <i id="studio-badge" class="drawer-badge">0</i>
         </button>
       </div>
 
@@ -325,6 +341,19 @@ app.innerHTML = `
     <div class="memory-add"><input id="memory-input-2" maxlength="240" placeholder="Add a fact, expense, study chapter or promise"><button id="memory-add-2">Save</button></div>
     <ul id="memory-list-2" class="memory-list"></ul>
     <p id="memory-status" class="muted" role="status"></p>
+  </dialog>
+
+  <dialog id="studio-dialog" aria-label="Jarvis Coding and Math Studio">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <form method="dialog" class="dialog-heading"><h2>Coding &amp; Math Studio</h2><button aria-label="Close studio" value="close">${ICONS.close}</button></form>
+    <p class="muted">Instant offline tools &amp; your saved websites, 3D games, code, and graphs.</p>
+    <div class="studio-quick-grid">
+      <button type="button" id="studio-open-graph" class="studio-quick-btn"><strong>📈 Math Grapher</strong><small>Plot, pan, zoom &amp; slope f'(x)</small></button>
+      <button type="button" id="studio-open-web" class="studio-quick-btn"><strong>🌐 Web Sandbox</strong><small>Live HTML/CSS/JS editor</small></button>
+      <button type="button" id="studio-open-3d" class="studio-quick-btn"><strong>🧊 3D Sandbox</strong><small>Offline Three.js WebGL2</small></button>
+    </div>
+    <div class="studio-section-title">Saved Projects <span id="studio-total-pill" class="pill">0</span></div>
+    <ul id="studio-project-list" class="studio-project-list"></ul>
   </dialog>
 
   <dialog id="canvas-dialog" aria-label="Jarvis Interactive Canvas">
@@ -593,6 +622,89 @@ function openMemory() {
   setDrawerOpen(false);
   renderMemory();
   el<HTMLDialogElement>('memory-dialog').showModal();
+}
+
+function renderStudioVault() {
+  const projects = ProjectVault.list();
+  const count = String(projects.length);
+  const inline = document.getElementById('studio-count-inline');
+  if (inline) inline.textContent = count;
+  const badge = document.getElementById('studio-badge');
+  if (badge) badge.textContent = count;
+  const pill = document.getElementById('studio-total-pill');
+  if (pill) pill.textContent = count;
+
+  const list = document.getElementById('studio-project-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!projects.length) {
+    const empty = document.createElement('li');
+    empty.className = 'muted';
+    empty.textContent = 'No saved studio projects yet. Ask Jarvis to build a website, 3D game, or graph—every version is saved here automatically!';
+    list.appendChild(empty);
+    return;
+  }
+  for (const proj of projects) {
+    const latest = proj.versions[proj.versions.length - 1];
+    const li = document.createElement('li');
+    li.className = 'studio-project-card';
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'studio-project-open';
+    const top = document.createElement('div');
+    top.className = 'studio-project-meta';
+    const kindBadge = document.createElement('span');
+    kindBadge.className = 'vault-cat-badge';
+    const is3d = proj.kind === 'html' && /\bTHREE\b|webgl/i.test(latest?.content || '');
+    kindBadge.textContent = is3d ? '3D WEBGL' : proj.kind.toUpperCase();
+    const verBadge = document.createElement('span');
+    verBadge.className = 'pill';
+    verBadge.textContent = `${proj.versions.length}v`;
+    top.append(kindBadge, verBadge);
+    const name = document.createElement('div');
+    name.className = 'vault-item-title';
+    name.textContent = proj.title;
+    openBtn.append(top, name);
+    openBtn.onclick = () => {
+      el<HTMLDialogElement>('studio-dialog').close();
+      if (proj.kind === 'html') {
+        const previewUrl = bridge?.stageCanvasHtml?.(latest.content) || '';
+        canvasHud?.open({
+          kind: 'html',
+          title: proj.title,
+          content: latest.content,
+          previewUrl: previewUrl || undefined,
+          projectId: proj.id,
+        });
+      } else if (proj.kind === 'graph') {
+        let eqs: string[] = [];
+        try { eqs = JSON.parse(latest.content); } catch { eqs = [latest.content]; }
+        canvasHud?.open({ kind: 'graph', title: proj.title, items: eqs, projectId: proj.id });
+      } else {
+        canvasHud?.open({ kind: 'code', title: proj.title, language: proj.language, content: latest.content, projectId: proj.id });
+      }
+    };
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'studio-project-del';
+    delBtn.innerHTML = ICONS.close;
+    delBtn.setAttribute('aria-label', `Delete project ${proj.title}`);
+    delBtn.onclick = () => {
+      ProjectVault.remove(proj.id);
+      renderStudioVault();
+    };
+
+    li.append(openBtn, delBtn);
+    list.appendChild(li);
+  }
+}
+
+function openStudio() {
+  setDrawerOpen(false);
+  renderStudioVault();
+  el<HTMLDialogElement>('studio-dialog').showModal();
 }
 
 function remember(text: string) {
@@ -873,6 +985,21 @@ el('drawer-close').onclick = () => setDrawerOpen(false);
 el('drawer-backdrop').onclick = () => setDrawerOpen(false);
 el('settings').onclick = openSettings;
 el('memory-button').onclick = openMemory;
+el('studio-button').onclick = openStudio;
+el('studio-open-graph').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  canvasHud?.open({ kind: 'graph', title: 'Math Function Grapher', items: ['sin(x)', 'x^2 - 4'] });
+};
+el('studio-open-web').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(OFFLINE_HTML_STARTER) || '';
+  canvasHud?.open({ kind: 'html', title: 'Jarvis Web Sandbox', content: OFFLINE_HTML_STARTER, previewUrl: url || undefined });
+};
+el('studio-open-3d').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(OFFLINE_3D_STARTER) || '';
+  canvasHud?.open({ kind: 'html', title: '3D WebGL Sandbox', content: OFFLINE_3D_STARTER, previewUrl: url || undefined });
+};
 el('theme-button').onclick = () => {
   vibe(8);
   const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
@@ -1093,7 +1220,7 @@ el<HTMLInputElement>('reduce-motion').addEventListener('change', () => {
   localStorage.setItem(MOTION_KEY, String(reduce));
 });
 
-for (const id of ['settings-panel', 'memory-dialog']) {
+for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog']) {
   const dialog = el<HTMLDialogElement>(id);
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
 }
@@ -1134,7 +1261,44 @@ document.documentElement.dataset.motion = reduceMotion ? 'reduced' : 'full';
 canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
   onCopy: text => { bridge?.copyText(text); toast('Copied to clipboard.', 1800); },
   onShare: text => { bridge?.shareText(text); },
+  onExportHtml: (title, html) => {
+    if (bridge?.exportCanvasHtml) bridge.exportCanvasHtml(title, html);
+    else bridge?.shareText(html);
+  },
+  onExportZip: (title, html) => {
+    if (bridge?.exportCanvasZip) bridge.exportCanvasZip(title, html);
+    else toast('ZIP export runs inside the Android app.', 2200);
+  },
+  onStageHtml: html => bridge?.stageCanvasHtml?.(html) || '',
+  onProjectsChanged: () => renderStudioVault(),
+  onAutoFix: (title, html, errors) => {
+    if (!bridge) { toast('Auto-Fix runs inside the Android app.'); return; }
+    canvasHud?.close();
+    stopVoice();
+    const id = crypto.randomUUID();
+    requestId = id;
+    busy = true;
+    setStageState('thinking');
+    toast('Jarvis is auto-fixing the runtime error…', 3200);
+    const snippet = html.length > 18000 ? `${html.slice(0, 18000)}\n<!-- truncated -->` : html;
+    const prompt = `Fix the runtime JavaScript error in "${title}" and immediately re-open the fixed complete HTML in open_canvas(kind='html', title='${title}').\nRuntime error(s):\n- ${errors.join('\n- ')}\n\nCurrent HTML:\n${snippet}`;
+    bridge.chat(prompt, id);
+  },
+  onModifyWithAi: (title, html, instruction) => {
+    if (!bridge) { toast('AI modification runs inside the Android app.'); return; }
+    canvasHud?.close();
+    stopVoice();
+    const id = crypto.randomUUID();
+    requestId = id;
+    busy = true;
+    setStageState('thinking');
+    toast(`Jarvis is updating "${title}"…`, 3200);
+    const snippet = html.length > 22000 ? `${html.slice(0, 22000)}\n<!-- truncated -->` : html;
+    const prompt = `Modify my existing Canvas project "${title}" according to this request: "${instruction}". Preserve everything that already works, apply the requested upgrade cleanly with zero TODOs, and immediately re-open the complete updated single-file HTML in mobile_action(action='open_canvas', kind='html', title='${title}').\n\nCurrent HTML:\n${snippet}`;
+    bridge.chat(prompt, id);
+  },
 });
+renderStudioVault();
 refreshSettings();
 initOrb();
 {

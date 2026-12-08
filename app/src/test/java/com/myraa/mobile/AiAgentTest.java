@@ -306,5 +306,86 @@ public class AiAgentTest {
     String fullDoc = MainActivity.buildSandboxedPreviewDoc("<!DOCTYPE html><html><head><title>Snake</title></head><body><canvas></canvas></body></html>");
     assertTrue(fullDoc.contains("<title>Snake</title>"));
     assertTrue(fullDoc.contains("sessionStorage"));
+    assertTrue(fullDoc.contains("jarvis-canvas-error"));
+
+    // 3D Three.js CDN rewrite & auto-injection
+    String cdnThree = MainActivity.buildSandboxedPreviewDoc("<html><head><script src=\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js\"></script></head><body><script>new THREE.Scene()</script></body></html>");
+    assertTrue(cdnThree.contains("https://appassets.androidplatform.net/assets/canvas-three.js"));
+    assertFalse(cdnThree.contains("cdn.jsdelivr.net"));
+    String autoThree = MainActivity.buildSandboxedPreviewDoc("<html><head></head><body><script>const s = new THREE.Scene();</script></body></html>");
+    assertTrue(autoThree.contains("https://appassets.androidplatform.net/assets/canvas-three.js"));
+  }
+
+  @Test public void mathEngineSolvesScientificAlgebraPrimesFinanceAndStats() {
+    assertTrue(MathEngine.solve("sin(30°) + sqrt(144) + 5!").contains("132.5"));
+    assertTrue(MathEngine.solve("10C3").contains("120"));
+    assertTrue(MathEngine.solve("5P2").contains("20"));
+    assertTrue(MathEngine.solve("x^2 - 5x + 6 = 0").contains("3"));
+    assertTrue(MathEngine.solve("x^2 - 5x + 6 = 0").contains("2"));
+    assertTrue(MathEngine.solve("x^2 + 4 = 0").contains("2i"));
+    assertTrue(MathEngine.solve("3x + 7 = 22").contains("x = 5"));
+    assertTrue(MathEngine.solve("2x + 3y = 13, x - y = -1").contains("x = 2, y = 3"));
+    assertTrue(MathEngine.solve("is 997 prime").contains("PRIME"));
+    assertTrue(MathEngine.solve("prime factors of 360").contains("2^3 × 3^2 × 5"));
+    assertTrue(MathEngine.solve("48 এবং 180 এর গসাগু কত?").contains("12"));
+    assertTrue(MathEngine.solve("lcm(12, 18, 24)").contains("72"));
+    assertTrue(MathEngine.solve("loan 500000 at 9% for 5 years emi").contains("10379.18"));
+    assertTrue(MathEngine.solve("mean and median of 10, 20, 30, 40, 50").contains("Mean = 30"));
+    assertTrue(AiAgent.isCodingRequest("একটা সুন্দর 3D কার রেসিং গেম বানিয়ে দাও"));
+    assertTrue(AiAgent.isCodingRequest("একটা ওয়েবসাইট বানিয়ে দাও"));
+    assertTrue(AiAgent.isMathRequest("x^2 - 5x + 6 = 0 সমাধান করো"));
+  }
+
+  @Test public void codeValidatorCatchesTruncatedHtmlStubsAndJsErrors() {
+    assertEquals("", CodeValidator.audit("html", "html",
+      "<!doctype html><html><head><style>body{color:#fff}</style></head><body><canvas id='c'></canvas><script>function loop(){const t=`hi ${1+2}`;return t;}loop();</script></body></html>"));
+    assertFalse(CodeValidator.audit("html", "html",
+      "<html><body><script>function broken(){ if(true){ </script></body></html>").isEmpty());
+    assertFalse(CodeValidator.audit("html", "html",
+      "<html><body><script>const x = 1;").isEmpty());
+    assertFalse(CodeValidator.audit("html", "html",
+      "<html><body><script>// TODO: implement game loop\n</script></body></html>").isEmpty());
+  }
+
+  @Test public void studioUpgradesSupportCalculusMatricesGraphZipAndPhysicsTelemetry() throws Exception {
+    // Calculus: numerical derivative & definite integral
+    assertTrue(MathEngine.solve("derivative of x^3 + 2x at x = 4").contains("50"));
+    assertTrue(MathEngine.solve("integrate x^2 from 0 to 3").contains("9"));
+    assertTrue(MathEngine.solve("d/dx (sin(x)) at x = 0").contains("1"));
+
+    // Linear algebra: 2x2 & 3x3 determinants
+    assertTrue(MathEngine.solve("det([[4, 2], [3, 5]])").contains("14"));
+    assertTrue(MathEngine.solve("determinant of [[1, 2, 3], [0, 4, 5], [1, 0, 6]]").contains("22"));
+
+    // Interactive Math Grapher payload normalization
+    org.json.JSONObject graphRes = ProActions.normalizeCanvasPayload(new org.json.JSONObject()
+      .put("kind", "graph").put("title", "Parabola").put("items", "[\"x^2 - 4x + 3\", \"sin(x)\"]"));
+    assertTrue(graphRes.getBoolean("ok"));
+    assertEquals("graph", graphRes.getJSONObject("payload").getString("kind"));
+    assertEquals(2, graphRes.getJSONObject("payload").getJSONArray("items").length());
+
+    // Multi-file Project ZIP exporter splits HTML/CSS/JS and rewrites offline Three.js URL to CDN
+    String sampleHtml = "<!doctype html><html><head><style>body{background:#000}</style>"
+      + "<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script></head>"
+      + "<body><div id=\"app\"></div><script>console.log('ready');</script></body></html>";
+    java.util.Map<String, String> files = ProjectZipExporter.splitProject("Neon Racer", sampleHtml);
+    assertTrue(files.containsKey("index.html"));
+    assertTrue(files.containsKey("style.css"));
+    assertTrue(files.containsKey("script.js"));
+    assertTrue(files.containsKey("README.md"));
+    assertTrue(files.get("index.html").contains("href=\"./style.css\""));
+    assertTrue(files.get("index.html").contains("src=\"./script.js\""));
+    assertTrue(files.get("index.html").contains("cdn.jsdelivr.net/npm/three"));
+    assertTrue(files.get("style.css").contains("background:#000"));
+    assertTrue(files.get("script.js").contains("console.log('ready')"));
+    java.io.ByteArrayOutputStream zipBytes = new java.io.ByteArrayOutputStream();
+    ProjectZipExporter.writeZip(zipBytes, "Neon Racer", sampleHtml);
+    assertTrue(zipBytes.size() > 100);
+
+    // Sandboxed preview injects offline 2D physics engine + DevTools Console + FPS telemetry
+    String physicsDoc = MainActivity.buildSandboxedPreviewDoc("<html><head></head><body><script>const w = new JarvisPhysics.PhysicsWorld(); console.log(w);</script></body></html>");
+    assertTrue(physicsDoc.contains("https://appassets.androidplatform.net/assets/canvas-physics.js"));
+    assertTrue(physicsDoc.contains("jarvis-canvas-console"));
+    assertTrue(physicsDoc.contains("jarvis-canvas-fps"));
   }
 }

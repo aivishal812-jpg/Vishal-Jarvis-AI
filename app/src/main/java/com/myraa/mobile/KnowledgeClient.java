@@ -197,7 +197,13 @@ final class KnowledgeClient {
             if (!conv.isEmpty()) return conv;
         }
 
-        // 3. Direct arithmetic expression
+        // 3. Full deterministic MathEngine (scientific expr, trig, logs, factorials, algebra, primes, GCD/LCM, EMI/CI/SI, stats)
+        String exactMath = MathEngine.solve(rawInput);
+        if (!exactMath.isEmpty()) {
+            return exactMath;
+        }
+
+        // 4. Direct arithmetic fallback
         String expr = text
                 .replace("গুণ", "*").replace("into", "*").replace("times", "*").replace("×", "*")
                 .replace("ভাগ", "/").replace("divided by", "/").replace("÷", "/")

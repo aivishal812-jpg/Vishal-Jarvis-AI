@@ -70,6 +70,8 @@ public class MainActivity extends Activity {
   private static final int PICK_IMAGE_REQUEST = 95;
   private static final int CAPTURE_IMAGE_REQUEST = 96;
   private static final int CAMERA_FOR_PHOTO_REQUEST = 97;
+  private static final int EXPORT_HTML_REQUEST = 98;
+  private static final int EXPORT_ZIP_REQUEST = 99;
   private boolean pendingAutoVoice;
   private boolean shownOverLock;
   private boolean lastAccessibility = false;
@@ -81,6 +83,8 @@ public class MainActivity extends Activity {
   private Runnable pendingUiAction;
   private volatile String canvasPreviewToken = "";
   private volatile String canvasPreviewHtml = "";
+  private volatile String pendingExportHtml = "";
+  private volatile String pendingExportTitle = "";
   private boolean allowBackgroundLive;
   private volatile boolean livePaused;
   private boolean stopLiveRegistered;
@@ -320,7 +324,7 @@ public class MainActivity extends Activity {
             Map<String,String> headers = new HashMap<>();
             headers.put("X-Content-Type-Options", "nosniff");
             headers.put("Cache-Control", "no-store");
-            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
             return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
           }
           return blocked();
@@ -339,6 +343,10 @@ public class MainActivity extends Activity {
           if (ext.equals("bmp")) mime = "image/bmp";
           Map<String,String> headers = new HashMap<>();
           headers.put("X-Content-Type-Options", "nosniff");
+          if ("canvas-three.js".equals(file) || "canvas-physics.js".equals(file)) {
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Cache-Control", "public, max-age=86400");
+          }
           headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://generativelanguage.googleapis.com; object-src 'none'; frame-src 'self'; base-uri 'none'; form-action 'none'");
           return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, getAssets().open(file));
         } catch (Exception ignored) { return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0])); }
@@ -412,17 +420,44 @@ public class MainActivity extends Activity {
   }
 
   /**
-   * Ensures HTML Canvas previews work reliably inside <iframe sandbox="allow-scripts">:
-   * injects responsive viewport, touch-action: manipulation, and an in-memory localStorage/
-   * sessionStorage fallback so games accessing high-score storage never crash with SecurityError.
+   * Ensures HTML Canvas previews (websites, 2D games, and 3D Three.js WebGL games) work reliably
+   * inside <iframe sandbox="allow-scripts">:
+   * 1. Rewrites any external Three.js CDN script tags to the local offline r180 bundle (and auto-injects
+   *    it whenever THREE.* is referenced), so 3D games render offline at 60fps with zero CDN failure.
+   * 2. Injects responsive viewport, touch-action, an in-memory localStorage/sessionStorage fallback,
+   *    and a runtime error bridge to Jarvis Canvas's 1-tap Auto-Fix console.
    */
   static String buildSandboxedPreviewDoc(String rawHtml) {
     String html = rawHtml == null ? "" : rawHtml.trim();
+    String localThreeUrl = ORIGIN + "/assets/canvas-three.js";
+    String localPhysicsUrl = ORIGIN + "/assets/canvas-physics.js";
+    // Redirect any external Three.js CDN <script> tag to our bundled offline Three.js r180 engine.
+    html = html.replaceAll(
+      "(?is)<script\\b[^>]*\\bsrc\\s*=\\s*[\"']https?://[^\"']*three(?:\\.min|\\.module|\\.cjs|\\.core)?[^\"']*\\.js[^\"']*[\"'][^>]*>\\s*</script>",
+      "<script src=\"" + localThreeUrl + "\"></script>"
+    );
+    boolean usesThree = html.contains("THREE.") || html.contains("new THREE") || html.contains("window.THREE");
+    boolean hasLocalThree = html.contains(localThreeUrl);
+    String threeTag = (usesThree && !hasLocalThree)
+      ? "<script src=\"" + localThreeUrl + "\"></script>"
+      : "";
+    boolean usesPhysics = html.contains("JarvisPhysics");
+    boolean hasLocalPhysics = html.contains(localPhysicsUrl);
+    String physicsTag = (usesPhysics && !hasLocalPhysics)
+      ? "<script src=\"" + localPhysicsUrl + "\"></script>"
+      : "";
     String shim = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">"
       + "<style>html,body{touch-action:manipulation;-webkit-tap-highlight-color:transparent;}button{touch-action:manipulation;}</style>"
       + "<script>(function(){var mk=function(){var m={};return{getItem:function(k){return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m={};},key:function(i){return Object.keys(m)[i]||null;},get length(){return Object.keys(m).length;}};};"
       + "['localStorage','sessionStorage'].forEach(function(n){try{var s=window[n];s.setItem('__t','1');s.removeItem('__t');}catch(_){try{Object.defineProperty(window,n,{value:mk(),configurable:true});}catch(__){}}});"
-      + "})();</script>";
+      + "var post=function(p){try{window.parent&&window.parent.postMessage(p,'*');}catch(_){}};"
+      + "var report=function(msg,line){post({type:'jarvis-canvas-error',message:String(msg||'Runtime error').slice(0,320),line:Number(line||0)});};"
+      + "window.addEventListener('error',function(e){report(e&&(e.message||(e.error&&e.error.message))||'Script error',e&&e.lineno);});"
+      + "window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;report(r&&(r.message||String(r))||'Unhandled promise rejection',0);});"
+      + "['log','warn','error'].forEach(function(lv){var orig=console[lv];console[lv]=function(){try{var parts=[];for(var i=0;i<arguments.length;i++){var a=arguments[i];parts.push(typeof a==='object'&&a!==null?(function(o){try{return JSON.stringify(o);}catch(_){return String(o);}})(a):String(a));}post({type:'jarvis-canvas-console',level:lv,text:parts.join(' ').slice(0,300)});}catch(_){}if(orig){try{orig.apply(console,arguments);}catch(_){}}};});"
+      + "var fc=0,ft=performance.now();function fpsTick(now){fc++;if(now-ft>=700){var fps=Math.round((fc*1000)/(now-ft));post({type:'jarvis-canvas-fps',fps:fps});fc=0;ft=now;}requestAnimationFrame(fpsTick);}requestAnimationFrame(fpsTick);"
+      + "})();</script>"
+      + threeTag + physicsTag;
     String low = html.toLowerCase(Locale.ROOT);
     if (!low.contains("<html") && !low.contains("<!doctype")) {
       return "<!doctype html><html><head><meta charset=\"UTF-8\">" + shim
@@ -709,7 +744,7 @@ public class MainActivity extends Activity {
       });
     }
     @JavascriptInterface public void mobileAction(String id,String name,String args) {
-      if(args==null||args.length()>40000)return;
+      if(args==null||args.length()>120000)return;
       runOnUiThread(()->{
         String act="";
         try{act=new JSONObject(args).optString("action","");}catch(JSONException ignored){}
@@ -841,6 +876,39 @@ public class MainActivity extends Activity {
         } catch (Exception e) { error("export", e instanceof IllegalStateException ? e.getMessage() : "Could not create the transcript.", null); }
       });
     }
+    @JavascriptInterface public String stageCanvasHtml(String html) {
+      if (html == null || html.trim().isEmpty() || html.length() > 160000) return "";
+      return MainActivity.this.stageCanvasHtml(html);
+    }
+    @JavascriptInterface public void exportCanvasHtml(String title, String html) {
+      if (html == null || html.trim().isEmpty() || html.length() > 160000) return;
+      runOnUiThread(() -> {
+        try {
+          pendingExportHtml = html;
+          String slug = (title == null ? "jarvis-app" : title.trim())
+            .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+          if (slug.isEmpty()) slug = "jarvis-app";
+          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("text/html").putExtra(Intent.EXTRA_TITLE, slug + ".html");
+          startActivityForResult(intent, EXPORT_HTML_REQUEST);
+        } catch (Exception e) { error("export", "Could not save the HTML file.", null); }
+      });
+    }
+    @JavascriptInterface public void exportCanvasZip(String title, String html) {
+      if (html == null || html.trim().isEmpty() || html.length() > 160000) return;
+      runOnUiThread(() -> {
+        try {
+          pendingExportHtml = html;
+          pendingExportTitle = title == null ? "Jarvis Studio Project" : title.trim();
+          String slug = pendingExportTitle
+            .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+          if (slug.isEmpty()) slug = "jarvis-project";
+          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/zip").putExtra(Intent.EXTRA_TITLE, slug + ".zip");
+          startActivityForResult(intent, EXPORT_ZIP_REQUEST);
+        } catch (Exception e) { error("export", "Could not export the ZIP bundle.", null); }
+      });
+    }
     @JavascriptInterface public void shareTranscript() {
       runOnUiThread(() -> {
         try {
@@ -930,8 +998,8 @@ public class MainActivity extends Activity {
 
   private void startChat(String input, String id) {
     final String text = input == null ? "" : input.trim();
-    if (text.isEmpty() || text.length() > 8000 || id == null || !id.matches("[A-Za-z0-9-]{1,80}")) {
-      error("text", "Enter a message between 1 and 8000 characters.", id); return;
+    if (text.isEmpty() || text.length() > 40000 || id == null || !id.matches("[A-Za-z0-9-]{1,80}")) {
+      error("text", "Enter a message between 1 and 40000 characters.", id); return;
     }
     if (!prefs.contains("keyCipher")) { error("text", "Add your Gemini API key in Settings.", id); return; }
     synchronized (chatLock) { if (busy) { error("text", "A reply is already running. Stop it or wait.", id); return; } busy = true; }
@@ -1274,7 +1342,7 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR WRITING, FORMAL EMAILS & CODING: Whenever the user asks you to write a detailed essay, biography, article, formal Gmail/email (e.g. about Dr. B. R. Ambedkar), or code in any programming language and send it via WhatsApp/SMS (send_message) or save/copy it (save_note/copy_text), compose the COMPLETE, richly detailed, well-structured text (250–600 words) or COMPLETE, internally audited, bug-free, production-ready code (check syntax, brackets, imports, and edge cases first!) and place the ENTIRE text/code into send_message's `text` argument — NEVER shorten it to 1–2 lines! Only keep your spoken voice confirmation brief after calling the tool. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen (স্ক্রিনে কী আছে / স্ক্রিন পড়ো / এটা কী দেখাচ্ছে / read my screen / what's on my screen), ALWAYS call mobile_action with action='read_screen' immediately and read/summarize the returned text or visual screen frame clearly. CRITICAL FOR TIME: Whenever the user asks what time it is right now (এখন বাজছে কটা / এখন কটা বাজে / টাইম কটা বাজে / সময় কত / what time is it), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock — NEVER guess or read the stale session-start time. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo). If the user asks to go to the Home screen (হোম স্ক্রিনে চলে আসো / go to home screen), call open_settings_panel with panel='home'. If the user asks to lock the phone (Lock my phone / ফোন লক করো / স্ক্রিন লক করো / ফোন বন্ধ করো), call mobile_action with action='lock_screen'."));
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR WEBSITES, 3D GAMES, 2D PHYSICS, CODING & MATH GRAPHS: Whenever the user asks you to build a website, web app, 2D game, or 3D game, ALWAYS call mobile_action(action='open_canvas', kind='html', title=..., text=<COMPLETE agency-grade single-file HTML5>) — offline Three.js r180 (`window.THREE`) is pre-bundled at `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` for real WebGL 3D games and offline 2D rigid-body physics (`window.JarvisPhysics`) is pre-bundled at `<script src=\"https://appassets.androidplatform.net/assets/canvas-physics.js\"></script>`! When the user asks to graph or plot a math equation/function (e.g. y = sin(x), x^2 - 4x + 3), call mobile_action(action='open_canvas', kind='graph', title=..., items='[\"x^2 - 4x + 3\"]') for an instant interactive zoomable graph! For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE, self-audited, bug-free text/code into `text` — NEVER shorten it! Keep only your spoken confirmation brief. For math problems, solve fast with verified steps and exact arithmetic. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen (স্ক্রিনে কী আছে / স্ক্রিন পড়ো / এটা কী দেখাচ্ছে / read my screen / what's on my screen), ALWAYS call mobile_action with action='read_screen' immediately and read/summarize the returned text or visual screen frame clearly. CRITICAL FOR TIME: Whenever the user asks what time it is right now (এখন বাজছে কটা / এখন কটা বাজে / টাইম কটা বাজে / সময় কত / what time is it), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock — NEVER guess or read the stale session-start time. Execute calls directly on the default SIM (never ask which SIM unless the user asked for SIM 1 or 2). Execute send_message directly in one step when both recipient and message text are given (do not ask for confirmation first). For call or send_message, pass recipient exactly as spoken in Bengali script or Latin letters without translating or respelling. Only ask a brief voice follow-up if the phone returns needs_disambiguation naming the exact 2–3 tied candidates, then execute immediately on the user's answer. To open an app, call open_app with the short name spoken (ইউটিউব, হোয়াটসঅ্যাপ, youtube kholo). If the user asks to go to the Home screen (হোম স্ক্রিনে চলে আসো / go to home screen), call open_settings_panel with panel='home'. If the user asks to lock the phone (Lock my phone / ফোন লক করো / স্ক্রিন লক করো / ফোন বন্ধ করো), call mobile_action with action='lock_screen'."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
@@ -1472,6 +1540,36 @@ public class MainActivity extends Activity {
     if (request == CAPTURE_IMAGE_REQUEST) {
       if (result == RESULT_OK && CaptureProvider.file(this).length() > 0) stageImage(Uri.fromFile(CaptureProvider.file(this)));
       else if (result == RESULT_OK && data != null && data.getData() != null) stageImage(data.getData());
+      return;
+    }
+    if (request == EXPORT_HTML_REQUEST) {
+      String htmlPayload = pendingExportHtml;
+      pendingExportHtml = "";
+      if (result != RESULT_OK || data == null || data.getData() == null || htmlPayload.isEmpty()) return;
+      Uri htmlDest = data.getData();
+      settingsNetwork.execute(() -> {
+        try (OutputStream out = getContentResolver().openOutputStream(htmlDest, "wt")) {
+          if (out == null) throw new IOException("No document stream");
+          out.write(htmlPayload.getBytes(StandardCharsets.UTF_8));
+          emit(json("type", "clipboard", "message", "HTML file saved to device."));
+        } catch (Exception e) { error("export", "Could not save the HTML file.", null); }
+      });
+      return;
+    }
+    if (request == EXPORT_ZIP_REQUEST) {
+      String htmlPayload = pendingExportHtml;
+      String zipTitle = pendingExportTitle;
+      pendingExportHtml = "";
+      pendingExportTitle = "";
+      if (result != RESULT_OK || data == null || data.getData() == null || htmlPayload.isEmpty()) return;
+      Uri zipDest = data.getData();
+      settingsNetwork.execute(() -> {
+        try (OutputStream out = getContentResolver().openOutputStream(zipDest, "wt")) {
+          if (out == null) throw new IOException("No document stream");
+          ProjectZipExporter.writeZip(out, zipTitle, htmlPayload);
+          emit(json("type", "clipboard", "message", "ZIP project (index.html + style.css + script.js) saved."));
+        } catch (Exception e) { error("export", "Could not save the ZIP project.", null); }
+      });
       return;
     }
     if (request != EXPORT_TRANSCRIPT_REQUEST || result != RESULT_OK || data == null || data.getData() == null) return;

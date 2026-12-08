@@ -32,7 +32,7 @@ export type MobileAction =
   | { action: 'read_screen'; url?: string }
   | { action: 'install_app'; app: string }
   | { action: 'screen_action'; operation: 'inspect' | 'tap' | 'type' | 'scroll_down' | 'scroll_up' | 'back' | 'stop'; target?: string; text?: string; elementIndex?: number; submit?: boolean; confirm?: boolean }
-  | { action: 'open_canvas'; kind: 'code' | 'html' | 'flashcards' | 'quiz' | 'chart'; title?: string; language?: string; text?: string; items?: string }
+  | { action: 'open_canvas'; kind: 'code' | 'html' | 'graph' | 'flashcards' | 'quiz' | 'chart'; title?: string; language?: string; text?: string; items?: string }
   | { action: 'vault_save'; category?: string; title?: string; text?: string; person?: string; amount?: number; direction?: string; status?: string; tags?: string }
   | { action: 'vault_query'; query?: string; category?: string; person?: string; status?: string }
   | { action: 'vault_update'; vaultId: string; status?: string; delete?: boolean }
@@ -89,9 +89,9 @@ export const MOBILE_TOOL = {
     target: { type: 'STRING', description: 'For screen_action(tap/type): visible button label or input box hint.' },
     elementIndex: { type: 'INTEGER', description: 'For screen_action(tap): element index returned by screen_action(inspect).' },
     submit: { type: 'BOOLEAN', description: 'For screen_action(type): press Enter/Search after typing (default true).' },
-    kind: { type: 'STRING', enum: ['code', 'html', 'flashcards', 'quiz', 'chart'], description: 'For open_canvas: code, html (live runnable preview), flashcards, quiz, or chart.' },
+    kind: { type: 'STRING', enum: ['code', 'html', 'graph', 'flashcards', 'quiz', 'chart'], description: 'For open_canvas: html (live runnable website, web app, 2D game with offline canvas-physics.js window.JarvisPhysics, or 3D Three.js WebGL game using offline canvas-three.js window.THREE), graph (interactive 2D math graphing calculator), code, flashcards, quiz, or chart.' },
     language: { type: 'STRING', description: 'For open_canvas(code): programming language name.' },
-    items: { type: 'STRING', description: 'REQUIRED for open_canvas when kind is quiz, flashcards, or chart: valid JSON array string. Quiz MUST use [{"q":"Question?","options":["Opt 1","Opt 2","Opt 3","Opt 4"],"answer":0,"explain":"Why"}]. Flashcards: [{"front":"Question/Term","back":"Answer"}]. Chart: [{"label":"Name","value":123}]. Never leave empty.' },
+    items: { type: 'STRING', description: 'REQUIRED for open_canvas when kind is graph, quiz, flashcards, or chart: valid JSON array string. Graph: ["x^2 - 4x + 3", "sin(x)"]. Quiz MUST use [{"q":"Question?","options":["Opt 1","Opt 2","Opt 3","Opt 4"],"answer":0,"explain":"Why"}]. Flashcards: [{"front":"Question/Term","back":"Answer"}]. Chart: [{"label":"Name","value":123}]. Never leave empty.' },
     category: { type: 'STRING', enum: ['finance', 'study', 'people', 'promises', 'dates', 'preferences', 'general', 'all'], description: 'For vault_save/vault_query: Super-Memory Vault category.' },
     person: { type: 'STRING', description: 'For vault_save/vault_query: associated person name.' },
     amount: { type: 'NUMBER', description: 'For vault_save(finance): numeric monetary amount.' },

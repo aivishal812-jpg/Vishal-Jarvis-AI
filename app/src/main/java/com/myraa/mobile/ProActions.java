@@ -105,8 +105,9 @@ final class ProActions {
     String kind = args.optString("kind", "code").trim().toLowerCase(Locale.ROOT);
     if ("flashcard".equals(kind) || "cards".equals(kind)) kind = "flashcards";
     if ("mcq".equals(kind) || "test".equals(kind)) kind = "quiz";
-    if ("graph".equals(kind) || "bar".equals(kind)) kind = "chart";
-    if (!java.util.Arrays.asList("code", "html", "flashcards", "quiz", "chart").contains(kind)) kind = "code";
+    if ("bar".equals(kind)) kind = "chart";
+    if ("plot".equals(kind) || "function".equals(kind) || "math_graph".equals(kind)) kind = "graph";
+    if (!java.util.Arrays.asList("code", "html", "flashcards", "quiz", "chart", "graph").contains(kind)) kind = "code";
 
     String title = args.optString("title", "").trim();
     if (title.isEmpty()) {
@@ -114,9 +115,10 @@ final class ProActions {
         : "flashcards".equals(kind) ? "Study Flashcards"
         : "quiz".equals(kind) ? "Interactive Quiz"
         : "chart".equals(kind) ? "Visual Chart"
+        : "graph".equals(kind) ? "Math Function Grapher"
         : "Code Lab";
     }
-    String language = args.optString("language", "html".equals(kind) ? "html" : "text").trim();
+    String language = args.optString("language", "html".equals(kind) ? "html" : "graph".equals(kind) ? "math" : "text").trim();
     String content = stripCodeFences(args.optString("content", args.optString("text", "")).trim());
 
     if ("code".equals(kind) || "html".equals(kind)) {
@@ -124,7 +126,7 @@ final class ProActions {
         return new JSONObject().put("ok", false)
           .put("error", "Canvas-এ দেখানোর জন্য সম্পূর্ণ কোড বা HTML `text` ফিল্ডে দাও।");
       }
-      if (content.length() > 24000) content = content.substring(0, 24000);
+      if (content.length() > 96000) content = content.substring(0, 96000);
       JSONObject payload = new JSONObject()
         .put("kind", kind).put("title", title).put("language", language).put("content", content);
       return new JSONObject().put("ok", true).put("payload", payload);
@@ -168,6 +170,29 @@ final class ProActions {
       if (clean.length() == 0) {
         return new JSONObject().put("ok", false)
           .put("error", "Chart খোলার জন্য `items` ফিল্ডে JSON array দাও: [{\"label\":\"নাম\",\"value\":500}]। এখন আবার open_canvas কল করো।");
+      }
+    } else if ("graph".equals(kind)) {
+      if (rawItems != null) {
+        for (int i = 0; i < rawItems.length() && clean.length() < 6; i++) {
+          Object entry = rawItems.opt(i);
+          String expr = "";
+          if (entry instanceof String) {
+            expr = ((String) entry).trim();
+          } else if (entry instanceof JSONObject) {
+            expr = firstNonEmpty((JSONObject) entry, "expr", "expression", "equation", "fn", "formula", "y", "label");
+          }
+          if (!expr.isEmpty()) clean.put(expr);
+        }
+      }
+      if (clean.length() == 0 && !content.isEmpty()) {
+        for (String part : content.split("[\\n;,]")) {
+          String expr = part.trim();
+          if (!expr.isEmpty() && clean.length() < 6) clean.put(expr);
+        }
+      }
+      if (clean.length() == 0) {
+        return new JSONObject().put("ok", false)
+          .put("error", "Graph আঁকার জন্য `items` ফিল্ডে সমীকরণের JSON array দাও, যেমন [\"x^2 - 4x + 3\", \"sin(x)\"]।");
       }
     }
 

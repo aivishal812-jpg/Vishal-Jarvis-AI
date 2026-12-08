@@ -1,26 +1,44 @@
+import { mountMathGrapher } from './MathGrapher';
+import { ProjectVault } from './ProjectVault';
+
 export interface FlashcardItem { front: string; back: string }
 export interface QuizItem { q: string; options: string[]; answer: number; explain?: string }
 export interface ChartItem { label: string; value: number }
 
 export interface CanvasPayload {
-  kind: 'code' | 'html' | 'flashcards' | 'quiz' | 'chart';
+  kind: 'code' | 'html' | 'graph' | 'flashcards' | 'quiz' | 'chart';
   title: string;
   language?: string;
   content?: string;
   previewUrl?: string;
   items?: unknown[];
+  projectId?: string;
+  versionNote?: string;
 }
 
 export interface CanvasActions {
   onCopy: (text: string) => void;
   onShare: (text: string) => void;
+  onExportHtml?: (title: string, html: string) => void;
+  onExportZip?: (title: string, html: string) => void;
+  onStageHtml?: (html: string) => string;
+  onAutoFix?: (title: string, html: string, errors: string[]) => void;
+  onModifyWithAi?: (title: string, html: string, instruction: string) => void;
+  onProjectsChanged?: () => void;
+}
+
+interface ConsoleEntry {
+  level: 'log' | 'warn' | 'error';
+  message: string;
+  time: string;
 }
 
 /**
- * Live Interactive HUD & Code / Visual Lab ("Jarvis Canvas").
- * Renders syntax-highlighted code, sandboxed runnable HTML/CSS/JS previews,
- * interactive flip flashcards, MCQ quizzes, and visual data charts inside a
- * liquid-glass dialog matching Vishal Jarvis's dark and warm-light themes.
+ * Live Interactive HUD & Full-Stack Coding / 3D Game / Math Studio ("Jarvis Canvas").
+ * Renders live runnable websites, WebGL2 Three.js 3D games, 2D rigid-body physics games,
+ * interactive pan/zoom Math Grapher, live-editable Source Code with instant Re-Run,
+ * built-in DevTools Console + FPS meter, Project Version History (v1/v2/v3),
+ * Modify-with-AI bar, ZIP/HTML export, syntax-highlighted code, flashcards, quizzes, and charts.
  */
 export class JarvisCanvas {
   private readonly dialog: HTMLDialogElement;
@@ -29,6 +47,9 @@ export class JarvisCanvas {
   private readonly bodyEl: HTMLElement;
   private readonly toolbarEl: HTMLElement;
   private readonly actions: CanvasActions;
+  private onRuntimeError: ((message: string, line: number) => void) | null = null;
+  private onConsoleMessage: ((level: 'log' | 'warn' | 'error', message: string) => void) | null = null;
+  private onFpsUpdate: ((fps: number) => void) | null = null;
 
   constructor(dialog: HTMLDialogElement, actions: CanvasActions) {
     this.dialog = dialog;
@@ -40,37 +61,72 @@ export class JarvisCanvas {
     this.dialog.addEventListener('click', ev => {
       if (ev.target === this.dialog) this.close();
     });
+    this.dialog.addEventListener('close', () => {
+      this.resetListeners();
+    });
+    window.addEventListener('message', ev => {
+      const data = ev.data as { type?: string; message?: string; line?: number; level?: string; fps?: number } | null;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'jarvis-canvas-error' && this.onRuntimeError) {
+        this.onRuntimeError(String(data.message || 'Runtime error'), Number(data.line || 0));
+      } else if (data.type === 'jarvis-canvas-console' && this.onConsoleMessage) {
+        const lvl = data.level === 'error' ? 'error' : data.level === 'warn' ? 'warn' : 'log';
+        this.onConsoleMessage(lvl, String(data.message || ''));
+      } else if (data.type === 'jarvis-canvas-fps' && this.onFpsUpdate) {
+        const fps = Number(data.fps);
+        if (Number.isFinite(fps) && fps >= 0) this.onFpsUpdate(Math.round(fps));
+      }
+    });
+  }
+
+  private resetListeners() {
+    this.dialog.classList.remove('canvas-fullscreen');
+    this.onRuntimeError = null;
+    this.onConsoleMessage = null;
+    this.onFpsUpdate = null;
   }
 
   open(raw: Partial<CanvasPayload>) {
-    const kind = (['code', 'html', 'flashcards', 'quiz', 'chart'].includes(String(raw.kind || ''))
+    const kind = (['code', 'html', 'graph', 'flashcards', 'quiz', 'chart'].includes(String(raw.kind || ''))
       ? raw.kind
       : 'code') as CanvasPayload['kind'];
     const title = String(raw.title || 'Jarvis Canvas').trim();
-    const language = String(raw.language || (kind === 'html' ? 'html' : 'code')).trim();
+    const language = String(raw.language || (kind === 'html' ? 'html' : kind === 'graph' ? 'math' : 'code')).trim();
     const content = stripFences(String(raw.content || ''));
     const items = coerceItems(raw.items);
 
+    const is3d = kind === 'html' && /\bTHREE\b|webgl/i.test(content);
+    const isPhysics = kind === 'html' && /\bJarvisPhysics\b|PhysicsWorld/i.test(content);
     this.titleEl.textContent = title;
     this.badgeEl.textContent = kind === 'code' ? language.toUpperCase()
-      : kind === 'html' ? 'LIVE WEB LAB'
+      : kind === 'html' ? (is3d ? '3D WEBGL STUDIO' : isPhysics ? '2D PHYSICS STUDIO' : 'LIVE WEB STUDIO')
+      : kind === 'graph' ? 'MATH GRAPHER'
       : kind === 'flashcards' ? 'FLASHCARDS'
       : kind === 'quiz' ? 'QUIZ DRILL'
       : 'VISUAL CHART';
 
+    this.resetListeners();
     this.toolbarEl.replaceChildren();
     this.bodyEl.replaceChildren();
 
-    if (kind === 'code') this.renderCode(content, language);
-    else if (kind === 'html') this.renderHtml(content, typeof raw.previewUrl === 'string' ? raw.previewUrl : undefined);
-    else if (kind === 'flashcards') this.renderFlashcards(items.map(normalizeFlashcard).filter((x): x is FlashcardItem => !!x));
-    else if (kind === 'quiz') this.renderQuiz(items.map(normalizeQuiz).filter((x): x is QuizItem => !!x));
-    else if (kind === 'chart') this.renderChart(items.map(normalizeChart).filter((x): x is ChartItem => !!x));
+    if (kind === 'code') this.renderCode(title, content, language, raw.projectId);
+    else if (kind === 'html') {
+      this.renderHtml(title, content, typeof raw.previewUrl === 'string' ? raw.previewUrl : undefined, raw.projectId, raw.versionNote);
+    } else if (kind === 'graph') {
+      this.renderGraph(title, items, content, raw.projectId);
+    } else if (kind === 'flashcards') {
+      this.renderFlashcards(items.map(normalizeFlashcard).filter((x): x is FlashcardItem => !!x));
+    } else if (kind === 'quiz') {
+      this.renderQuiz(items.map(normalizeQuiz).filter((x): x is QuizItem => !!x));
+    } else if (kind === 'chart') {
+      this.renderChart(items.map(normalizeChart).filter((x): x is ChartItem => !!x));
+    }
 
     if (!this.dialog.open) this.dialog.showModal();
   }
 
   close() {
+    this.resetListeners();
     if (this.dialog.open) this.dialog.close();
   }
 
@@ -84,67 +140,422 @@ export class JarvisCanvas {
     return btn;
   }
 
-  private renderCode(code: string, language: string) {
-    this.addToolbarBtn('Copy Code', () => this.actions.onCopy(code), true);
-    this.addToolbarBtn('Share', () => this.actions.onShare(code));
+  private renderCode(title: string, initialCode: string, language: string, projectId?: string) {
+    let activeCode = initialCode;
+    const saved = ProjectVault.recordVersion({ projectId, title, kind: 'code', language, content: activeCode });
+    let project = saved.project;
+    this.actions.onProjectsChanged?.();
+
+    this.addToolbarBtn('Copy Code', () => this.actions.onCopy(activeCode), true);
+    this.addToolbarBtn('Share', () => this.actions.onShare(activeCode));
 
     const wrap = document.createElement('div');
     wrap.className = 'canvas-code-wrap';
     const meta = document.createElement('div');
     meta.className = 'canvas-code-meta';
-    const lines = code.split('\n');
-    meta.textContent = `${language.toUpperCase()} · ${lines.length} lines`;
     const pre = document.createElement('pre');
     pre.className = 'canvas-code';
     const codeEl = document.createElement('code');
-    codeEl.appendChild(highlightCodeSafe(code));
+
+    const drawCode = (code: string) => {
+      activeCode = code;
+      meta.textContent = `${language.toUpperCase()} · ${code.split('\n').length} lines`;
+      codeEl.replaceChildren(highlightCodeSafe(code));
+    };
+
+    if (project.versions.length > 1) {
+      const verSelect = document.createElement('select');
+      verSelect.className = 'canvas-version-select';
+      verSelect.setAttribute('aria-label', 'Switch saved version');
+      project.versions.forEach((v, i) => {
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = v.label;
+        verSelect.appendChild(opt);
+      });
+      verSelect.value = String(saved.versionIndex);
+      verSelect.onchange = () => {
+        const picked = project.versions[Number(verSelect.value)];
+        if (picked) drawCode(picked.content);
+      };
+      this.toolbarEl.appendChild(verSelect);
+    }
+
+    drawCode(activeCode);
     pre.appendChild(codeEl);
     wrap.append(meta, pre);
     this.bodyEl.appendChild(wrap);
   }
 
-  private renderHtml(html: string, previewUrl?: string) {
+  private renderHtml(title: string, initialHtml: string, initialPreviewUrl?: string, projectId?: string, versionNote?: string) {
     let mode: 'preview' | 'code' = 'preview';
+    let fullscreen = false;
+    let desktopMode = false;
+    let consoleOpen = false;
+    let activeHtml = initialHtml;
+    let activePreviewUrl = initialPreviewUrl || '';
+    const errors: string[] = [];
+    const logs: ConsoleEntry[] = [];
+
+    const saved = ProjectVault.recordVersion({
+      projectId,
+      title,
+      kind: 'html',
+      language: 'html',
+      content: activeHtml,
+      note: versionNote,
+    });
+    let project = saved.project;
+    let activeVersionIdx = saved.versionIndex;
+    this.actions.onProjectsChanged?.();
+
     const previewBtn = this.addToolbarBtn('Live Preview', () => setMode('preview'), true);
-    const codeBtn = this.addToolbarBtn('Source Code', () => setMode('code'));
-    const loadPreview = () => {
-      if (previewUrl) {
+    const codeBtn = this.addToolbarBtn('✎ Code Editor', () => setMode('code'));
+
+    const verSelect = document.createElement('select');
+    verSelect.className = 'canvas-version-select';
+    verSelect.setAttribute('aria-label', 'Version history');
+    const syncVersionOptions = () => {
+      verSelect.replaceChildren();
+      project.versions.forEach((v, idx) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = v.label;
+        verSelect.appendChild(opt);
+      });
+      verSelect.value = String(activeVersionIdx);
+      verSelect.hidden = project.versions.length <= 1;
+    };
+    syncVersionOptions();
+    verSelect.onchange = () => {
+      const idx = Number(verSelect.value);
+      const v = project.versions[idx];
+      if (!v) return;
+      activeVersionIdx = idx;
+      activeHtml = v.content;
+      editor.value = activeHtml;
+      updateEditorMeta();
+      activePreviewUrl = this.actions.onStageHtml?.(activeHtml) || '';
+      setMode('preview');
+      reloadFrame();
+    };
+    this.toolbarEl.appendChild(verSelect);
+
+    const consoleBtn = this.addToolbarBtn('🖥️ Console (0)', () => {
+      consoleOpen = !consoleOpen;
+      consolePanel.hidden = !consoleOpen;
+      consoleBtn.classList.toggle('primary', consoleOpen);
+    });
+
+    const fpsPill = document.createElement('span');
+    fpsPill.className = 'canvas-fps-pill';
+    fpsPill.textContent = '-- FPS';
+    this.toolbarEl.appendChild(fpsPill);
+
+    const fullBtn = this.addToolbarBtn('⛶ Fullscreen', () => {
+      fullscreen = !fullscreen;
+      this.dialog.classList.toggle('canvas-fullscreen', fullscreen);
+      fullBtn.textContent = fullscreen ? '⤡ Exit Full' : '⛶ Fullscreen';
+      fullBtn.classList.toggle('primary', fullscreen);
+    });
+    const vpBtn = this.addToolbarBtn('💻 Desktop', () => {
+      desktopMode = !desktopMode;
+      frameWrap.classList.toggle('desktop-viewport', desktopMode);
+      vpBtn.textContent = desktopMode ? '📱 Mobile' : '💻 Desktop';
+    });
+
+    const reloadFrame = () => {
+      errors.length = 0;
+      logs.length = 0;
+      renderConsole();
+      errorBar.hidden = true;
+      fpsPill.textContent = '-- FPS';
+      if (activePreviewUrl) {
         frame.removeAttribute('srcdoc');
-        frame.src = previewUrl;
+        frame.src = activePreviewUrl;
       } else {
-        frame.removeAttribute('src');
-        frame.srcdoc = html;
+        const staged = this.actions.onStageHtml?.(activeHtml) || '';
+        if (staged) {
+          activePreviewUrl = staged;
+          frame.removeAttribute('srcdoc');
+          frame.src = staged;
+        } else {
+          frame.removeAttribute('src');
+          frame.srcdoc = activeHtml;
+        }
       }
     };
-    this.addToolbarBtn('Restart', () => {
+
+    this.addToolbarBtn('↻ Restart', () => {
       setMode('preview');
       frame.src = 'about:blank';
-      window.setTimeout(loadPreview, 24);
+      window.setTimeout(reloadFrame, 24);
     });
-    this.addToolbarBtn('Copy', () => this.actions.onCopy(html));
+    if (this.actions.onExportHtml) {
+      this.addToolbarBtn('💾 .html', () => this.actions.onExportHtml?.(title, activeHtml));
+    }
+    if (this.actions.onExportZip) {
+      this.addToolbarBtn('📦 .zip', () => this.actions.onExportZip?.(title, activeHtml));
+    }
+    this.addToolbarBtn('Copy', () => this.actions.onCopy(activeHtml));
+
+    const frameWrap = document.createElement('div');
+    frameWrap.className = 'canvas-iframe-wrap';
 
     const frame = document.createElement('iframe');
     frame.className = 'canvas-iframe';
     frame.setAttribute('sandbox', 'allow-scripts');
-    frame.setAttribute('title', 'Jarvis Live HTML Preview');
-    loadPreview();
+    frame.setAttribute('title', 'Jarvis Live Studio Preview');
+    frameWrap.appendChild(frame);
 
-    const pre = document.createElement('pre');
-    pre.className = 'canvas-code';
-    pre.hidden = true;
-    const codeEl = document.createElement('code');
-    codeEl.appendChild(highlightCodeSafe(html));
-    pre.appendChild(codeEl);
+    const errorBar = document.createElement('div');
+    errorBar.className = 'canvas-error-bar';
+    errorBar.hidden = true;
+    const errorMsg = document.createElement('span');
+    errorMsg.className = 'canvas-error-msg';
+    const fixBtn = document.createElement('button');
+    fixBtn.type = 'button';
+    fixBtn.className = 'canvas-btn primary canvas-fix-btn';
+    fixBtn.textContent = '🔧 Auto-Fix';
+    fixBtn.onclick = () => {
+      this.actions.onAutoFix?.(title, activeHtml, [...errors]);
+    };
+    errorBar.append(errorMsg, fixBtn);
+
+    // Collapsible DevTools Console Panel
+    const consolePanel = document.createElement('div');
+    consolePanel.className = 'canvas-console';
+    consolePanel.hidden = true;
+    const consoleHead = document.createElement('div');
+    consoleHead.className = 'canvas-console-head';
+    const consoleTitle = document.createElement('span');
+    consoleTitle.textContent = 'DevTools Console';
+    const consoleActions = document.createElement('div');
+    consoleActions.className = 'canvas-console-actions';
+    const consoleClear = document.createElement('button');
+    consoleClear.type = 'button';
+    consoleClear.className = 'canvas-mini-btn';
+    consoleClear.textContent = 'Clear';
+    consoleClear.onclick = () => { logs.length = 0; renderConsole(); };
+    consoleActions.appendChild(consoleClear);
+    consoleHead.append(consoleTitle, consoleActions);
+    const consoleList = document.createElement('div');
+    consoleList.className = 'canvas-console-list';
+    consolePanel.append(consoleHead, consoleList);
+
+    const renderConsole = () => {
+      consoleBtn.textContent = `🖥️ Console (${logs.length})`;
+      consoleBtn.classList.toggle('has-error', errors.length > 0);
+      consoleList.replaceChildren();
+      if (!logs.length) {
+        const empty = document.createElement('div');
+        empty.className = 'console-empty';
+        empty.textContent = 'No console logs yet. Use console.log(), console.warn(), or console.error() inside your code.';
+        consoleList.appendChild(empty);
+        return;
+      }
+      for (const entry of logs) {
+        const row = document.createElement('div');
+        row.className = `console-row ${entry.level}`;
+        const tag = document.createElement('span');
+        tag.className = 'console-tag';
+        tag.textContent = entry.level.toUpperCase();
+        const msg = document.createElement('span');
+        msg.className = 'console-msg';
+        msg.textContent = entry.message;
+        const tm = document.createElement('span');
+        tm.className = 'console-time';
+        tm.textContent = entry.time;
+        row.append(tag, msg, tm);
+        consoleList.appendChild(row);
+      }
+      consoleList.scrollTop = consoleList.scrollHeight;
+    };
+
+    const pushLog = (level: 'log' | 'warn' | 'error', message: string) => {
+      const now = new Date();
+      const time = `${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+      logs.push({ level, message: message.slice(0, 600), time });
+      if (logs.length > 80) logs.shift();
+      renderConsole();
+    };
+
+    this.onRuntimeError = (message, line) => {
+      const formatted = line > 0 ? `Line ${line}: ${message}` : message;
+      if (!errors.includes(formatted) && errors.length < 5) {
+        errors.push(formatted);
+      }
+      errorMsg.textContent = `Runtime error (${errors.length}): ${errors[0]}`;
+      errorBar.hidden = false;
+      pushLog('error', formatted);
+    };
+
+    this.onConsoleMessage = (level, message) => {
+      if (level === 'error' && errors.length < 5 && !errors.includes(message)) {
+        errors.push(message);
+      }
+      pushLog(level, message);
+    };
+
+    this.onFpsUpdate = fps => {
+      fpsPill.textContent = `${fps} FPS`;
+      fpsPill.classList.toggle('fps-low', fps > 0 && fps < 30);
+    };
+
+    // Live Editable Source Code Editor
+    const editorWrap = document.createElement('div');
+    editorWrap.className = 'canvas-code-wrap';
+    editorWrap.hidden = true;
+    const editorHead = document.createElement('div');
+    editorHead.className = 'canvas-editor-head';
+    const meta = document.createElement('span');
+    meta.className = 'canvas-code-meta-inline';
+    const editorBtns = document.createElement('div');
+    editorBtns.className = 'canvas-editor-btns';
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'canvas-mini-btn';
+    resetBtn.textContent = 'Revert';
+    resetBtn.onclick = () => {
+      editor.value = activeHtml;
+      updateEditorMeta();
+    };
+
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'canvas-mini-btn primary';
+    runBtn.textContent = '▶ Run Changes';
+    runBtn.onclick = () => {
+      const edited = editor.value;
+      activeHtml = edited;
+      const nextSaved = ProjectVault.recordVersion({
+        projectId: project.id,
+        title,
+        kind: 'html',
+        language: 'html',
+        content: activeHtml,
+        note: 'edited',
+      });
+      project = nextSaved.project;
+      activeVersionIdx = nextSaved.versionIndex;
+      syncVersionOptions();
+      this.actions.onProjectsChanged?.();
+      activePreviewUrl = this.actions.onStageHtml?.(activeHtml) || '';
+      setMode('preview');
+      frame.src = 'about:blank';
+      window.setTimeout(reloadFrame, 24);
+    };
+
+    editorBtns.append(resetBtn, runBtn);
+    editorHead.append(meta, editorBtns);
+
+    const editor = document.createElement('textarea');
+    editor.className = 'canvas-editor';
+    editor.value = activeHtml;
+    editor.setAttribute('spellcheck', 'false');
+    editor.setAttribute('autocapitalize', 'off');
+    editor.setAttribute('autocomplete', 'off');
+    editor.setAttribute('aria-label', 'Live HTML CSS JavaScript source editor');
+    const updateEditorMeta = () => {
+      const dirty = editor.value !== activeHtml;
+      meta.textContent = `HTML5 / CSS3 / JS · ${editor.value.split('\n').length} lines${dirty ? ' · unsaved' : ''}`;
+    };
+    editor.addEventListener('input', updateEditorMeta);
+    updateEditorMeta();
+
+    editorWrap.append(editorHead, editor);
+
+    // Bottom "Modify with AI" bar
+    const modifyBar = document.createElement('div');
+    modifyBar.className = 'canvas-modify-bar';
+    if (this.actions.onModifyWithAi) {
+      const modInput = document.createElement('input');
+      modInput.type = 'text';
+      modInput.placeholder = '✨ Modify with AI (e.g. add sound effects, boss level, neon theme)…';
+      modInput.setAttribute('aria-label', 'Ask Jarvis to modify this project');
+      const modBtn = document.createElement('button');
+      modBtn.type = 'button';
+      modBtn.className = 'primary';
+      modBtn.textContent = '✨ Apply';
+      const triggerModify = () => {
+        const instruction = modInput.value.trim();
+        if (!instruction) return;
+        const latestCode = mode === 'code' ? editor.value : activeHtml;
+        modInput.value = '';
+        this.actions.onModifyWithAi?.(title, latestCode, instruction);
+      };
+      modBtn.onclick = triggerModify;
+      modInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); triggerModify(); }
+      });
+      modifyBar.append(modInput, modBtn);
+    } else {
+      modifyBar.hidden = true;
+    }
 
     const setMode = (next: 'preview' | 'code') => {
       mode = next;
-      frame.hidden = mode !== 'preview';
-      pre.hidden = mode !== 'code';
+      frameWrap.hidden = mode !== 'preview';
+      editorWrap.hidden = mode !== 'code';
       previewBtn.classList.toggle('primary', mode === 'preview');
       codeBtn.classList.toggle('primary', mode === 'code');
     };
 
-    this.bodyEl.append(frame, pre);
+    this.bodyEl.append(frameWrap, errorBar, consolePanel, editorWrap, modifyBar);
+    reloadFrame();
+  }
+
+  private renderGraph(title: string, rawItems: unknown[], content: string, projectId?: string) {
+    const expressions: string[] = [];
+    for (const item of rawItems) {
+      if (typeof item === 'string' && item.trim()) {
+        expressions.push(item.trim());
+      } else if (item && typeof item === 'object') {
+        const o = item as Record<string, unknown>;
+        const expr = pickStr(o, ['expr', 'expression', 'equation', 'fn', 'formula', 'y', 'label']);
+        if (expr) expressions.push(expr);
+      }
+    }
+    if (!expressions.length && content.trim()) {
+      for (const part of content.split(/[\n;,]/)) {
+        const cleaned = part.trim();
+        if (cleaned) expressions.push(cleaned);
+      }
+    }
+    const initialExprs = expressions.length ? expressions.slice(0, 6) : ['sin(x)', 'x^2 - 4'];
+    let currentExprs = [...initialExprs];
+
+    const saved = ProjectVault.recordVersion({
+      projectId,
+      title,
+      kind: 'graph',
+      language: 'math',
+      content: JSON.stringify(currentExprs),
+    });
+    const project = saved.project;
+    this.actions.onProjectsChanged?.();
+
+    this.addToolbarBtn('Copy Equations', () => this.actions.onCopy(currentExprs.map(e => `y = ${e}`).join('\n')), true);
+    this.addToolbarBtn('Share', () => this.actions.onShare(`${title}\n${currentExprs.map(e => `y = ${e}`).join('\n')}`));
+
+    let saveTimer: ReturnType<typeof setTimeout> | undefined;
+    mountMathGrapher(this.bodyEl, initialExprs, updated => {
+      currentExprs = updated.filter(Boolean);
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        if (!currentExprs.length) return;
+        ProjectVault.recordVersion({
+          projectId: project.id,
+          title,
+          kind: 'graph',
+          language: 'math',
+          content: JSON.stringify(currentExprs),
+          note: 'edited',
+        });
+        this.actions.onProjectsChanged?.();
+      }, 600);
+    });
   }
 
   private renderFlashcards(rawCards: FlashcardItem[]) {
