@@ -153,6 +153,71 @@ final class CodeValidator {
     return out.toString();
   }
 
+  private static final Pattern GAME_PROMPT = Pattern.compile(
+    "(?iu)(\\b(game|racing|racer|drive|driving|shooter|fighter|jet|mario|platformer|runner|snake|arcade|cricket|football|soccer|chess|ludo|puzzle|tetris|flappy|breakout|brick|pong|space\\s+invader|zombie|battle|fight|car\\s+game|bike\\s+game)\\b|গেম|রেসিং|গাড়ির\\s*গেম|কার\\s*গেম|খেলা|गेम|रेसिंग)");
+  private static final Pattern CAR_PROMPT = Pattern.compile(
+    "(?iu)(\\b(car|racing|racer|hypercar|supercar|sports\\s*car|truck|jeep|taxi|f1|formula|drift|highway|driving|vehicle)\\b|কার|গাড়ি|গাড়ি|রেসিং|कार|गाड़ी)");
+
+  static boolean isGamePrompt(String prompt) {
+    return prompt != null && GAME_PROMPT.matcher(prompt).find();
+  }
+
+  static boolean isCarPrompt(String prompt) {
+    return prompt != null && CAR_PROMPT.matcher(prompt).find();
+  }
+
+  /**
+   * Full request-aware audit for generated HTML apps & games.
+   * Enforces syntax/tags/secrets/ID-wiring PLUS semantic completeness:
+   * - Playable games MUST have an animation loop, interactive touch/key controls, scoring/game-over/restart, and substantial code.
+   * - 3D cars MUST have visible wheels/tires (CylinderGeometry/TorusGeometry/wheel meshes) and 3D car games MUST have a road/track & gameplay obstacles.
+   */
+  static String auditForRequest(String requestHint, String rawHtml) {
+    String base = audit("html", "html", rawHtml);
+    if (!base.isEmpty()) return base;
+    String html = rawHtml == null ? "" : rawHtml.trim();
+    String low = html.toLowerCase(Locale.ROOT);
+    boolean isGame = isGamePrompt(requestHint);
+    boolean isCar = isCarPrompt(requestHint);
+    boolean usesThree = low.contains("three.") || low.contains("canvas-three");
+
+    if (isGame) {
+      if (html.length() < 2000) {
+        return "Generated game is too short/incomplete (" + html.length() + " chars). Build a complete, playable game with full visuals, controls, scoring, and Game Over/Restart screens.";
+      }
+      boolean hasLoop = low.contains("requestanimationframe") || low.contains("setinterval");
+      if (!hasLoop) {
+        return "Game is missing a real-time game loop (requestAnimationFrame). Implement a smooth 60fps clamped-dt game loop.";
+      }
+      boolean hasControls = low.contains("pointerdown") || low.contains("touchstart") || low.contains("keydown")
+        || low.contains("mousedown") || low.contains("onclick") || low.contains("addeventlistener");
+      if (!hasControls) {
+        return "Game is missing player controls. Wire responsive mobile touch buttons (pointerdown/touchstart) AND desktop keyboard controls.";
+      }
+      boolean hasMechanics = (low.contains("score") || low.contains("point") || low.contains("lap") || low.contains("win") || low.contains("level"))
+        && (low.contains("gameover") || low.contains("game over") || low.contains("restart") || low.contains("reset") || low.contains("retry") || low.contains("play again"));
+      if (!hasMechanics) {
+        return "Game lacks real gameplay loop mechanics (score/progress + collision/Game Over + Restart button). Add complete playable game rules, HUD, and Start/Game Over screens.";
+      }
+    }
+
+    if (isCar && usesThree) {
+      boolean hasWheels = low.contains("cylindergeometry") || low.contains("torusgeometry")
+        || low.contains("wheel") || low.contains("tire") || low.contains("tyre");
+      if (!hasWheels) {
+        return "3D car is missing wheels! Build a complete multi-part car THREE.Group with 4 visible rotating wheels (CylinderGeometry rotated rotation.z = Math.PI/2 at all 4 corners), chassis, cabin, windshield, headlights, and taillights resting on y = 0.";
+      }
+      if (isGame) {
+        boolean hasRoad = low.contains("road") || low.contains("track") || low.contains("lane")
+          || low.contains("asphalt") || low.contains("highway") || low.contains("ground");
+        if (!hasRoad) {
+          return "3D car racing game is missing a visible road/track environment. Add a wide multi-lane road with scrolling lane markings, curbs, roadside scenery, oncoming traffic cars, and collectible coins.";
+        }
+      }
+    }
+    return "";
+  }
+
   /** Computes a 0-100 Engineering Mind Map compliance score across Branches 1-7 for HTML apps. */
   static int auditEngineeringScore(String html) {
     if (html == null || html.trim().isEmpty()) return 0;

@@ -1,0 +1,231 @@
+package com.myraa.mobile;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import javax.net.ssl.HttpsURLConnection;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/**
+ * Dual-Brain Mixture-of-Agents (MoA) + RouteLLM Smart Router + Offline Local Fallback Engine.
+ *
+ * Connects the user's Primary AI Key (Gemini / Grok / Groq) with an official Secondary AI Brain
+ * (GitHub Models at https://models.github.ai/inference — GPT-4o, DeepSeek-R1, Llama-3.3, Phi-4):
+ * - RouteLLM Classifier routes trivial requests to the fast primary model and complex coding/reasoning
+ *   tasks to Dual-Brain MoA collaboration (Builder + Critic/Upgrader).
+ * - Automatic Failover seamlessly cascades to GitHub Models if Primary hits quota/rate-limit/5xx.
+ * - Offline Local Brain answers math, time, semantic vector memory & vault queries even without internet.
+ */
+final class DualBrainRouter {
+  enum Route { FAST_PRIMARY, DUAL_BRAIN_MOA, SECONDARY_GITHUB_ONLY, OFFLINE_LOCAL }
+
+  private static final Pattern COMPLEX_REASONING = Pattern.compile(
+    "(?iu)(\\b(architect|architecture|algorithm|compare|analyze|analyse|debug|refactor|optimize|proof|derive|theorem|system\\s+design|full[- ]?stack|3d|game|racing|strategy|business\\s+plan|deep\\s+dive|step\\s+by\\s+step|pros\\s+and\\s+cons|explain\\s+in\\s+detail)\\b|আর্কিটেকচার|অ্যালগরিদম|বিশ্লেষণ|বিস্তারিত|প্রমাণ\\s*করো|তুলনা\\s*করো|গেম\\s*বানা|থ্রিডি|ডিবাগ|অপ্টিমাইজ)");
+
+  private DualBrainRouter() {}
+
+  /** RouteLLM-inspired lightweight complexity & availability router (pure JVM testable). */
+  static Route classifyRoute(String prompt, boolean hasPrimary, boolean hasSecondary, boolean moaEnabled) {
+    if (!hasPrimary && !hasSecondary) return Route.OFFLINE_LOCAL;
+    if (!hasPrimary) return Route.SECONDARY_GITHUB_ONLY;
+    if (!hasSecondary || !moaEnabled) return Route.FAST_PRIMARY;
+    String p = prompt == null ? "" : prompt.trim();
+    boolean complex = p.length() >= 90
+      || COMPLEX_REASONING.matcher(p).find()
+      || AiAgent.isCodingRequest(p)
+      || AiAgent.isMathRequest(p);
+    return complex ? Route.DUAL_BRAIN_MOA : Route.FAST_PRIMARY;
+  }
+
+  static boolean hasSecondaryBrain(Context context) {
+    if (context == null) return false;
+    return CredentialVault.hasGithubToken(JarvisPrefs.get(context));
+  }
+
+  /** Calls the configured Secondary Brain (GitHub Models) with automatic model fallback. */
+  static String callSecondaryBrain(Context context, String systemPrompt, String userPrompt, int maxTokens,
+      AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
+    SharedPreferences prefs = JarvisPrefs.get(context);
+    String ghToken = CredentialVault.readGithubToken(prefs);
+    if (ghToken.isEmpty()) {
+      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token in Settings → Dual-Brain Pipeline.");
+    }
+    String preferred = JarvisPrefs.dualBrainModel(context);
+    List<String> candidates = new ArrayList<>();
+    candidates.add(preferred);
+    for (String m : GeminiAccess.PREFERRED_GITHUB_MODELS) {
+      if (!candidates.contains(m)) candidates.add(m);
+    }
+
+    GeminiAccess.Failure lastErr = null;
+    for (String model : candidates) {
+      try {
+        return callGitHubModelOnce(ghToken, model, systemPrompt, userPrompt, maxTokens, conn, connSink);
+      } catch (GeminiAccess.Failure f) {
+        lastErr = f;
+        if (!(f.status == 400 || f.status == 404 || f.status == 413 || f.status == 429 || f.status >= 500)) {
+          throw f;
+        }
+      }
+    }
+    if (lastErr != null) throw lastErr;
+    throw new GeminiAccess.Failure("GITHUB_EMPTY", 200, "GitHub Models returned an empty response.");
+  }
+
+  /**
+   * Mixture-of-Agents (MoA) Layer 2 for interactive HTML games & 3D apps:
+   * Brain 2 (GitHub Models) audits, fixes any defect, and upgrades visual polish & playability.
+   */
+  static String moaUpgradeHtml(Context context, String specHint, String userSpec, String primaryHtml,
+      String defect, AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
+    String sys = CodeArchitectEngine.buildSystemBlueprint(specHint)
+      + "\n\n## DUAL-BRAIN MoA CRITIC & UPGRADER ROLE\n"
+      + "You are Brain #2 in a Mixture-of-Agents pipeline. Brain #1 produced the draft HTML below. "
+      + "Fix every listed defect, eliminate any lazy shapes (e.g., ensure 3D cars have 4 rotating wheels + road + traffic + scoring), "
+      + "polish UI/lighting/controls, and output ONLY the complete upgraded raw HTML document (`<!doctype html>...</html>`).";
+    String draftSnippet = primaryHtml == null ? "" : (primaryHtml.length() > 22000 ? primaryHtml.substring(0, 22000) : primaryHtml);
+    StringBuilder user = new StringBuilder();
+    user.append("Original User Request: ").append(userSpec == null ? "" : userSpec.trim()).append('\n');
+    if (defect != null && !defect.trim().isEmpty()) {
+      user.append("Critical Defects Found in Brain #1 Draft: ").append(defect.trim()).append('\n');
+    } else {
+      user.append("Upgrade Focus: Keep everything that works, elevate visual fidelity, physics/gameplay feel, mobile touch ergonomics, and zero runtime errors.\n");
+    }
+    user.append("\nBrain #1 Draft HTML:\n").append(draftSnippet)
+      .append("\n\nOutput ONLY the complete raw upgraded HTML starting with <!doctype html> and ending with </html>.");
+    String raw = callSecondaryBrain(context, sys, user.toString(), 10000, conn, connSink);
+    return CodeArchitectEngine.extractHtmlDocument(raw);
+  }
+
+  /**
+   * Mixture-of-Agents (MoA) Layer 2 for deep reasoning / architecture / technical answers:
+   * Brain 2 verifies accuracy, catches mistakes, and synthesizes a sharper final answer in the user's language.
+   */
+  static String moaRefineAnswer(Context context, String userPrompt, String primaryAnswer,
+      AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) {
+    if (primaryAnswer == null || primaryAnswer.trim().length() < 80 || !hasSecondaryBrain(context)) {
+      return primaryAnswer;
+    }
+    try {
+      String sys = "You are Brain #2 (Critic & Synthesizer) inside Vishal Jarvis's Dual-Brain Mixture-of-Agents pipeline. "
+        + "Review Brain #1's answer against the user's question. Fix any factual, math, or code error, tighten clarity, "
+        + "and output ONLY the improved final answer in the SAME language as the user (natural West Bengal Bengali if Bengali). "
+        + "Do NOT mention Brain #1 or Brain #2.";
+      String user = "User Question:\n" + userPrompt + "\n\nBrain #1 Draft Answer:\n" + primaryAnswer;
+      String refined = AiAgent.stripReasoningTags(callSecondaryBrain(context, sys, user, 2500, conn, connSink));
+      if (refined != null && refined.trim().length() >= Math.min(40, primaryAnswer.trim().length() / 2)) {
+        return refined.trim();
+      }
+    } catch (Exception ignored) {
+      // Never lose Brain #1's valid answer if Secondary Brain is temporarily rate-limited
+    }
+    return primaryAnswer;
+  }
+
+  /**
+   * On-Device Offline Local Intelligence Fallback:
+   * Handles deterministic math/conversions, local time, and Semantic Vector Memory / Vault recall
+   * cleanly when internet or cloud providers are completely unavailable.
+   */
+  static String offlineLocalFallback(Context context, String prompt) {
+    String p = prompt == null ? "" : prompt.trim();
+    boolean bn = p.matches("(?s).*[\\u0980-\\u09FF].*");
+    if (p.isEmpty()) {
+      return bn ? "অফলাইন মোডে আছি—কী সাহায্য লাগবে বলো।" : "Offline local mode active—how can I help?";
+    }
+    String timeReply = MobileTools.localTimeReply(p, bn ? "bn-IN" : "en-US", System.currentTimeMillis(), java.util.TimeZone.getDefault());
+    if (timeReply != null) return timeReply;
+
+    String math = KnowledgeClient.evaluateMathOrConversion(p);
+    if (!math.isEmpty()) {
+      return (bn ? "অফলাইন লোকাল ম্যাথ ইঞ্জিনের ফলাফল:\n" : "Offline Local Math Engine:\n") + math;
+    }
+    if (context != null) {
+      JSONArray hits = SemanticMemoryEngine.search(context, p, 3);
+      if (hits.length() > 0) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(bn ? "ইন্টারনেট/ক্লাউড এখন পাওয়া যাচ্ছে না, তবে আমার অফলাইন ভেক্টর মেমোরিতে এই তথ্যগুলো পেলাম:\n"
+          : "Cloud AI is currently unreachable, but I found these matches in my on-device semantic memory:\n");
+        for (int i = 0; i < hits.length(); i++) {
+          JSONObject h = hits.optJSONObject(i);
+          if (h != null) sb.append("• [").append(h.optString("source")).append("] ").append(h.optString("text")).append('\n');
+        }
+        return sb.toString().trim();
+      }
+    }
+    return bn
+      ? "এখন ইন্টারনেট বা ক্লাউড AI পাওয়া যাচ্ছে না। আমি অফলাইনে অঙ্ক, সময়, সেভ করা মেমোরি ও স্টুডিওর অফলাইন গেম/টুলস চালাতে পারব—নেট ফিরলেই পুরো ডুয়াল-ব্রেইন চালু হয়ে যাবে।"
+      : "Cloud AI is currently unreachable. In offline local mode I can still run exact math, time, semantic memory recall, and offline Studio tools until connectivity returns.";
+  }
+
+  private static String callGitHubModelOnce(String token, String model, String systemPrompt, String userPrompt,
+      int maxTokens, AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
+    JSONArray messages = new JSONArray()
+      .put(new JSONObject().put("role", "system").put("content", systemPrompt == null ? "" : systemPrompt))
+      .put(new JSONObject().put("role", "user").put("content", userPrompt == null ? "" : userPrompt));
+    JSONObject req = new JSONObject()
+      .put("model", model)
+      .put("messages", messages)
+      .put("stream", false)
+      .put("max_tokens", Math.max(256, Math.min(12000, maxTokens)));
+    // DeepSeek-R1 reasoning models ignore/dislike low temperature overrides; keep temperature on standard chat models
+    if (!model.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
+      req.put("temperature", 0.35);
+    }
+
+    HttpsURLConnection connection = null;
+    try {
+      URL url = new URL(GeminiAccess.endpointForProvider(GeminiAccess.PROVIDER_GITHUB) + "/chat/completions");
+      connection = conn != null ? conn.open(url) : (HttpsURLConnection) url.openConnection();
+      if (connSink != null) connSink.connection(connection);
+      connection.setInstanceFollowRedirects(false);
+      connection.setRequestMethod("POST");
+      connection.setConnectTimeout(15000);
+      connection.setReadTimeout(95000);
+      connection.setDoOutput(true);
+      connection.setRequestProperty("Content-Type", "application/json");
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
+      connection.setRequestProperty("Authorization", "Bearer " + token);
+      try (OutputStream out = connection.getOutputStream()) {
+        out.write(req.toString().getBytes(StandardCharsets.UTF_8));
+      }
+      int status = connection.getResponseCode();
+      if (status < 200 || status >= 300) {
+        String errBody = connection.getErrorStream() == null ? "" : readString(connection.getErrorStream(), 65536);
+        throw GeminiAccess.failure(GeminiAccess.PROVIDER_GITHUB, status, errBody);
+      }
+      String body = readString(connection.getInputStream(), 512000);
+      JSONObject parsed = new JSONObject(body);
+      JSONArray choices = parsed.optJSONArray("choices");
+      JSONObject choice = choices == null ? null : choices.optJSONObject(0);
+      JSONObject message = choice == null ? null : choice.optJSONObject("message");
+      return message == null ? "" : AiAgent.stripReasoningTags(message.optString("content", ""));
+    } finally {
+      if (connection != null) connection.disconnect();
+      if (connSink != null) connSink.connection(null);
+    }
+  }
+
+  private static String readString(InputStream in, int limit) throws IOException {
+    try (InputStream src = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+      byte[] buf = new byte[8192];
+      int n;
+      while ((n = src.read(buf)) != -1) {
+        if (out.size() + n > limit) throw new IOException("Response too large");
+        out.write(buf, 0, n);
+      }
+      return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+  }
+}

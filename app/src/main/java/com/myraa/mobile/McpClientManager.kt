@@ -45,6 +45,17 @@ object McpClientManager {
     private const val TIMEOUT_MS = 20_000L
     private const val MAX_OUTPUT_CHARS = 12_000
 
+    const val GITHUB_OFFICIAL_MCP_NAME = "GitHub Official MCP"
+    const val GITHUB_OFFICIAL_MCP_URL = "https://api.githubcopilot.com/mcp/"
+
+    /** 1-Tap official GitHub MCP server preset (reuses encrypted GitHub PAT from CredentialVault if token is blank). */
+    @JvmStatic
+    fun connectGitHubOfficialPreset(context: Context, rawToken: String?): JSONObject {
+        val supplied = (rawToken ?: "").trim()
+        val effectiveToken = if (supplied.isNotEmpty()) supplied else CredentialVault.readGithubToken(JarvisPrefs.get(context))
+        return saveServer(context, GITHUB_OFFICIAL_MCP_NAME, GITHUB_OFFICIAL_MCP_URL, effectiveToken)
+    }
+
     data class McpServer(
         val id: String,
         val name: String,

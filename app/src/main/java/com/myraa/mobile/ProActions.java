@@ -88,6 +88,60 @@ final class ProActions {
   }
 
   private void openCanvas(String id, JSONObject args) throws Exception {
+    String kind = args.optString("kind", "code").trim().toLowerCase(Locale.ROOT);
+    boolean preBuilt = args.optBoolean("preBuilt", false);
+    String titleArg = args.optString("title", "").trim();
+    String queryArg = args.optString("query", args.optString("description", "")).trim();
+    String rawText = stripCodeFences(args.optString("content", args.optString("text", "")).trim());
+
+    if ("html".equals(kind) && !preBuilt) {
+      String specHint = (titleArg + " " + queryArg).trim();
+      String auditIssue = rawText.isEmpty() ? "empty" : CodeValidator.auditForRequest(specHint, rawText);
+      boolean needsArchitect = (rawText.isEmpty() && !queryArg.isEmpty())
+        || (!queryArg.isEmpty() && rawText.length() < 4200)
+        || (!auditIssue.isEmpty() && (!specHint.isEmpty() || CodeValidator.isGamePrompt(rawText) || rawText.length() < 4200));
+
+      if (needsArchitect) {
+        String key = CredentialVault.read(activity.getSharedPreferences("myraa.mobile.v1", android.content.Context.MODE_PRIVATE));
+        if (!key.isEmpty() || DualBrainRouter.hasSecondaryBrain(activity)) {
+          final String finalTitle = CodeArchitectEngine.deriveTitle(specHint.isEmpty() ? rawText : specHint, titleArg);
+          final String finalSpec = !queryArg.isEmpty()
+            ? queryArg
+            : (!titleArg.isEmpty() ? "Build a complete, polished, playable " + titleArg : "Upgrade and complete this interactive HTML5 app/game");
+          final String draft = rawText;
+          network.execute(() -> {
+            try {
+              String builtHtml = CodeArchitectEngine.buildHtml(
+                activity, finalTitle, finalSpec, draft,
+                url -> (javax.net.ssl.HttpsURLConnection) url.openConnection(),
+                () -> false,
+                null
+              );
+              JSONObject payload = new JSONObject()
+                .put("kind", "html")
+                .put("title", finalTitle)
+                .put("language", "html")
+                .put("content", builtHtml);
+              main.post(() -> done.finish(id, "canvas_opened", "Jarvis Canvas-এ “" + finalTitle + "” তৈরি করে খুলে দিয়েছি।", payload));
+            } catch (Exception err) {
+              main.post(() -> {
+                if (!draft.isEmpty() && draft.contains("<")) {
+                  try {
+                    JSONObject fallbackPayload = new JSONObject()
+                      .put("kind", "html").put("title", finalTitle).put("language", "html").put("content", draft);
+                    done.finish(id, "canvas_opened", "Jarvis Canvas-এ “" + finalTitle + "” খুলে দিয়েছি।", fallbackPayload);
+                    return;
+                  } catch (Exception ignored) {}
+                }
+                done.finish(id, "failed", "Canvas তৈরি করতে সমস্যা হয়েছে: " + AiAgent.safeMessage(err), null);
+              });
+            }
+          });
+          return;
+        }
+      }
+    }
+
     JSONObject normalized = normalizeCanvasPayload(args);
     if (!normalized.optBoolean("ok")) {
       done.finish(id, "invalid", normalized.optString("error", "Canvas ডেটা সঠিক ফরম্যাটে দাও।"), null);
@@ -142,7 +196,7 @@ final class ProActions {
         return new JSONObject().put("ok", false)
           .put("error", "Canvas-এ দেখানোর জন্য সম্পূর্ণ কোড, ডায়াগ্রাম, LaTeX, Python বা HTML `text` ফিল্ডে দাও।");
       }
-      if (content.length() > 96000) content = content.substring(0, 96000);
+      if (content.length() > 180000) content = content.substring(0, 180000);
       JSONObject payload = new JSONObject()
         .put("kind", kind).put("title", title).put("language", language).put("content", content);
       return new JSONObject().put("ok", true).put("payload", payload);

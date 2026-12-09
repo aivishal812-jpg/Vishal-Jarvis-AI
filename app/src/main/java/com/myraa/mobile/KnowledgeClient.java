@@ -7,6 +7,8 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -115,28 +117,136 @@ final class KnowledgeClient {
         return out;
     }
 
+    /** Strict public HTTP/HTTPS URL validator blocking private/loopback/link-local SSRF targets. */
+    static String validatePublicWebUrl(String rawUrl) {
+        String cleanUrl = rawUrl == null ? "" : rawUrl.trim();
+        if (cleanUrl.isEmpty() || cleanUrl.length() > 1024) {
+            throw new IllegalArgumentException("Invalid or empty URL.");
+        }
+        if (!cleanUrl.contains("://") && !cleanUrl.matches("(?i)^[a-z][a-z0-9+.-]*:.*")) {
+            cleanUrl = "https://" + cleanUrl;
+        }
+        URI uri;
+        try {
+            uri = new URI(cleanUrl);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Malformed URL.");
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            throw new IllegalArgumentException("Only http/https URLs are allowed.");
+        }
+        if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) {
+            throw new IllegalArgumentException("Credentials in URL are not allowed.");
+        }
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (host.isEmpty() || McpClientManager.isBlockedHostName(host)) {
+            throw new IllegalArgumentException("Private or local network URLs are blocked for security.");
+        }
+        return uri.toASCIIString();
+    }
+
+    /** Extracts "owner/repo" if the URL points to a public GitHub repository root. */
+    static String parseGitHubRepoSlug(String urlStr) {
+        if (urlStr == null) return null;
+        Matcher m = Pattern.compile("^https?://(?:www\\.)?github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\\.git)?(?:/?(?:\\?.*|#.*)?)$").matcher(urlStr.trim());
+        if (!m.find()) return null;
+        String owner = m.group(1), repo = m.group(2);
+        if (owner == null || repo == null) return null;
+        if ("marketplace".equalsIgnoreCase(owner) || "settings".equalsIgnoreCase(owner) || "topics".equalsIgnoreCase(owner)) return null;
+        return owner + "/" + repo;
+    }
+
+    /** Crawl4AI-style HTML-to-Clean-Markdown converter for LLM-ready documentation & article reading. */
+    static String htmlToMarkdown(String html) {
+        if (html == null || html.isEmpty()) return "";
+        String s = html
+            .replaceAll("(?is)<script[^>]*>.*?</script>", "\n")
+            .replaceAll("(?is)<style[^>]*>.*?</style>", "\n")
+            .replaceAll("(?is)<noscript[^>]*>.*?</noscript>", "\n")
+            .replaceAll("(?is)<svg[^>]*>.*?</svg>", " ")
+            .replaceAll("(?is)<nav[^>]*>.*?</nav>", "\n")
+            .replaceAll("(?is)<footer[^>]*>.*?</footer>", "\n")
+            .replaceAll("(?is)<aside[^>]*>.*?</aside>", "\n")
+            .replaceAll("(?is)<pre[^>]*><code[^>]*>(.*?)</code></pre>", "\n```\n$1\n```\n")
+            .replaceAll("(?is)<pre[^>]*>(.*?)</pre>", "\n```\n$1\n```\n")
+            .replaceAll("(?is)<code[^>]*>(.*?)</code>", "`$1`")
+            .replaceAll("(?is)<h1[^>]*>(.*?)</h1>", "\n# $1\n")
+            .replaceAll("(?is)<h2[^>]*>(.*?)</h2>", "\n## $1\n")
+            .replaceAll("(?is)<h3[^>]*>(.*?)</h3>", "\n### $1\n")
+            .replaceAll("(?is)<h4[^>]*>(.*?)</h4>", "\n#### $1\n")
+            .replaceAll("(?is)<li[^>]*>(.*?)</li>", "\n- $1")
+            .replaceAll("(?is)<br\\s*/?>", "\n")
+            .replaceAll("(?is)</(?:p|div|section|article|tr)>", "\n")
+            .replaceAll("(?is)<[^>]+>", " ");
+        s = decodeXmlEntities(s)
+            .replace("&nbsp;", " ")
+            .replaceAll("[ \\t]+", " ")
+            .replaceAll("\\n[ \\t]+", "\n")
+            .replaceAll("\\n{3,}", "\n\n")
+            .trim();
+        return s;
+    }
+
     static JSONObject readWebpage(String urlStr) {
         JSONObject out = new JSONObject();
         try {
-            String cleanUrl = urlStr == null ? "" : urlStr.trim();
-            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-                cleanUrl = "https://" + cleanUrl;
+            String safeUrl = validatePublicWebUrl(urlStr);
+            String host = new URI(safeUrl).getHost();
+            verifyPublicDns(host);
+
+            // Fast-path for GitHub repository URLs: fetch clean metadata + raw README Markdown directly!
+            String ghSlug = parseGitHubRepoSlug(safeUrl);
+            if (ghSlug != null) {
+                StringBuilder md = new StringBuilder();
+                String metaRaw = httpGet("https://api.github.com/repos/" + ghSlug);
+                String title = ghSlug;
+                if (!metaRaw.isEmpty()) {
+                    try {
+                        JSONObject meta = new JSONObject(metaRaw);
+                        title = meta.optString("full_name", ghSlug);
+                        md.append("# ").append(title).append("\n");
+                        String desc = meta.optString("description", "").trim();
+                        if (!desc.isEmpty()) md.append(desc).append("\n");
+                        md.append("- Stars: ").append(meta.optInt("stargazers_count", 0))
+                          .append(" | Language: ").append(meta.optString("language", "N/A"))
+                          .append(" | Default Branch: ").append(meta.optString("default_branch", "main")).append("\n\n");
+                    } catch (Exception ignored) {}
+                }
+                String readme = httpGet("https://raw.githubusercontent.com/" + ghSlug + "/HEAD/README.md");
+                if (readme.isEmpty()) readme = httpGet("https://raw.githubusercontent.com/" + ghSlug + "/main/README.md");
+                if (readme.isEmpty()) readme = httpGet("https://raw.githubusercontent.com/" + ghSlug + "/master/README.md");
+                if (!readme.isEmpty()) {
+                    md.append(readme);
+                }
+                String combined = md.toString().trim();
+                if (!combined.isEmpty()) {
+                    if (combined.length() > 9500) combined = combined.substring(0, 9500) + "\n...";
+                    out.put("ok", true);
+                    out.put("url", safeUrl);
+                    out.put("title", title);
+                    out.put("format", "markdown");
+                    out.put("text", combined);
+                    return out;
+                }
             }
-            String html = httpGet(cleanUrl);
+
+            String html = httpGet(safeUrl);
             if (html.isEmpty()) {
                 out.put("ok", false);
                 out.put("error", "Could not load webpage content.");
                 return out;
             }
-            String title = extractTag(html, "title");
-            String bodyText = stripHtml(html);
-            if (bodyText.length() > 4000) {
-                bodyText = bodyText.substring(0, 4000) + "...";
+            String title = decodeXmlEntities(extractTag(html, "title"));
+            String markdown = htmlToMarkdown(html);
+            if (markdown.length() > 9500) {
+                markdown = markdown.substring(0, 9500) + "\n...";
             }
             out.put("ok", true);
-            out.put("url", cleanUrl);
+            out.put("url", safeUrl);
             out.put("title", title);
-            out.put("text", bodyText);
+            out.put("format", "markdown");
+            out.put("text", markdown);
         } catch (Exception e) {
             try {
                 out.put("ok", false);
@@ -144,6 +254,18 @@ final class KnowledgeClient {
             } catch (Exception ignored) {}
         }
         return out;
+    }
+
+    private static void verifyPublicDns(String host) throws Exception {
+        InetAddress[] addresses = InetAddress.getAllByName(host);
+        if (addresses == null || addresses.length == 0) throw new IllegalArgumentException("Could not resolve host.");
+        for (InetAddress addr : addresses) {
+            if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+                || addr.isSiteLocalAddress() || addr.isMulticastAddress()
+                || McpClientManager.isBlockedHostName(addr.getHostAddress() == null ? "" : addr.getHostAddress())) {
+                throw new IllegalArgumentException("Blocked private or local IP address.");
+            }
+        }
     }
 
     static String cleanSearchQuery(String raw) {

@@ -209,20 +209,30 @@ public class MainActivity extends Activity {
           rawReveal.remove("qrString");
         }catch(Exception ignored){}
       }
+      JSONObject localCanvasData=null;
+      if(result!=null&&"canvas_opened".equals(result.optString("status"))&&result.optJSONObject("data")!=null){
+        JSONObject rawCanvas=result.optJSONObject("data");
+        try{
+          localCanvasData=new JSONObject(rawCanvas.toString());
+          String ck=localCanvasData.optString("kind");
+          if("html".equals(ck)&&!localCanvasData.optString("content","").isEmpty()){
+            localCanvasData.put("previewUrl",stageCanvasHtml(localCanvasData.optString("content")));
+          }else if("python".equals(ck)&&!localCanvasData.optString("content","").isEmpty()){
+            localCanvasData.put("previewUrl",stageCanvasPython(localCanvasData.optString("content")));
+          }
+          // Keep the toolResponse back to Gemini Live / LLMs lightweight instead of echoing 25KB of HTML.
+          if(rawCanvas.optString("content","").length()>400){
+            rawCanvas.put("content","[rendered live in Jarvis Canvas]");
+          }
+        }catch(Exception ignored){}
+      }
       ActionWaiter waiter=actionWaiters.remove(id);
       if(waiter!=null)waiter.complete(result);
       emit(json("type","mobile-action-result","id",id,"result",result));
       if(result!=null){
         String st=result.optString("status","");
-        if("canvas_opened".equals(st)&&result.optJSONObject("data")!=null){
-          JSONObject canvasData=result.optJSONObject("data");
-          String ck=canvasData.optString("kind");
-          if("html".equals(ck)&&!canvasData.optString("content","").isEmpty()){
-            try{canvasData.put("previewUrl",stageCanvasHtml(canvasData.optString("content")));}catch(Exception ignored){}
-          }else if("python".equals(ck)&&!canvasData.optString("content","").isEmpty()){
-            try{canvasData.put("previewUrl",stageCanvasPython(canvasData.optString("content")));}catch(Exception ignored){}
-          }
-          emit(json("type","canvas","payload",canvasData));
+        if("canvas_opened".equals(st)&&localCanvasData!=null){
+          emit(json("type","canvas","payload",localCanvasData));
         }else if("mcp_opened".equals(st)){
           emit(json("type","mcp-open","state",state(),"message",result.optString("message","")));
         }else if("mcp_updated".equals(st)){
@@ -725,7 +735,13 @@ public class MainActivity extends Activity {
         "calendar", granted(Manifest.permission.READ_CALENDAR), "homeCity", JarvisPrefs.homeCity(this),
         "fallbackModel", JarvisPrefs.fallbackModel(this), "reminders", ReminderStore.all(this).length(), "notes", NoteStore.all(this).length(),
         "vaultCount", KnowledgeVaultStore.all(this).length(),
-        "imageAttached", ImageAttachment.hasStaged()));
+        "imageAttached", ImageAttachment.hasStaged(),
+        "hasGithubToken", CredentialVault.hasGithubToken(prefs),
+        "hasHfToken", CredentialVault.hasHfToken(prefs),
+        "dualBrainMoa", JarvisPrefs.dualBrainMoa(this),
+        "dualBrainFailover", JarvisPrefs.dualBrainFailover(this),
+        "dualBrainModel", JarvisPrefs.dualBrainModel(this),
+        "mem0ProfileCount", SemanticMemoryEngine.profileCount(this)));
     } catch (JSONException ignored) { }
 
     try {
@@ -1165,6 +1181,96 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
           emit(json("type", "mcp-call-result", "result", json("ok", false, "message", "Invalid MCP call payload.")));
         }
+      });
+    }
+    @JavascriptInterface public String connectGitHubMcpPreset(String token) {
+      try {
+        JSONObject saved = McpClientManager.connectGitHubOfficialPreset(MainActivity.this, token);
+        String msg = "GitHub Official MCP (api.githubcopilot.com/mcp) নিরাপদে কানেক্ট ও সেভ হয়েছে।";
+        emit(json("type", "mcp-servers", "status", "saved", "state", state(), "message", msg));
+        return json("ok", true, "server", saved, "message", msg).toString();
+      } catch (Exception e) {
+        String msg = e.getMessage() == null ? "Could not save GitHub Official MCP." : e.getMessage();
+        emit(json("type", "mcp-servers", "status", "rejected", "state", state(), "message", msg));
+        return json("ok", false, "message", msg).toString();
+      }
+    }
+    @JavascriptInterface public String saveDualBrainSettings(String rawJson) {
+      try {
+        JSONObject req = new JSONObject(rawJson == null ? "{}" : rawJson);
+        SharedPreferences.Editor edit = prefs.edit();
+        if (req.has("githubToken")) {
+          String gh = req.optString("githubToken", "").trim();
+          if (!gh.isEmpty()) {
+            if (!gh.matches("[A-Za-z0-9._-]{16,300}")) {
+              return json("ok", false, "message", "সঠিক GitHub Personal Access Token (ghp_… / github_pat_…) দাও।").toString();
+            }
+            CredentialVault.writeGithubToken(edit, gh);
+          }
+        }
+        if (req.has("hfToken")) {
+          String hf = req.optString("hfToken", "").trim();
+          if (!hf.isEmpty()) {
+            if (!hf.matches("[A-Za-z0-9._-]{12,300}")) {
+              return json("ok", false, "message", "সঠিক Hugging Face টোকেন (hf_…) দাও।").toString();
+            }
+            CredentialVault.writeHfToken(edit, hf);
+          }
+        }
+        if (req.has("dualBrainMoa")) edit.putBoolean(JarvisPrefs.DUAL_BRAIN_MOA, req.optBoolean("dualBrainMoa", true));
+        if (req.has("dualBrainFailover")) edit.putBoolean(JarvisPrefs.DUAL_BRAIN_FAILOVER, req.optBoolean("dualBrainFailover", true));
+        if (req.has("dualBrainModel")) {
+          String m = req.optString("dualBrainModel", JarvisPrefs.DEFAULT_DUAL_BRAIN_MODEL).trim();
+          if (m.matches("[A-Za-z0-9._/-]{2,120}")) edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, m);
+        }
+        edit.commit();
+        String msg = "Dual-Brain MoA & GitHub Models পাইপলাইন নিরাপদে সেভ হয়েছে।";
+        emit(json("type", "dual-brain", "status", "saved", "state", state(), "message", msg));
+        return json("ok", true, "message", msg).toString();
+      } catch (Exception e) {
+        return json("ok", false, "message", "Could not save Dual-Brain settings.").toString();
+      }
+    }
+    @JavascriptInterface public void verifyDualBrain() {
+      settingsNetwork.execute(() -> {
+        try {
+          String token = CredentialVault.readGithubToken(prefs);
+          if (token.isEmpty()) {
+            emit(json("type", "dual-brain", "status", "error", "state", state(),
+              "message", "আগে একটি GitHub Personal Access Token (ghp_… বা github_pat_…) সেভ করো।"));
+            return;
+          }
+          String model = JarvisPrefs.dualBrainModel(MainActivity.this);
+          GeminiAccess.VerificationResult res = new GeminiAccess().verifyGitHubModels(token, model, c -> {});
+          emit(json("type", "dual-brain", "status", "verified", "state", state(),
+            "message", "GitHub Models 2nd Brain ভেরিফাইড ✓ · Active: " + res.model));
+        } catch (Exception e) {
+          emit(json("type", "dual-brain", "status", "error", "state", state(),
+            "message", e instanceof GeminiAccess.Failure ? e.getMessage() : "GitHub Models যাচাই করা যায়নি—টোকেন ও ইন্টারনেট চেক করো।"));
+        }
+      });
+    }
+    @JavascriptInterface public void clearDualBrainTokens() {
+      try {
+        SharedPreferences.Editor edit = prefs.edit();
+        CredentialVault.writeGithubToken(edit, "");
+        CredentialVault.writeHfToken(edit, "");
+        edit.commit();
+      } catch (Exception ignored) { }
+      emit(json("type", "dual-brain", "status", "cleared", "state", state(), "message", "GitHub & Hugging Face টোকেন মুছে ফেলা হয়েছে।"));
+    }
+    @JavascriptInterface public String querySemanticMemory(String query) {
+      try {
+        JSONArray hits = SemanticMemoryEngine.search(MainActivity.this, query, 8);
+        return json("ok", true, "hits", hits, "profileCount", SemanticMemoryEngine.profileCount(MainActivity.this)).toString();
+      } catch (Exception e) {
+        return json("ok", false, "hits", new JSONArray()).toString();
+      }
+    }
+    @JavascriptInterface public void fetchReal3dAsset(String prompt, String engine) {
+      settingsNetwork.execute(() -> {
+        JSONObject res = Real3DGeneratorClient.resolveAsset(MainActivity.this, prompt, engine);
+        emit(json("type", "real-3d-asset", "result", res));
       });
     }
     @JavascriptInterface public void exportCanvasHtml(String title, String html) {
@@ -1629,7 +1735,7 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR WEBSITES, 3D PHYSICS GAMES, MUSIC SYNTH, PYTHON, DIAGRAMS, MATH & 3D MAPS: For websites, 2D/3D games, or music synthesizers, call mobile_action(action='open_canvas', kind='html', title=..., text=<complete single-file HTML5>) using pre-bundled offline Three.js + OrbitControls (canvas-three.js), Rapier 3D physics (canvas-rapier.js `window.RAPIER`), 2D physics (canvas-physics.js `window.JarvisPhysics`), or Tone.js synth (canvas-tone.js `window.Tone`). For runnable Python call open_canvas(kind='python'), for Mermaid flowcharts/mindmaps call open_canvas(kind='diagram'), for KaTeX LaTeX formulas call open_canvas(kind='math'), for interactive graphs call open_canvas(kind='graph'), for native 3D vector maps call open_map(destination=...), and for external MCP server tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE, self-audited, bug-free text/code into `text` — NEVER shorten it! Keep only your spoken confirmation brief. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR GAMES, 3D MODELS, WEBSITES & WEB APPS: Whenever the user asks you to build or create ANY game (e.g., car racing, fighter jet, platformer, cricket, snake, puzzle), 3D model/showcase, website, dashboard, or music synth, NEVER write tiny broken HTML yourself in `text`! Instead, IMMEDIATELY call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification of the exact game/app, 3D/2D visuals, controls, obstacles, scoring, and features the user requested>) — Jarvis's dedicated full-power Code Architect Engine will automatically build a complete, playable 60 FPS high-graphics game/app with full controls and open it live in Jarvis Canvas! For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid flowcharts/mindmaps call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX LaTeX formulas call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D vector maps call open_map(destination=...), and for external MCP server tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE, self-audited text/code into `text` — NEVER shorten it! CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {

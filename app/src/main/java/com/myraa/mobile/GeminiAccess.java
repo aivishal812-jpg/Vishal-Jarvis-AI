@@ -12,6 +12,7 @@ public final class GeminiAccess {
   public static final String PROVIDER_GEMINI = "gemini";
   public static final String PROVIDER_GROK = "grok";
   public static final String PROVIDER_GROQ = "groq";
+  public static final String PROVIDER_GITHUB = "github";
 
   public static final String USER_AGENT = "VishalJarvis/2.1 (Android)";
 
@@ -38,6 +39,14 @@ public final class GeminiAccess {
   private static final String[] PREFERRED_GEMINI_MODELS = {
     "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"
   };
+  public static final String[] PREFERRED_GITHUB_MODELS = {
+    "openai/gpt-4o",
+    "deepseek/DeepSeek-R1",
+    "deepseek/DeepSeek-V3-0324",
+    "openai/gpt-4o-mini",
+    "meta/Llama-3.3-70B-Instruct",
+    "microsoft/Phi-4"
+  };
 
   public interface Connections { HttpsURLConnection open(URL url) throws IOException; }
   public interface ConnectionObserver { void opened(HttpsURLConnection connection); }
@@ -59,6 +68,7 @@ public final class GeminiAccess {
     public String providerLabel() {
       if (PROVIDER_GROK.equals(provider)) return "xAI Grok";
       if (PROVIDER_GROQ.equals(provider)) return "Groq";
+      if (PROVIDER_GITHUB.equals(provider)) return "GitHub Models";
       return "Google Gemini";
     }
   }
@@ -91,14 +101,16 @@ public final class GeminiAccess {
     return out;
   }
 
-  /** Detect provider ("gemini", "grok", or "groq") from the API key prefix or model name. */
+  /** Detect provider ("gemini", "grok", "groq", or "github") from the API key prefix or model name. */
   public static String detectProvider(String key, String model) {
     String k = key == null ? "" : key.trim();
     if (k.startsWith("xai-")) return PROVIDER_GROK;
     if (k.startsWith("gsk_")) return PROVIDER_GROQ;
+    if (k.startsWith("ghp_") || k.startsWith("github_pat_") || k.startsWith("gho_")) return PROVIDER_GITHUB;
     if (k.startsWith("AIza") || k.startsWith("AQ.") || k.startsWith("AQ")) return PROVIDER_GEMINI;
     String m = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
     if (m.startsWith("grok-")) return PROVIDER_GROK;
+    if (m.startsWith("openai/gpt-4") || m.startsWith("deepseek/deepseek-") || m.startsWith("meta/llama-") || m.startsWith("microsoft/phi-")) return PROVIDER_GITHUB;
     if (m.startsWith("llama-") || m.startsWith("meta-llama/") || m.startsWith("mixtral-")
         || m.startsWith("qwen") || m.startsWith("deepseek-") || m.startsWith("gemma2-")
         || m.startsWith("openai/gpt-oss")) return PROVIDER_GROQ;
@@ -110,8 +122,12 @@ public final class GeminiAccess {
     String m = model.trim().toLowerCase(Locale.ROOT);
     if (PROVIDER_GEMINI.equals(provider)) return m.startsWith("gemini-");
     if (PROVIDER_GROK.equals(provider)) return m.startsWith("grok-");
-    if (PROVIDER_GROQ.equals(provider)) {
+    if (PROVIDER_GITHUB.equals(provider)) {
       if (m.startsWith("gemini-") || m.startsWith("grok-")) return false;
+      return isSupportedOpenAiChatModel(m);
+    }
+    if (PROVIDER_GROQ.equals(provider)) {
+      if (m.startsWith("gemini-") || m.startsWith("grok-") || m.startsWith("openai/gpt-4") || m.startsWith("deepseek/")) return false;
       return isSupportedOpenAiChatModel(m);
     }
     return false;
@@ -129,6 +145,7 @@ public final class GeminiAccess {
   public static String endpointForProvider(String provider) {
     if (PROVIDER_GROK.equals(provider)) return "https://api.x.ai/v1";
     if (PROVIDER_GROQ.equals(provider)) return "https://api.groq.com/openai/v1";
+    if (PROVIDER_GITHUB.equals(provider)) return "https://models.github.ai/inference";
     return "https://generativelanguage.googleapis.com/v1beta";
   }
 
@@ -137,7 +154,9 @@ public final class GeminiAccess {
   }
 
   public static Failure failure(String provider, int status, String payload) {
-    String label = PROVIDER_GROK.equals(provider) ? "xAI Grok" : PROVIDER_GROQ.equals(provider) ? "Groq" : "Google";
+    String label = PROVIDER_GROK.equals(provider) ? "xAI Grok"
+      : PROVIDER_GROQ.equals(provider) ? "Groq"
+      : PROVIDER_GITHUB.equals(provider) ? "GitHub Models" : "Google";
     if (status == 408 || status == 409) return new Failure("PROVIDER_BUSY", status, label + " was busy or the request timed out. Your key and conversation were kept. Try again.");
     if (status == 413) return new Failure("PAYLOAD_TOO_LARGE", status, label + " rejected the request because it exceeded the model's token limit. Try a shorter request or switch models in Settings.");
     if (status == 429) return new Failure("QUOTA_EXCEEDED", status, label + " is rate-limiting this key right now (quota or too many requests). Your key is still valid; wait a moment or try another model in Settings.");
@@ -213,13 +232,17 @@ public final class GeminiAccess {
    */
   public VerificationResult verifyAndDetectModel(String key, String requestedModel, ConnectionObserver observer) throws Exception {
     if (key == null || !key.matches("[A-Za-z0-9._-]{16,300}")) {
-      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini, Grok (xai-…) or Groq (gsk_…) API key without spaces.");
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini, Grok (xai-…), Groq (gsk_…) or GitHub Models (ghp_…/github_pat_…) token without spaces.");
     }
     String reqModel = requestedModel == null ? "" : requestedModel.trim();
     String provider = detectProvider(key, reqModel);
 
-    // If the key doesn't have a standard prefix (not AIza/AQ/xai-/gsk_), probe Grok & Groq if Gemini fails.
-    boolean knownPrefix = key.startsWith("xai-") || key.startsWith("gsk_") || key.startsWith("AIza") || key.startsWith("AQ");
+    if (PROVIDER_GITHUB.equals(provider)) {
+      return verifyGitHubModels(key, reqModel, observer);
+    }
+    // If the key doesn't have a standard prefix (not AIza/AQ/xai-/gsk_/ghp_), probe Grok & Groq if Gemini fails.
+    boolean knownPrefix = key.startsWith("xai-") || key.startsWith("gsk_") || key.startsWith("AIza") || key.startsWith("AQ")
+      || key.startsWith("ghp_") || key.startsWith("github_pat_") || key.startsWith("gho_");
     if (PROVIDER_GROK.equals(provider) || PROVIDER_GROQ.equals(provider)) {
       return verifyOpenAiCompatible(provider, key, reqModel, observer);
     }
@@ -231,6 +254,44 @@ public final class GeminiAccess {
         try { return verifyOpenAiCompatible(PROVIDER_GROQ, key, reqModel, observer); } catch (Exception ignored) {}
       }
       throw geminiErr;
+    }
+  }
+
+  /** Verifies an official GitHub Personal Access Token against GitHub Models inference API. */
+  public VerificationResult verifyGitHubModels(String token, String requestedModel, ConnectionObserver observer) throws Exception {
+    if (token == null || !token.trim().matches("[A-Za-z0-9._-]{16,300}")) {
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a valid GitHub Personal Access Token (ghp_… or github_pat_…).");
+    }
+    String chosen = pickBestOpenAiModel(PROVIDER_GITHUB, requestedModel, Arrays.asList(PREFERRED_GITHUB_MODELS));
+    HttpsURLConnection connection = null;
+    try {
+      connection = connections.open(new URL(endpointForProvider(PROVIDER_GITHUB) + "/chat/completions"));
+      if (observer != null) observer.opened(connection);
+      connection.setInstanceFollowRedirects(false);
+      connection.setRequestMethod("POST");
+      connection.setConnectTimeout(10000);
+      connection.setReadTimeout(15000);
+      connection.setDoOutput(true);
+      connection.setRequestProperty("Content-Type", "application/json");
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("User-Agent", USER_AGENT);
+      connection.setRequestProperty("Authorization", "Bearer " + token.trim());
+      JSONObject ping = new JSONObject()
+        .put("model", chosen)
+        .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "OK")))
+        .put("max_tokens", 4);
+      try (OutputStream out = connection.getOutputStream()) {
+        out.write(ping.toString().getBytes(StandardCharsets.UTF_8));
+      }
+      int status = connection.getResponseCode();
+      if (status < 200 || status >= 300) {
+        throw failure(PROVIDER_GITHUB, status, read(connection.getErrorStream(), 65536));
+      }
+      read(connection.getInputStream(), 16384);
+      return new VerificationResult(PROVIDER_GITHUB, chosen, requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen), Arrays.asList(PREFERRED_GITHUB_MODELS));
+    } finally {
+      if (connection != null) connection.disconnect();
+      if (observer != null) observer.opened(null);
     }
   }
 
@@ -288,7 +349,8 @@ public final class GeminiAccess {
         if (m.equalsIgnoreCase(req)) return m;
       }
     }
-    String[] preferred = PROVIDER_GROK.equals(provider) ? PREFERRED_GROK_MODELS : PREFERRED_GROQ_MODELS;
+    String[] preferred = PROVIDER_GROK.equals(provider) ? PREFERRED_GROK_MODELS
+      : PROVIDER_GITHUB.equals(provider) ? PREFERRED_GITHUB_MODELS : PREFERRED_GROQ_MODELS;
     if (available != null && !available.isEmpty()) {
       for (String pref : preferred) {
         for (String avail : available) {

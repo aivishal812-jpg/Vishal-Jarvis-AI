@@ -20,6 +20,8 @@ import {
 } from './HighGraphics3DStarters';
 import { PRO_3D_INSPECTION_STUDIO_HTML } from './Pro3DInspectionStudio';
 import { ARCHITECT_MINDMAP_STUDIO_HTML } from './ArchitectMindMapStudio';
+import { OFFLINE_CAR_RACING_3D_STARTER } from './CarRacing3DStarter';
+import { REAL_3D_PBR_GLB_STUDIO_HTML } from './Real3DAssetStudio';
 
 interface MemoryFact { id: string; text: string; at: number }
 interface VaultItem {
@@ -47,6 +49,8 @@ interface AppState {
     wakeWord?: boolean; wakeStatus?: string; busyMode?: boolean; busyAutoReply?: boolean; proactiveMode?: boolean;
     secureActions?: boolean; notificationAccess?: boolean; calendar?: boolean; homeCity?: string;
     fallbackModel?: string; reminders?: number; notes?: number; vaultCount?: number; imageAttached?: boolean;
+    hasGithubToken?: boolean; hasHfToken?: boolean; dualBrainMoa?: boolean; dualBrainFailover?: boolean;
+    dualBrainModel?: string; mem0ProfileCount?: number;
   };
 }
 interface Bridge {
@@ -63,6 +67,9 @@ interface Bridge {
   stageCanvasPython?(code: string): string;
   saveMcpServer?(json: string): string; deleteMcpServer?(idOrName: string): void;
   discoverMcpTools?(idOrName: string): void; callMcpTool?(json: string): void;
+  connectGitHubMcpPreset?(token: string): string;
+  saveDualBrainSettings?(json: string): string; verifyDualBrain?(): void; clearDualBrainTokens?(): void;
+  querySemanticMemory?(query: string): string; fetchReal3dAsset?(prompt: string, engine: string): void;
   setProactiveMode?(enabled: boolean): void;
   requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; saveCanvasPng?(dataUrl: string, filename: string): void; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
@@ -339,6 +346,29 @@ app.innerHTML = `
     </details>
 
     <details>
+      <summary>Dual-Brain MoA &amp; GitHub Models <span id="dual-brain-pill" class="pill">Off</span></summary>
+      <p class="muted">Connect a free GitHub Personal Access Token (PAT) as Brain #2 (GPT-4o / DeepSeek-R1 / Llama-3.3). Both brains collaborate via Mixture-of-Agents (MoA) &amp; automatic failover, with offline local fallback. Tokens stay hardware-encrypted on-device.</p>
+      <label>GitHub Models PAT (Brain #2)<input id="gh-token-input" type="password" autocomplete="off" placeholder="ghp_… or github_pat_… (leave blank to keep saved)"></label>
+      <label>Brain #2 Model<select id="dual-brain-model">
+        <option value="openai/gpt-4o">GitHub · OpenAI GPT-4o</option>
+        <option value="deepseek/DeepSeek-R1">GitHub · DeepSeek-R1 (Reasoning)</option>
+        <option value="deepseek/DeepSeek-V3-0324">GitHub · DeepSeek-V3</option>
+        <option value="openai/gpt-4o-mini">GitHub · OpenAI GPT-4o Mini (Fast)</option>
+        <option value="meta/Llama-3.3-70B-Instruct">GitHub · Meta Llama 3.3 70B</option>
+        <option value="microsoft/Phi-4">GitHub · Microsoft Phi-4</option>
+      </select></label>
+      <label>Hugging Face Token (optional · TRELLIS / Hunyuan3D-2)<input id="hf-token-input" type="password" autocomplete="off" placeholder="hf_… (optional for cloud AI-to-3D)"></label>
+      <label class="check"><input id="dual-brain-moa" type="checkbox" checked> Dual-Brain MoA (Brain #2 reviews &amp; upgrades games/code/reasoning)</label>
+      <label class="check"><input id="dual-brain-failover" type="checkbox" checked> Smart RouteLLM Failover (auto-switch to GitHub Models on quota/error)</label>
+      <div class="button-row">
+        <button type="button" id="dual-brain-save" class="primary">Save Pipeline</button>
+        <button type="button" id="dual-brain-verify">Verify GitHub Brain</button>
+        <button type="button" id="dual-brain-clear" class="danger">Clear</button>
+      </div>
+      <p id="dual-brain-status" class="muted" role="status" aria-live="polite"></p>
+    </details>
+
+    <details>
       <summary>Memory <span id="memory-count" class="pill">0</span></summary>
       <p class="muted">Stored privately on this device.</p>
       <div class="memory-add"><input id="memory-input" maxlength="240" placeholder="e.g. I prefer replies in Bengali"><button id="memory-add">Remember</button></div>
@@ -399,6 +429,8 @@ app.innerHTML = `
       <button type="button" class="vault-tab" data-cat="facts">Quick Facts</button>
     </div>
     <div id="vault-summary" class="vault-summary" hidden></div>
+    <div class="memory-add"><input id="semantic-search-input" type="search" maxlength="160" placeholder="🔍 Semantic Vector Search (find memories by meaning…)"><button type="button" id="semantic-search-btn">Search</button></div>
+    <ul id="semantic-results" class="memory-list" hidden></ul>
     <div class="memory-add"><input id="memory-input-2" maxlength="240" placeholder="Add a fact, expense, study chapter or promise"><button id="memory-add-2">Save</button></div>
     <ul id="memory-list-2" class="memory-list"></ul>
     <p id="memory-status" class="muted" role="status"></p>
@@ -407,10 +439,12 @@ app.innerHTML = `
   <dialog id="studio-dialog" aria-label="Jarvis Coding and Math Studio">
     <div class="sheet-handle" aria-hidden="true"></div>
     <form method="dialog" class="dialog-heading"><h2>Jarvis Pro Studio</h2><button aria-label="Close studio" value="close">${ICONS.close}</button></form>
-    <p class="muted">60 FPS High-Graphics 3D Games, Rapier Physics, Tone.js Music, Pyodide Python, Diagrams, KaTeX &amp; 3D Maps.</p>
+    <p class="muted">60 FPS High-Graphics 3D Games, Real .GLB PBR Studio, Rapier Physics, Tone.js Music, Pyodide Python, Diagrams, KaTeX &amp; 3D Maps.</p>
     <div class="studio-quick-grid">
+      <button type="button" id="studio-open-real3d" class="studio-quick-btn" style="grid-column:span 2"><strong>💎 Real 3D PBR &amp; .GLB Studio</strong><small>Khronos Real .GLB Models · Gaussian Splat (.PLY) · Local Loader &amp; 60 FPS PBR</small></button>
       <button type="button" id="studio-open-architect" class="studio-quick-btn" style="grid-column:span 2"><strong>🧠 Principal Architect Studio</strong><small>7-Branch Engineering Mind Map · Blueprint Builder, Live Auditor &amp; 1-Tap AI Build</small></button>
       <button type="button" id="studio-open-inspector3d" class="studio-quick-btn" style="grid-column:span 2"><strong>🏎️ Pro 360° 3D Inspection Studio</strong><small>PBR Hypercar · Exploded View, Slicer, GLB Loader &amp; HD PNG</small></button>
+      <button type="button" id="studio-open-car3d" class="studio-quick-btn" style="grid-column:span 2"><strong>🏁 3D Car Racing · Turbo Apex</strong><small>60 FPS · 4-Wheel Highway Racer, Traffic, Coins &amp; Nitro</small></button>
       <button type="button" id="studio-open-jet3d" class="studio-quick-btn"><strong>✈️ 3D Fighter Jet</strong><small>60 FPS · Sky, Ocean &amp; Bloom</small></button>
       <button type="button" id="studio-open-hero3d" class="studio-quick-btn"><strong>🏃 3D Hero World</strong><small>60 FPS · Animated Platformer</small></button>
       <button type="button" id="studio-open-3d" class="studio-quick-btn"><strong>🧊 Rapier 3D Physics</strong><small>Three.js + Orbit + WASM</small></button>
@@ -430,6 +464,10 @@ app.innerHTML = `
     <div class="sheet-handle" aria-hidden="true"></div>
     <form method="dialog" class="dialog-heading"><h2>MCP Tool Servers</h2><button aria-label="Close MCP servers" value="close">${ICONS.close}</button></form>
     <p class="muted">Connect public HTTPS Model Context Protocol (MCP) servers. Tokens are hardware-encrypted on this phone and private/local IPs are blocked.</p>
+    <div class="button-row" style="margin-bottom:10px">
+      <button type="button" id="mcp-preset-github" class="primary">🐙 1-Tap GitHub Official MCP</button>
+      <button type="button" id="mcp-preset-blender">🎨 Blender MCP Preset</button>
+    </div>
     <div class="wifi-form">
       <label>Server Name<input id="mcp-name" maxlength="60" autocomplete="off" placeholder="e.g. GitHub MCP or Weather MCP"></label>
       <label>HTTPS Endpoint URL<input id="mcp-url" type="url" maxlength="320" autocomplete="off" placeholder="https://example.com/mcp"></label>
@@ -527,27 +565,31 @@ function providerName(provider?: string, model?: string): string {
   const p = (provider || '').toLowerCase();
   if (p === 'grok') return 'xAI Grok';
   if (p === 'groq') return 'Groq';
+  if (p === 'github') return 'GitHub Models';
   if (p === 'gemini') return 'Google Gemini';
   const m = (model || '').toLowerCase();
   if (m.startsWith('grok')) return 'xAI Grok';
-  if (m.startsWith('llama') || m.startsWith('meta-llama/') || m.startsWith('qwen') || m.startsWith('deepseek') || m.startsWith('mixtral') || m.startsWith('openai/') || m.startsWith('moonshotai/') || m.startsWith('gemma')) return 'Groq';
+  if (m.startsWith('openai/') || m.startsWith('deepseek/') || m.startsWith('microsoft/')) return 'GitHub Models';
+  if (m.startsWith('llama') || m.startsWith('meta-llama/') || m.startsWith('qwen') || m.startsWith('deepseek') || m.startsWith('mixtral') || m.startsWith('moonshotai/') || m.startsWith('gemma')) return 'Groq';
   return 'Google Gemini';
 }
 
-function detectKeyProvider(key: string): 'grok' | 'groq' | 'gemini' | null {
+function detectKeyProvider(key: string): 'grok' | 'groq' | 'github' | 'gemini' | null {
   const k = key.trim();
   if (!k) return null;
   if (k.startsWith('xai-')) return 'grok';
   if (k.startsWith('gsk_')) return 'groq';
+  if (k.startsWith('ghp_') || k.startsWith('github_pat_') || k.startsWith('gho_')) return 'github';
   if (k.startsWith('AIza') || k.startsWith('AQ.')) return 'gemini';
   return null;
 }
 
-function isModelForProvider(provider: 'grok' | 'groq' | 'gemini', model: string): boolean {
+function isModelForProvider(provider: 'grok' | 'groq' | 'github' | 'gemini', model: string): boolean {
   const m = model.trim().toLowerCase();
   if (!m) return false;
   if (provider === 'gemini') return m.startsWith('gemini');
   if (provider === 'grok') return m.startsWith('grok');
+  if (provider === 'github') return m.includes('/');
   return !m.startsWith('gemini') && !m.startsWith('grok');
 }
 
@@ -714,6 +756,14 @@ function refreshSettings() {
   el<HTMLInputElement>('spoken').checked = state.spokenReplies === true;
   el<HTMLInputElement>('proactive-toggle').checked = state.pro?.proactiveMode !== false;
   el<HTMLSelectElement>('text-size').value = String(state.textScale || 100);
+  const ghReady = state.pro?.hasGithubToken === true;
+  el('dual-brain-pill').textContent = ghReady ? (state.pro?.dualBrainMoa !== false ? 'MoA On' : 'Backup') : 'Off';
+  el<HTMLSelectElement>('dual-brain-model').value = state.pro?.dualBrainModel || 'openai/gpt-4o';
+  el<HTMLInputElement>('dual-brain-moa').checked = state.pro?.dualBrainMoa !== false;
+  el<HTMLInputElement>('dual-brain-failover').checked = state.pro?.dualBrainFailover !== false;
+  el('dual-brain-status').textContent = ghReady
+    ? `GitHub Models Brain #2 connected ✓ (${state.pro?.dualBrainModel || 'openai/gpt-4o'})${state.pro?.hasHfToken ? ' · Hugging Face 3D ✓' : ''}`
+    : 'Not connected yet. Paste a free GitHub PAT (ghp_… / github_pat_…) to activate Dual-Brain MoA.';
   el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · com.myraa.mobile`.trim();
   refreshKeyStatus();
   renderMemory();
@@ -726,7 +776,7 @@ function refreshKeyStatus() {
   const label = providerName(state.provider, state.model);
   el('key-state').textContent = state.keyConfigured
     ? `Saved ${label} API key · Active model: ${state.model}. ${state.keyVerified ? 'Verified.' : 'Tap Check key & model.'}`
-    : 'No API key configured yet. Paste a Gemini (AIza…), Grok (xai-…) or Groq (gsk_…) key.';
+    : 'No API key configured yet. Paste a Gemini (AIza…), Grok (xai-…), Groq (gsk_…) or GitHub PAT key.';
 }
 
 function settingsProgress(active: boolean, message: string) {
@@ -1173,6 +1223,15 @@ window.MyraaEvents = event => {
     if (event.message) el('mcp-status').textContent = String(event.message);
     return;
   }
+  if (event.type === 'dual-brain') {
+    if (event.state) state = event.state;
+    refreshSettings();
+    if (event.message) {
+      el('dual-brain-status').textContent = String(event.message);
+      toast(String(event.message), 2800);
+    }
+    return;
+  }
   if (event.type === 'mcp-servers') {
     if (event.state) state = event.state;
     renderMcpServers();
@@ -1504,6 +1563,100 @@ el('studio-open-web').onclick = () => {
   const url = bridge?.stageCanvasHtml?.(OFFLINE_HTML_STARTER) || '';
   canvasHud?.open({ kind: 'html', title: 'Jarvis Web Sandbox', content: OFFLINE_HTML_STARTER, previewUrl: url || undefined });
 };
+el('mcp-preset-github').onclick = () => {
+  if (!bridge?.connectGitHubMcpPreset) {
+    el<HTMLInputElement>('mcp-name').value = 'GitHub Official MCP';
+    el<HTMLInputElement>('mcp-url').value = 'https://api.githubcopilot.com/mcp/';
+    el('mcp-status').textContent = 'GitHub Official MCP pre-filled.';
+    return;
+  }
+  const typedToken = el<HTMLInputElement>('mcp-token').value.trim();
+  try {
+    const res = JSON.parse(bridge.connectGitHubMcpPreset(typedToken) || '{}');
+    if (res.message) el('mcp-status').textContent = String(res.message);
+    if (res.ok) {
+      el<HTMLInputElement>('mcp-token').value = '';
+      vibe([10, 28, 10]);
+    }
+  } catch {
+    el('mcp-status').textContent = 'Could not connect GitHub Official MCP.';
+  }
+};
+el('mcp-preset-blender').onclick = () => {
+  el<HTMLInputElement>('mcp-name').value = 'Blender MCP Bridge';
+  el<HTMLInputElement>('mcp-url').value = 'https://your-blender-mcp-tunnel.example.com/mcp';
+  el('mcp-status').textContent = 'Blender MCP preset filled — replace with your HTTPS tunnel URL and tap Save.';
+};
+el('dual-brain-save').onclick = () => {
+  if (!bridge?.saveDualBrainSettings) { el('dual-brain-status').textContent = 'Dual-Brain Pipeline runs inside the Android app.'; return; }
+  const payload = {
+    githubToken: el<HTMLInputElement>('gh-token-input').value.trim(),
+    hfToken: el<HTMLInputElement>('hf-token-input').value.trim(),
+    dualBrainModel: el<HTMLSelectElement>('dual-brain-model').value,
+    dualBrainMoa: el<HTMLInputElement>('dual-brain-moa').checked,
+    dualBrainFailover: el<HTMLInputElement>('dual-brain-failover').checked,
+  };
+  try {
+    const res = JSON.parse(bridge.saveDualBrainSettings(JSON.stringify(payload)) || '{}');
+    if (res.message) el('dual-brain-status').textContent = String(res.message);
+    if (res.ok) {
+      el<HTMLInputElement>('gh-token-input').value = '';
+      el<HTMLInputElement>('hf-token-input').value = '';
+      vibe([10, 28, 10]);
+    }
+  } catch {
+    el('dual-brain-status').textContent = 'Could not save Dual-Brain settings.';
+  }
+};
+el('dual-brain-verify').onclick = () => {
+  if (!bridge?.verifyDualBrain) { el('dual-brain-status').textContent = 'Verification runs inside the Android app.'; return; }
+  el('dual-brain-status').textContent = 'Verifying GitHub Models Brain #2…';
+  bridge.verifyDualBrain();
+};
+el('dual-brain-clear').onclick = () => {
+  bridge?.clearDualBrainTokens?.();
+  el<HTMLInputElement>('gh-token-input').value = '';
+  el<HTMLInputElement>('hf-token-input').value = '';
+};
+function runSemanticSearch() {
+  const q = el<HTMLInputElement>('semantic-search-input').value.trim();
+  const list = el('semantic-results');
+  list.replaceChildren();
+  if (!q) { list.hidden = true; return; }
+  if (!bridge?.querySemanticMemory) { list.hidden = true; el('memory-status').textContent = 'Semantic Vector Search runs inside the Android app.'; return; }
+  try {
+    const res = JSON.parse(bridge.querySemanticMemory(q) || '{}');
+    const hits = Array.isArray(res.hits) ? res.hits : [];
+    list.hidden = false;
+    if (!hits.length) {
+      const li = document.createElement('li');
+      li.className = 'muted';
+      li.textContent = 'No semantic memory matches found for that query.';
+      list.appendChild(li);
+      return;
+    }
+    for (const h of hits) {
+      const li = document.createElement('li');
+      const strong = document.createElement('strong');
+      strong.textContent = `[${String(h.source || 'Memory')} · ${Math.round(Number(h.score || 0) * 100)}%] `;
+      const span = document.createElement('span');
+      span.textContent = String(h.text || '');
+      li.append(strong, span);
+      list.appendChild(li);
+    }
+  } catch {
+    el('memory-status').textContent = 'Semantic search failed.';
+  }
+}
+el('semantic-search-btn').onclick = runSemanticSearch;
+el<HTMLInputElement>('semantic-search-input').addEventListener('keydown', event => {
+  if ((event as KeyboardEvent).key === 'Enter') { event.preventDefault(); runSemanticSearch(); }
+});
+el('studio-open-real3d').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(REAL_3D_PBR_GLB_STUDIO_HTML) || '';
+  canvasHud?.open({ kind: 'html', title: 'Real 3D PBR · .GLB & Splat Studio', content: REAL_3D_PBR_GLB_STUDIO_HTML, previewUrl: url || undefined });
+};
 el('studio-open-architect').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
   const url = bridge?.stageCanvasHtml?.(ARCHITECT_MINDMAP_STUDIO_HTML) || '';
@@ -1513,6 +1666,11 @@ el('studio-open-inspector3d').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
   const url = bridge?.stageCanvasHtml?.(PRO_3D_INSPECTION_STUDIO_HTML) || '';
   canvasHud?.open({ kind: 'html', title: 'Pro 360° 3D Inspection Studio', content: PRO_3D_INSPECTION_STUDIO_HTML, previewUrl: url || undefined });
+};
+el('studio-open-car3d').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(OFFLINE_CAR_RACING_3D_STARTER) || '';
+  canvasHud?.open({ kind: 'html', title: 'Turbo Apex 3D · 60 FPS Car Racer', content: OFFLINE_CAR_RACING_3D_STARTER, previewUrl: url || undefined });
 };
 el('studio-open-jet3d').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();

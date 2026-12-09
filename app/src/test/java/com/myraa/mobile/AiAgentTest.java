@@ -543,4 +543,167 @@ public class AiAgentTest {
     assertEquals("", CodeValidator.audit("html", "html", productionGradeHtml));
     assertEquals(100, CodeValidator.auditEngineeringScore(productionGradeHtml));
   }
+
+  @Test public void codeArchitectEngineAndGameQualityGateRejectWheellessCarsAndWeakGames() {
+    // 1. Intent router separates interactive HTML games/3D/apps from non-HTML coding & regular chat
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("একটা 3D কার রেসিং গেম বানিয়ে দাও"));
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("Build a realistic 3D car racing game"));
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("Build an interactive study dashboard"));
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("একটা ফাইটার জেট গেম বানাও"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("Python-এ প্রাইম নাম্বার কোড লেখো"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("Write a Java binary search and send it on WhatsApp"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("আজকের আবহাওয়া কেমন?"));
+
+    // 2. Title derivation & raw HTML extraction
+    assertEquals("Turbo 3D Car Racing", CodeArchitectEngine.deriveTitle("একটা 3D কার রেসিং গেম বানিয়ে দাও", ""));
+    assertEquals("Custom Racer", CodeArchitectEngine.deriveTitle("car game", "Custom Racer"));
+    String extracted = CodeArchitectEngine.extractHtmlDocument(
+      "Here is your game:\n```html\n<!doctype html><html><body><h1>Hi</h1></body></html>\n```\nEnjoy!");
+    assertTrue(extracted.startsWith("<!doctype html>"));
+    assertTrue(extracted.endsWith("</html>"));
+
+    // 3. Car racing blueprint mandates 4-wheel multi-part builder and highway road
+    String carBlueprint = CodeArchitectEngine.buildSystemBlueprint("3D car racing game");
+    assertTrue(carBlueprint.contains("CylinderGeometry"));
+    assertTrue(carBlueprint.contains("createCar"));
+    assertTrue(carBlueprint.contains("PLAY AGAIN"));
+
+    // 4. Semantic game & 3D car audit rejects broken/wheelless/stub games
+    StringBuilder pad = new StringBuilder();
+    for (int i = 0; i < 45; i++) pad.append("/* geometry detail comment block ").append(i).append(" */ ");
+
+    String tinyStub = "<!doctype html><html><body><canvas id='c'></canvas><script>const x=1;</script></body></html>";
+    assertFalse(CodeValidator.auditForRequest("Build a car racing game", tinyStub).isEmpty());
+
+    String wheelless3dCar = "<!doctype html><html><head><style>body{margin:0}</style></head><body>"
+      + "<canvas id='c'></canvas><button id='start'>PLAY</button><button id='restart'>PLAY AGAIN</button>"
+      + "<script>" + pad
+      + "const scene = new THREE.Scene(); const road = new THREE.PlaneGeometry(12, 200);"
+      + "const chassis = new THREE.BoxGeometry(2, 0.5, 4); let score = 0; let gameover = false;"
+      + "window.addEventListener('keydown', () => {}); window.addEventListener('pointerdown', () => {});"
+      + "function restart() { score = 0; gameover = false; }"
+      + "function loop() { requestAnimationFrame(loop); } loop();"
+      + "</script></body></html>";
+    String wheelAudit = CodeValidator.auditForRequest("3D car racing game", wheelless3dCar);
+    assertFalse("Wheelless 3D car must be rejected", wheelAudit.isEmpty());
+    assertTrue(wheelAudit.toLowerCase(java.util.Locale.ROOT).contains("wheel"));
+
+    String roadless3dCarGame = "<!doctype html><html><head><style>body{margin:0}</style></head><body>"
+      + "<canvas id='c'></canvas><button id='start'>PLAY</button><button id='restart'>PLAY AGAIN</button>"
+      + "<script>" + pad
+      + "const scene = new THREE.Scene(); const chassis = new THREE.BoxGeometry(2, 0.5, 4);"
+      + "const wheel = new THREE.CylinderGeometry(0.36, 0.36, 0.28, 20); let score = 0; let gameover = false;"
+      + "window.addEventListener('keydown', () => {}); window.addEventListener('pointerdown', () => {});"
+      + "function restart() { score = 0; gameover = false; }"
+      + "function loop() { requestAnimationFrame(loop); } loop();"
+      + "</script></body></html>";
+    String roadAudit = CodeValidator.auditForRequest("3D car racing game", roadless3dCarGame);
+    assertFalse("3D car game without road must be rejected", roadAudit.isEmpty());
+    assertTrue(roadAudit.toLowerCase(java.util.Locale.ROOT).contains("road"));
+
+    String valid3dCarGame = "<!doctype html><html><head><style>body{margin:0}</style></head><body>"
+      + "<canvas id='c'></canvas><button id='start'>PLAY</button><button id='restart'>PLAY AGAIN</button>"
+      + "<script>" + pad
+      + "const scene = new THREE.Scene(); const road = new THREE.PlaneGeometry(12, 200);"
+      + "const chassis = new THREE.BoxGeometry(2, 0.5, 4);"
+      + "const wheel = new THREE.CylinderGeometry(0.36, 0.36, 0.28, 20); let score = 0; let gameover = false;"
+      + "window.addEventListener('keydown', () => {}); window.addEventListener('pointerdown', () => {});"
+      + "function restart() { score = 0; gameover = false; }"
+      + "function loop() { requestAnimationFrame(loop); } loop();"
+      + "</script></body></html>";
+    assertEquals("", CodeValidator.auditForRequest("3D car racing game", valid3dCarGame));
+  }
+
+  @Test public void dualBrainRouterGithubModelsSemanticMemoryCrawl4AiAndReal3DStudio() {
+    // 1. GitHub Models provider auto-detection & endpoint routing
+    assertEquals(GeminiAccess.PROVIDER_GITHUB, GeminiAccess.detectProvider("ghp_1234567890abcdef", "gemini-2.5-flash"));
+    assertEquals(GeminiAccess.PROVIDER_GITHUB, GeminiAccess.detectProvider("github_pat_11ABCDEF12345", "grok-3"));
+    assertEquals("https://models.github.ai/inference", GeminiAccess.endpointForProvider(GeminiAccess.PROVIDER_GITHUB));
+    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GITHUB, "openai/gpt-4o"));
+    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GITHUB, "deepseek/DeepSeek-R1"));
+    assertFalse(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GITHUB, "gemini-2.5-flash"));
+
+    // 2. Dual-Brain RouteLLM classifier & offline local intelligence fallback
+    assertEquals(DualBrainRouter.Route.OFFLINE_LOCAL,
+      DualBrainRouter.classifyRoute("hello", false, false, true));
+    assertEquals(DualBrainRouter.Route.SECONDARY_GITHUB_ONLY,
+      DualBrainRouter.classifyRoute("explain quantum", false, true, true));
+    assertEquals(DualBrainRouter.Route.FAST_PRIMARY,
+      DualBrainRouter.classifyRoute("hi", true, true, true));
+    assertEquals(DualBrainRouter.Route.DUAL_BRAIN_MOA,
+      DualBrainRouter.classifyRoute("Build a realistic 3D car racing game with physics architecture", true, true, true));
+    String offlineGst = DualBrainRouter.offlineLocalFallback(null, "1500 টাকার 18% GST কত?");
+    assertTrue(offlineGst.contains("270"));
+    assertTrue(offlineGst.contains("1770"));
+
+    // 3. On-Device Semantic Vector Memory (Cosine Similarity + Mem0 Auto-Evolving Profile + Secret Guard)
+    float[] vCar = SemanticMemoryEngine.embed("3D sports car racing game physics engine");
+    float[] vCarRelated = SemanticMemoryEngine.embed("car racing game 3D highway");
+    float[] vUnrelated = SemanticMemoryEngine.embed("banana mango smoothie recipe kitchen");
+    assertTrue(SemanticMemoryEngine.cosine(vCar, vCarRelated) > SemanticMemoryEngine.cosine(vCar, vUnrelated));
+
+    java.util.List<String[]> corpus = new java.util.ArrayList<>();
+    corpus.add(new String[] { "memory", "আমার প্রিয় শহর কলকাতা এবং আমি ইঞ্জিনিয়ারিং পড়ি" });
+    corpus.add(new String[] { "vault", "রাহুলকে ৫০০ টাকা ধার দিয়েছি" });
+    corpus.add(new String[] { "note", "3D fighter jet physics thruster controls" });
+    java.util.List<SemanticMemoryEngine.MemoryHit> hits = SemanticMemoryEngine.rankDocuments("kolkata engineering", corpus, 2);
+    assertFalse(hits.isEmpty());
+    assertEquals("memory", hits.get(0).source);
+
+    String[] citySlot = SemanticMemoryEngine.extractProfileSlot("আমার বাড়ি কলকাতায়");
+    assertNotNull(citySlot);
+    assertEquals("city", citySlot[0]);
+    assertNull(SemanticMemoryEngine.extractProfileSlot("My GitHub token is ghp_ABCDEF1234567890"));
+    assertNull(SemanticMemoryEngine.extractProfileSlot("My OTP is 482910"));
+
+    // 4. Crawl4AI HTML-to-Markdown, GitHub Repo Fast-Path & strict SSRF URL blocking
+    String md = KnowledgeClient.htmlToMarkdown(
+      "<html><body><nav>Skip Nav</nav><script>alert(1)</script><h1>Vishal Jarvis</h1><ul><li>Dual Brain</li></ul><pre><code>const x = 1;</code></pre></body></html>");
+    assertTrue(md.contains("# Vishal Jarvis"));
+    assertTrue(md.contains("- Dual Brain"));
+    assertTrue(md.contains("const x = 1;"));
+    assertFalse(md.contains("alert(1)"));
+    assertFalse(md.contains("Skip Nav"));
+
+    assertEquals("KhronosGroup/glTF-Sample-Assets",
+      KnowledgeClient.parseGitHubRepoSlug("https://github.com/KhronosGroup/glTF-Sample-Assets"));
+    assertNull(KnowledgeClient.parseGitHubRepoSlug("https://example.com/blog"));
+
+    assertEquals("https://example.com/docs", KnowledgeClient.validatePublicWebUrl("https://example.com/docs"));
+    String[] ssrfUrls = new String[] {
+      "http://127.0.0.1/secret",
+      "https://localhost:8080/admin",
+      "https://169.254.169.254/latest/meta-data",
+      "https://192.168.1.1/router",
+      "https://10.0.0.5/internal",
+      "ftp://example.com/file"
+    };
+    for (String bad : ssrfUrls) {
+      try {
+        KnowledgeClient.validatePublicWebUrl(bad);
+        fail("Expected SSRF URL to be rejected: " + bad);
+      } catch (IllegalArgumentException expected) {}
+    }
+
+    // 5. GitHub Official MCP Preset URL validation
+    assertEquals("https://api.githubcopilot.com/mcp/", McpClientManager.GITHUB_OFFICIAL_MCP_URL);
+    assertEquals(McpClientManager.GITHUB_OFFICIAL_MCP_URL,
+      McpClientManager.validateServerUrl(McpClientManager.GITHUB_OFFICIAL_MCP_URL));
+
+    // 6. Real 3D PBR & .GLB Asset Studio catalog matcher & HTTPS SSRF guard
+    Real3DGeneratorClient.PresetAsset carAsset = Real3DGeneratorClient.matchPreset("realistic sports car");
+    assertEquals("toy_car", carAsset.id);
+    assertTrue(carAsset.glbUrl.endsWith("ToyCar.glb"));
+    Real3DGeneratorClient.PresetAsset helmetAsset = Real3DGeneratorClient.matchPreset("fighter pilot helmet");
+    assertEquals("flight_helmet", helmetAsset.id);
+    assertTrue(Real3DGeneratorClient.validateModelUrl(carAsset.glbUrl).startsWith("https://"));
+    try {
+      Real3DGeneratorClient.validateModelUrl("http://example.com/model.glb");
+      fail("Expected insecure HTTP model URL to fail");
+    } catch (IllegalArgumentException expected) {}
+    try {
+      Real3DGeneratorClient.validateModelUrl("https://192.168.0.10/model.glb");
+      fail("Expected private LAN model URL to fail");
+    } catch (IllegalArgumentException expected) {}
+  }
 }
