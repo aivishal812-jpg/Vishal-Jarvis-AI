@@ -288,16 +288,16 @@ final class McpClientManager {
             throw new IllegalStateException("MCP সার্ভার সেভ করা যায়নি।");
         }
 
-        JSONArray next = new JSONArray();
-        for (int i = 0; i < raw.length(); i++) {
-            if (i == existingIdx) continue;
-            next.put(raw.get(i));
-        }
-        JSONArray trimmed = new JSONArray();
-        int start = next.length() >= MAX_SERVERS ? next.length() - (MAX_SERVERS - 1) : 0;
-        for (int i = start; i < next.length(); i++) trimmed.put(next.get(i));
-        trimmed.put(stored);
         try {
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < raw.length(); i++) {
+                if (i == existingIdx) continue;
+                next.put(raw.get(i));
+            }
+            JSONArray trimmed = new JSONArray();
+            int start = next.length() >= MAX_SERVERS ? next.length() - (MAX_SERVERS - 1) : 0;
+            for (int i = start; i < next.length(); i++) trimmed.put(next.get(i));
+            trimmed.put(stored);
             saveRaw(context, trimmed);
         } catch (Exception e) {
             throw new IllegalStateException("MCP সার্ভার এনক্রিপ্ট করে সেভ করা যায়নি।");
