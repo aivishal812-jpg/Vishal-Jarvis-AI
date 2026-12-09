@@ -72,6 +72,8 @@ public class MainActivity extends Activity {
   private static final int CAMERA_FOR_PHOTO_REQUEST = 97;
   private static final int EXPORT_HTML_REQUEST = 98;
   private static final int EXPORT_ZIP_REQUEST = 99;
+  private static final int WEB_FILE_CHOOSER_REQUEST = 100;
+  private static final int EXPORT_PNG_REQUEST = 101;
   private boolean pendingAutoVoice;
   private boolean shownOverLock;
   private boolean lastAccessibility = false;
@@ -87,6 +89,9 @@ public class MainActivity extends Activity {
   private volatile String canvasPythonHtml = "";
   private volatile String pendingExportHtml = "";
   private volatile String pendingExportTitle = "";
+  private ValueCallback<Uri[]> pendingFileChooserCallback;
+  private volatile byte[] pendingExportPng;
+  private volatile String pendingExportPngName = "jarvis-3d-render.png";
   private boolean allowBackgroundLive;
   private volatile boolean livePaused;
   private boolean stopLiveRegistered;
@@ -343,12 +348,13 @@ public class MainActivity extends Activity {
         String scheme = uri.getScheme();
         String host = uri.getHost();
         String file = uri.getPath();
-        // Strictly allowlisted HTTPS CDN hosts ONLY for Pyodide Python WebAssembly runtime inside sandboxed runner
+        // Strictly allowlisted HTTPS CDN hosts ONLY for Pyodide Python WASM & official Google Draco 3D decoder
         if ("https".equals(scheme) && host != null) {
           boolean pyodideAllowed = ("cdn.jsdelivr.net".equals(host) && file != null && file.startsWith("/pyodide/"))
             || "files.pythonhosted.org".equals(host)
             || "pypi.org".equals(host);
-          if (pyodideAllowed) return null;
+          boolean dracoAllowed = "www.gstatic.com".equals(host) && file != null && file.startsWith("/draco/");
+          if (pyodideAllowed || dracoAllowed) return null;
         }
         if (!"https".equals(scheme) || !"appassets.androidplatform.net".equals(host)) return blocked();
         if (file != null && file.startsWith("/canvas-preview/")) {
@@ -358,7 +364,7 @@ public class MainActivity extends Activity {
             Map<String,String> headers = new HashMap<>();
             headers.put("X-Content-Type-Options", "nosniff");
             headers.put("Cache-Control", "no-store");
-            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js " + ORIGIN + "/assets/canvas-rapier.js " + ORIGIN + "/assets/canvas-tone.js; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js " + ORIGIN + "/assets/canvas-rapier.js " + ORIGIN + "/assets/canvas-tone.js https://www.gstatic.com/draco/; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob: https://www.gstatic.com/draco/; connect-src data: blob: https://www.gstatic.com/draco/; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
             return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
           }
           return blocked();
@@ -440,6 +446,20 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(MainActivity.this).setTitle("Vishal Jarvis").setMessage(message)
           .setPositiveButton("Confirm", (d,w) -> result.confirm()).setNegativeButton("Cancel", (d,w) -> result.cancel())
           .setOnCancelListener(d -> result.cancel()).show(); return true;
+      }
+      @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+        if (pendingFileChooserCallback != null) {
+          try { pendingFileChooserCallback.onReceiveValue(null); } catch (Exception ignored) {}
+        }
+        pendingFileChooserCallback = filePathCallback;
+        try {
+          Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+          startActivityForResult(intent, WEB_FILE_CHOOSER_REQUEST);
+          return true;
+        } catch (Exception e) {
+          pendingFileChooserCallback = null;
+          return false;
+        }
       }
       @Override public void onPermissionRequest(PermissionRequest request) {
         runOnUiThread(() -> {
@@ -1066,8 +1086,34 @@ public class MainActivity extends Activity {
       });
     }
     @JavascriptInterface public String stageCanvasHtml(String html) {
-      if (html == null || html.trim().isEmpty() || html.length() > 160000) return "";
+      if (html == null || html.trim().isEmpty() || html.length() > 260000) return "";
       return MainActivity.this.stageCanvasHtml(html);
+    }
+    @JavascriptInterface public void saveCanvasPng(String dataUrl, String filename) {
+      if (dataUrl == null || !dataUrl.startsWith("data:image/png;base64,")) return;
+      String b64 = dataUrl.substring("data:image/png;base64,".length());
+      if (b64.isEmpty() || b64.length() > 16_000_000) return;
+      try {
+        byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
+        if (decoded == null || decoded.length < 16 || decoded.length > 12_000_000) return;
+        String safeName = (filename == null ? "jarvis-3d-render.png" : filename).replaceAll("[^A-Za-z0-9._-]", "_");
+        if (!safeName.toLowerCase(Locale.ROOT).endsWith(".png")) safeName += ".png";
+        pendingExportPng = decoded;
+        pendingExportPngName = safeName;
+        final String finalName = safeName;
+        runOnUiThread(() -> {
+          try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+              .setType("image/png").putExtra(Intent.EXTRA_TITLE, finalName);
+            startActivityForResult(intent, EXPORT_PNG_REQUEST);
+          } catch (Exception e) {
+            pendingExportPng = null;
+            error("export", "Could not open PNG save picker.", null);
+          }
+        });
+      } catch (Exception ignored) {
+        error("export", "Invalid screenshot image data.", null);
+      }
     }
     @JavascriptInterface public String stageCanvasPython(String code) {
       if (code == null || code.trim().isEmpty() || code.length() > 80000) return "";
@@ -1810,6 +1856,29 @@ public class MainActivity extends Activity {
           ProjectZipExporter.writeZip(out, zipTitle, htmlPayload);
           emit(json("type", "clipboard", "message", "ZIP project (index.html + style.css + script.js) saved."));
         } catch (Exception e) { error("export", "Could not save the ZIP project.", null); }
+      });
+      return;
+    }
+    if (request == WEB_FILE_CHOOSER_REQUEST) {
+      ValueCallback<Uri[]> cb = pendingFileChooserCallback;
+      pendingFileChooserCallback = null;
+      if (cb != null) {
+        Uri[] uris = (result == RESULT_OK && data != null && data.getData() != null) ? new Uri[]{ data.getData() } : null;
+        try { cb.onReceiveValue(uris); } catch (Exception ignored) {}
+      }
+      return;
+    }
+    if (request == EXPORT_PNG_REQUEST) {
+      byte[] pngBytes = pendingExportPng;
+      pendingExportPng = null;
+      if (result != RESULT_OK || data == null || data.getData() == null || pngBytes == null || pngBytes.length == 0) return;
+      Uri pngDest = data.getData();
+      settingsNetwork.execute(() -> {
+        try (OutputStream out = getContentResolver().openOutputStream(pngDest, "wt")) {
+          if (out == null) throw new IOException("No document stream");
+          out.write(pngBytes);
+          emit(json("type", "clipboard", "message", "HD 3D PNG screenshot saved to device."));
+        } catch (Exception e) { error("export", "Could not save PNG screenshot.", null); }
       });
       return;
     }

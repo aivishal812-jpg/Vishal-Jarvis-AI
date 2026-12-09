@@ -18,6 +18,8 @@ import {
   OFFLINE_FIGHTER_JET_3D_STARTER,
   OFFLINE_3D_HERO_ADVENTURE_STARTER,
 } from './HighGraphics3DStarters';
+import { PRO_3D_INSPECTION_STUDIO_HTML } from './Pro3DInspectionStudio';
+import { ARCHITECT_MINDMAP_STUDIO_HTML } from './ArchitectMindMapStudio';
 
 interface MemoryFact { id: string; text: string; at: number }
 interface VaultItem {
@@ -62,7 +64,7 @@ interface Bridge {
   saveMcpServer?(json: string): string; deleteMcpServer?(idOrName: string): void;
   discoverMcpTools?(idOrName: string): void; callMcpTool?(json: string): void;
   setProactiveMode?(enabled: boolean): void;
-  requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; shareTranscript(): void;
+  requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; saveCanvasPng?(dataUrl: string, filename: string): void; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
 }
 declare global {
@@ -407,6 +409,8 @@ app.innerHTML = `
     <form method="dialog" class="dialog-heading"><h2>Jarvis Pro Studio</h2><button aria-label="Close studio" value="close">${ICONS.close}</button></form>
     <p class="muted">60 FPS High-Graphics 3D Games, Rapier Physics, Tone.js Music, Pyodide Python, Diagrams, KaTeX &amp; 3D Maps.</p>
     <div class="studio-quick-grid">
+      <button type="button" id="studio-open-architect" class="studio-quick-btn" style="grid-column:span 2"><strong>🧠 Principal Architect Studio</strong><small>7-Branch Engineering Mind Map · Blueprint Builder, Live Auditor &amp; 1-Tap AI Build</small></button>
+      <button type="button" id="studio-open-inspector3d" class="studio-quick-btn" style="grid-column:span 2"><strong>🏎️ Pro 360° 3D Inspection Studio</strong><small>PBR Hypercar · Exploded View, Slicer, GLB Loader &amp; HD PNG</small></button>
       <button type="button" id="studio-open-jet3d" class="studio-quick-btn"><strong>✈️ 3D Fighter Jet</strong><small>60 FPS · Sky, Ocean &amp; Bloom</small></button>
       <button type="button" id="studio-open-hero3d" class="studio-quick-btn"><strong>🏃 3D Hero World</strong><small>60 FPS · Animated Platformer</small></button>
       <button type="button" id="studio-open-3d" class="studio-quick-btn"><strong>🧊 Rapier 3D Physics</strong><small>Three.js + Orbit + WASM</small></button>
@@ -1500,6 +1504,16 @@ el('studio-open-web').onclick = () => {
   const url = bridge?.stageCanvasHtml?.(OFFLINE_HTML_STARTER) || '';
   canvasHud?.open({ kind: 'html', title: 'Jarvis Web Sandbox', content: OFFLINE_HTML_STARTER, previewUrl: url || undefined });
 };
+el('studio-open-architect').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(ARCHITECT_MINDMAP_STUDIO_HTML) || '';
+  canvasHud?.open({ kind: 'html', title: 'Principal Architect · 7-Branch Studio', content: ARCHITECT_MINDMAP_STUDIO_HTML, previewUrl: url || undefined });
+};
+el('studio-open-inspector3d').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(PRO_3D_INSPECTION_STUDIO_HTML) || '';
+  canvasHud?.open({ kind: 'html', title: 'Pro 360° 3D Inspection Studio', content: PRO_3D_INSPECTION_STUDIO_HTML, previewUrl: url || undefined });
+};
 el('studio-open-jet3d').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
   const url = bridge?.stageCanvasHtml?.(OFFLINE_FIGHTER_JET_3D_STARTER) || '';
@@ -1809,6 +1823,10 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
   },
   onStageHtml: html => bridge?.stageCanvasHtml?.(html) || '',
   onStagePython: code => bridge?.stageCanvasPython?.(code) || '',
+  onSavePng: (dataUrl, filename) => {
+    if (bridge?.saveCanvasPng) bridge.saveCanvasPng(dataUrl, filename);
+    else toast('Screenshot saved.', 1800);
+  },
   onProjectsChanged: () => renderStudioVault(),
   onOpenChange: open => {
     if (open) orb?.stop();
@@ -1838,6 +1856,17 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
     toast(`Jarvis is updating "${title}"…`, 3200);
     const snippet = html.length > 22000 ? `${html.slice(0, 22000)}\n<!-- truncated -->` : html;
     const prompt = `Modify my existing Canvas project "${title}" according to this request: "${instruction}". Preserve everything that already works, apply the requested upgrade cleanly with zero TODOs, and immediately re-open the complete updated single-file HTML in mobile_action(action='open_canvas', kind='html', title='${title}').\n\nCurrent HTML:\n${snippet}`;
+    bridge.chat(prompt, id);
+  },
+  onArchitectBuild: (title, prompt) => {
+    if (!bridge) { toast('AI Architect Build runs inside the Android app.'); return; }
+    canvasHud?.close();
+    stopVoice();
+    const id = crypto.randomUUID();
+    requestId = id;
+    busy = true;
+    setStageState('thinking');
+    toast(`Jarvis Architect is building "${title}"…`, 3400);
     bridge.chat(prompt, id);
   },
 });

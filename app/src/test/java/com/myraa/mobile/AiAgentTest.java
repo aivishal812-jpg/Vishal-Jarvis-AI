@@ -516,5 +516,31 @@ public class AiAgentTest {
     String pyDoc = MainActivity.buildSandboxedPythonDoc("print('</script><img src=x onerror=alert(1)>')");
     assertTrue(pyDoc.contains("https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js"));
     assertFalse(pyDoc.contains("onerror=alert(1)"));
+
+    // 6. Pro 360° 3D Model Inspection Studio detector in AiAgent
+    assertTrue(AiAgent.is3dModelStudioRequest("Build a photorealistic 3D model of a hypercar with exploded view"));
+    assertTrue(AiAgent.is3dModelStudioRequest("একটা থ্রিডি মডেল বানাও স্পোর্টস কারের"));
+    assertTrue(AiAgent.is3dModelStudioRequest("360° inspection studio for a 3D watch"));
+    assertFalse(AiAgent.is3dModelStudioRequest("আজকের আবহাওয়া কেমন?"));
+
+    // 7. Principal Architect 7-Branch Engineering Mind Map checks in CodeValidator & AiAgent
+    assertTrue(AiAgent.isCodingRequest("Build a full-stack study dashboard following the engineering blueprint"));
+    assertTrue(AiAgent.isCodingRequest("একটা প্রফেশনাল ড্যাশবোর্ড ও ট্র্যাকার বানিয়ে দাও"));
+    assertFalse(CodeValidator.audit("html", "html",
+      "<html><body><div id='app'></div><script>// add logic here\n</script></body></html>").isEmpty());
+    assertFalse(CodeValidator.audit("html", "html",
+      "<html><body><div id='app'></div><script>const k='AIzaSyABCDEFGHIJKLMNOPQRSTUVWXYZ1234567';</script></body></html>").isEmpty());
+    assertFalse(CodeValidator.audit("html", "html",
+      "<html><body><div id='real-btn'></div><script>document.getElementById('missing-btn').textContent='x';</script></body></html>").isEmpty());
+    assertFalse(CodeValidator.audit("html", "html",
+      "<html><body><div id='app'></div><script>document.write('<p>bad</p>');</script></body></html>").isEmpty());
+    String productionGradeHtml = "<!doctype html><html><head><style>:root{--bg:#070b14;--fg:#fff}@media(max-width:600px){body{padding:8px}}</style></head>"
+      + "<body><button id='go-btn' aria-label='Run'>Go</button><span id='out'>0</span>"
+      + "<script>const CONFIG={MAX:10};const STATE={phase:'READY',n:0};"
+      + "function save(){try{localStorage.setItem('k',JSON.stringify(STATE.n));}catch(e){}}"
+      + "document.getElementById('go-btn').addEventListener('click',()=>{STATE.n++;save();document.getElementById('out').textContent=String(STATE.n);});"
+      + "addEventListener('resize',()=>{});</script></body></html>";
+    assertEquals("", CodeValidator.audit("html", "html", productionGradeHtml));
+    assertEquals(100, CodeValidator.auditEngineeringScore(productionGradeHtml));
   }
 }

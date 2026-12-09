@@ -6,14 +6,21 @@ import java.util.regex.Pattern;
 
 /**
  * Pre-delivery static code & HTML/3D-game auditor for Vishal Jarvis.
- * Catches truncated HTML tags, unbalanced JavaScript/Java/C++/JSON brackets inside <script> blocks,
- * unclosed code fences, and unfinished TODO stubs BEFORE opening Canvas Preview or sending code,
- * letting the agent self-repair automatically.
+ * Enforces the Principal Architect Engineering Mind Map before opening Canvas Preview or sending code:
+ * - Branch 2.2: Catches unfinished TODO / placeholder stubs.
+ * - Branch 6.1 & 6.2: Catches unsafe `document.write()` and hardcoded private API keys.
+ * - Branch 7.2 & 7.3: Catches truncated HTML tags, unbalanced JS/Java/C++/JSON brackets,
+ *   unclosed code fences, and mismatched static `document.getElementById(...)` wiring.
  */
 final class CodeValidator {
   private static final Pattern INLINE_SCRIPT = Pattern.compile("(?is)<script([^>]*)>(.*?)</script>");
   private static final Pattern STUB_MARKER = Pattern.compile(
-    "(?i)(//\\s*TODO\\b|/\\*\\s*TODO\\b|//\\s*\\.\\.\\.\\s*(?:rest|more|remaining|implement)|<!--\\s*TODO\\b)");
+    "(?i)(//\\s*(?:TODO\\b|FIXME\\b|add\\s+logic\\s+here|implement\\b[^\\n]{0,40}\\bhere|your\\s+code\\s+here|placeholder\\b|coming\\s+soon\\b|\\.\\.\\.\\s*(?:rest|more|remaining|implement)|rest\\s+of\\s+(?:the\\s+)?code)|/\\*\\s*(?:TODO\\b|FIXME\\b|\\.\\.\\.\\s*(?:rest|more|remaining)|add\\s+logic\\s+here)|<!--\\s*(?:TODO\\b|\\.\\.\\.\\s*(?:rest|more)))");
+  private static final Pattern HARDCODED_SECRET = Pattern.compile(
+    "\\b(AIza[0-9A-Za-z_-]{35}|gsk_[0-9A-Za-z]{20,}|xai-[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{24,}|ghp_[A-Za-z0-9]{30,})\\b");
+  private static final Pattern GET_EL_BY_ID = Pattern.compile(
+    "\\bdocument\\.getElementById\\s*\\(\\s*(['\"])([A-Za-z][A-Za-z0-9_:-]{1,64})\\1\\s*\\)");
+  private static final Pattern DOC_WRITE = Pattern.compile("\\bdocument\\.write(?:ln)?\\s*\\(");
 
   private CodeValidator() {}
 
@@ -49,7 +56,10 @@ final class CodeValidator {
       return "HTML appears truncated: unclosed <style> tag. Close </style> and provide the complete document.";
     }
     if (STUB_MARKER.matcher(html).find()) {
-      return "HTML contains unfinished TODO/placeholder stub comments. Implement all logic completely so the app/game runs end-to-end.";
+      return "HTML contains unfinished TODO/placeholder stub comments (Branch 2.2 violation). Implement all logic completely so the app/game runs end-to-end.";
+    }
+    if (HARDCODED_SECRET.matcher(html).find()) {
+      return "Security violation (Branch 6.2): Do not hardcode private API keys or secrets in client HTML/JS. Use a masked local input field instead.";
     }
     Matcher scriptM = INLINE_SCRIPT.matcher(html);
     int blockIndex = 0;
@@ -64,8 +74,106 @@ final class CodeValidator {
         return "JavaScript syntax error in <script> block #" + blockIndex + ": " + err
           + ". Fix the syntax/truncation issue and call open_canvas again with the complete working HTML.";
       }
+      String uncommented = stripJsComments(body);
+      if (DOC_WRITE.matcher(uncommented).find()) {
+        return "Unsafe DOM pattern in <script> block #" + blockIndex + ": avoid document.write(). Build DOM elements safely with createElement/textContent.";
+      }
+      String wiringErr = checkStaticIdWiring(html, uncommented);
+      if (!wiringErr.isEmpty()) {
+        return "Wiring audit failed (Branch 7.2) in <script> block #" + blockIndex + ": " + wiringErr
+          + ". Verify every HTML id matches JavaScript references and re-open Canvas.";
+      }
     }
     return "";
+  }
+
+  /** Verifies static `document.getElementById('foo')` calls match an existing id definition in markup or dynamic creation. */
+  static String checkStaticIdWiring(String fullHtml, String uncommentedScript) {
+    Matcher m = GET_EL_BY_ID.matcher(uncommentedScript);
+    while (m.find()) {
+      String id = m.group(2);
+      if (id == null || id.isEmpty()) continue;
+      if (!isIdDeclared(fullHtml, id)) {
+        return "document.getElementById('" + id + "') references missing id=\"" + id + "\"";
+      }
+    }
+    return "";
+  }
+
+  private static boolean isIdDeclared(String html, String id) {
+    String q = Pattern.quote(id);
+    if (html.contains("id=\"" + id + "\"") || html.contains("id='" + id + "'")
+        || html.contains("id=\\\"" + id + "\\\"") || html.contains("id=\\'" + id + "\\'")) {
+      return true;
+    }
+    return Pattern.compile(
+      "(?:\\bid\\s*=\\s*['\"]?" + q + "(?:['\"\\s>]|$)|\\.id\\s*=\\s*['\"]" + q + "['\"]|setAttribute\\s*\\(\\s*['\"]id['\"]\\s*,\\s*['\"]" + q + "['\"]\\s*\\))")
+      .matcher(html).find();
+  }
+
+  private static String stripJsComments(String js) {
+    StringBuilder out = new StringBuilder(js.length());
+    boolean inSingle = false, inDouble = false, inBacktick = false, inLine = false, inBlock = false;
+    for (int i = 0; i < js.length(); i++) {
+      char c = js.charAt(i);
+      char next = i + 1 < js.length() ? js.charAt(i + 1) : '\0';
+      if (inLine) {
+        if (c == '\n') { inLine = false; out.append(c); }
+        continue;
+      }
+      if (inBlock) {
+        if (c == '*' && next == '/') { inBlock = false; i++; }
+        continue;
+      }
+      if (inSingle) {
+        out.append(c);
+        if (c == '\\' && i + 1 < js.length()) { out.append(next); i++; continue; }
+        if (c == '\'' || c == '\n') inSingle = false;
+        continue;
+      }
+      if (inDouble) {
+        out.append(c);
+        if (c == '\\' && i + 1 < js.length()) { out.append(next); i++; continue; }
+        if (c == '"' || c == '\n') inDouble = false;
+        continue;
+      }
+      if (inBacktick) {
+        out.append(c);
+        if (c == '\\' && i + 1 < js.length()) { out.append(next); i++; continue; }
+        if (c == '`') inBacktick = false;
+        continue;
+      }
+      if (c == '/' && next == '/') { inLine = true; i++; continue; }
+      if (c == '/' && next == '*') { inBlock = true; i++; continue; }
+      if (c == '\'') inSingle = true;
+      else if (c == '"') inDouble = true;
+      else if (c == '`') inBacktick = true;
+      out.append(c);
+    }
+    return out.toString();
+  }
+
+  /** Computes a 0-100 Engineering Mind Map compliance score across Branches 1-7 for HTML apps. */
+  static int auditEngineeringScore(String html) {
+    if (html == null || html.trim().isEmpty()) return 0;
+    if (!auditHtml(html).isEmpty()) return 0;
+    int score = 0;
+    // Branch 1: Centralized CONFIG & State
+    if (Pattern.compile("\\b(?:CONFIG|STATE|state)\\b").matcher(html).find()) score += 15;
+    // Branch 2: Zero placeholders (already passed auditHtml)
+    score += 15;
+    // Branch 3: Defensive error handling / try-catch
+    if (html.contains("try") && html.contains("catch")) score += 15;
+    // Branch 4: Design tokens (:root CSS variables) & accessibility (aria-label)
+    if (html.contains(":root") && html.contains("--")) score += 10;
+    if (html.contains("aria-label") || html.contains("role=")) score += 5;
+    // Branch 5: Responsive / 60fps / resize handling
+    if (html.contains("resize") || html.contains("requestAnimationFrame") || html.contains("@media")) score += 15;
+    // Branch 6: Safe text rendering & zero secrets (secrets already checked)
+    if (html.contains("textContent") || !html.contains(".innerHTML")) score += 15;
+    // Branch 7: Passed syntax, tag balance & id wiring checks
+    score += 10;
+    return Math.min(100, score);
   }
 
   static String auditSourceCode(String text) {

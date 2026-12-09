@@ -26,8 +26,10 @@ export interface CanvasActions {
   onExportZip?: (title: string, html: string) => void;
   onStageHtml?: (html: string) => string;
   onStagePython?: (code: string) => string;
+  onSavePng?: (dataUrl: string, filename: string) => void;
   onAutoFix?: (title: string, html: string, errors: string[]) => void;
   onModifyWithAi?: (title: string, html: string, instruction: string) => void;
+  onArchitectBuild?: (title: string, prompt: string) => void;
   onProjectsChanged?: () => void;
   onOpenChange?: (open: boolean) => void;
 }
@@ -71,7 +73,7 @@ export class JarvisCanvas {
       this.actions.onOpenChange?.(false);
     });
     window.addEventListener('message', ev => {
-      const data = ev.data as { type?: string; message?: string; line?: number; level?: string; fps?: number } | null;
+      const data = ev.data as { type?: string; message?: string; line?: number; level?: string; fps?: number; dataUrl?: string; filename?: string; title?: string; prompt?: string; text?: string } | null;
       if (!data || typeof data !== 'object') return;
       if (data.type === 'jarvis-canvas-error' && this.onRuntimeError) {
         this.onRuntimeError(String(data.message || 'Runtime error'), Number(data.line || 0));
@@ -81,6 +83,12 @@ export class JarvisCanvas {
       } else if (data.type === 'jarvis-canvas-fps' && this.onFpsUpdate) {
         const fps = Number(data.fps);
         if (Number.isFinite(fps) && fps >= 0) this.onFpsUpdate(Math.round(fps));
+      } else if (data.type === 'jarvis-canvas-screenshot' && this.actions.onSavePng && typeof data.dataUrl === 'string') {
+        this.actions.onSavePng(data.dataUrl, String(data.filename || 'jarvis-3d-render.png'));
+      } else if (data.type === 'jarvis-canvas-copy' && typeof data.text === 'string' && data.text.trim()) {
+        this.actions.onCopy(data.text);
+      } else if (data.type === 'jarvis-architect-build' && this.actions.onArchitectBuild && typeof data.prompt === 'string' && data.prompt.trim()) {
+        this.actions.onArchitectBuild(String(data.title || 'Architect Project'), data.prompt);
       }
     });
   }
