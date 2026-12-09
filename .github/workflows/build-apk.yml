@@ -66,7 +66,14 @@ jobs:
         run: echo "name=$(sed -n 's/.*android:versionName="\([0-9.]*\)".*/\1/p' app/src/main/AndroidManifest.xml | head -1)" >> "$GITHUB_OUTPUT"
 
       - name: Build Android APK
-        run: bash scripts/build-android.sh
+        run: |
+          set -o pipefail
+          bash scripts/build-android.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            python3 -c 'import pathlib,os; s=pathlib.Path(os.environ["RUNNER_TEMP"]+"/build.log").read_text(errors="replace")[-6000:]; print("::error::" + s.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))'
+            exit "$status"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
