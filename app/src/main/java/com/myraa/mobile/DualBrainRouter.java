@@ -82,28 +82,61 @@ final class DualBrainRouter {
     throw new GeminiAccess.Failure("GITHUB_EMPTY", 200, "GitHub Models returned an empty response.");
   }
 
+  /** Streaming GitHub Models caller for live code visibility and zero idle timeouts. */
+  static String callSecondaryBrainStream(Context context, String systemPrompt, String userPrompt, int maxTokens,
+      AiAgent.Connections conn, CodeArchitectEngine.CancelCheck cancel, CodeArchitectEngine.ConnSink connSink,
+      CodeArchitectEngine.StreamObserver observer) throws Exception {
+    SharedPreferences prefs = JarvisPrefs.get(context);
+    String ghToken = CredentialVault.readGithubToken(prefs);
+    if (ghToken.isEmpty()) {
+      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token in Settings → Dual-Brain Pipeline.");
+    }
+    String preferred = JarvisPrefs.dualBrainModel(context);
+    List<String> candidates = new ArrayList<>();
+    candidates.add(preferred);
+    for (String m : GeminiAccess.PREFERRED_GITHUB_MODELS) {
+      if (!candidates.contains(m)) candidates.add(m);
+    }
+    GeminiAccess.Failure lastErr = null;
+    for (String model : candidates) {
+      if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+      try {
+        return CodeArchitectEngine.callOpenAiStreamOnce(
+          GeminiAccess.PROVIDER_GITHUB, ghToken, model, systemPrompt, userPrompt,
+          Math.max(512, Math.min(12000, maxTokens)), conn, cancel, connSink, observer);
+      } catch (GeminiAccess.Failure f) {
+        lastErr = f;
+        if (!(f.status == 400 || f.status == 404 || f.status == 413 || f.status == 429 || f.status >= 500)) {
+          throw f;
+        }
+      }
+    }
+    if (lastErr != null) throw lastErr;
+    throw new GeminiAccess.Failure("GITHUB_EMPTY", 200, "GitHub Models returned an empty response.");
+  }
+
   /**
-   * Mixture-of-Agents (MoA) Layer 2 for interactive HTML games & 3D apps:
-   * Brain 2 (GitHub Models) audits, fixes any defect, and upgrades visual polish & playability.
+   * Mixture-of-Agents (MoA) Layer 2 for interactive HTML games & 3D apps (with live SSE streaming).
    */
   static String moaUpgradeHtml(Context context, String specHint, String userSpec, String primaryHtml,
       String defect, AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
-    String sys = CodeArchitectEngine.buildSystemBlueprint(specHint)
-      + "\n\n## DUAL-BRAIN MoA CRITIC & UPGRADER ROLE\n"
-      + "You are Brain #2 in a Mixture-of-Agents pipeline. Brain #1 produced the draft HTML below. "
-      + "Fix every listed defect, eliminate any lazy shapes (e.g., ensure 3D cars have 4 rotating wheels + road + traffic + scoring), "
-      + "polish UI/lighting/controls, and output ONLY the complete upgraded raw HTML document (`<!doctype html>...</html>`).";
-    String draftSnippet = primaryHtml == null ? "" : (primaryHtml.length() > 22000 ? primaryHtml.substring(0, 22000) : primaryHtml);
+    return moaUpgradeHtmlStream(context, specHint, userSpec, primaryHtml, defect, conn, null, connSink, null);
+  }
+
+  static String moaUpgradeHtmlStream(Context context, String specHint, String userSpec, String primaryHtml,
+      String defect, AiAgent.Connections conn, CodeArchitectEngine.CancelCheck cancel,
+      CodeArchitectEngine.ConnSink connSink, CodeArchitectEngine.StreamObserver observer) throws Exception {
+    String sys = CodeArchitectEngine.buildSurgicalFixBlueprint()
+      + "\nYou are Brain #2 (Dual-Brain MoA Upgrader). Fix every listed defect cleanly, ensure multi-part 3D/gameplay polish, and output ONLY complete raw HTML (`<!doctype html>...</html>`).";
+    String draftSnippet = primaryHtml == null ? "" : (primaryHtml.length() > 20000 ? primaryHtml.substring(0, 20000) : primaryHtml);
     StringBuilder user = new StringBuilder();
     user.append("Original User Request: ").append(userSpec == null ? "" : userSpec.trim()).append('\n');
     if (defect != null && !defect.trim().isEmpty()) {
-      user.append("Critical Defects Found in Brain #1 Draft: ").append(defect.trim()).append('\n');
-    } else {
-      user.append("Upgrade Focus: Keep everything that works, elevate visual fidelity, physics/gameplay feel, mobile touch ergonomics, and zero runtime errors.\n");
+      user.append("Defects to Fix: ").append(defect.trim()).append('\n');
     }
     user.append("\nBrain #1 Draft HTML:\n").append(draftSnippet)
       .append("\n\nOutput ONLY the complete raw upgraded HTML starting with <!doctype html> and ending with </html>.");
-    String raw = callSecondaryBrain(context, sys, user.toString(), 10000, conn, connSink);
+    String raw = callSecondaryBrainStream(context, sys, user.toString(), 10000, conn, cancel, connSink, observer);
     return CodeArchitectEngine.extractHtmlDocument(raw);
   }
 
@@ -113,7 +146,7 @@ final class DualBrainRouter {
    */
   static String moaRefineAnswer(Context context, String userPrompt, String primaryAnswer,
       AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) {
-    if (primaryAnswer == null || primaryAnswer.trim().length() < 80 || !hasSecondaryBrain(context)) {
+    if (primaryAnswer == null || primaryAnswer.trim().length() < 260 || !hasSecondaryBrain(context)) {
       return primaryAnswer;
     }
     try {
@@ -122,7 +155,7 @@ final class DualBrainRouter {
         + "and output ONLY the improved final answer in the SAME language as the user (natural West Bengal Bengali if Bengali). "
         + "Do NOT mention Brain #1 or Brain #2.";
       String user = "User Question:\n" + userPrompt + "\n\nBrain #1 Draft Answer:\n" + primaryAnswer;
-      String refined = AiAgent.stripReasoningTags(callSecondaryBrain(context, sys, user, 2500, conn, connSink));
+      String refined = AiAgent.stripReasoningTags(callSecondaryBrain(context, sys, user, 2200, conn, connSink));
       if (refined != null && refined.trim().length() >= Math.min(40, primaryAnswer.trim().length() / 2)) {
         return refined.trim();
       }

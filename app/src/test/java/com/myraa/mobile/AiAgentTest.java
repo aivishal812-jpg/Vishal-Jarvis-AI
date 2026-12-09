@@ -706,4 +706,51 @@ public class AiAgentTest {
       fail("Expected private LAN model URL to fail");
     } catch (IllegalArgumentException expected) {}
   }
+
+  @Test public void parallelCodingLaneStreamingAndHistorySanitization() {
+    // 1. History sanitizer strips giant HTML dumps while keeping short intro context
+    StringBuilder giantHtml = new StringBuilder("Here is the game you requested:\n<!doctype html><html><body>");
+    for (int i = 0; i < 400; i++) giantHtml.append("<div>node-").append(i).append("</div>");
+    giantHtml.append("</body></html>");
+    String sanitized = AiAgent.sanitizeHistoryTurn(giantHtml.toString(), 600);
+    assertTrue("HTML dump must be stripped from chat history", sanitized.length() < 300);
+    assertFalse("Sanitized turn must not retain raw HTML tags", sanitized.contains("<!doctype html>"));
+    assertTrue("Sanitized turn should preserve brief summary marker", sanitized.contains("HTML") || sanitized.contains("game"));
+
+    // Normal long chat turns are cleanly capped
+    StringBuilder longChat = new StringBuilder();
+    for (int i = 0; i < 200; i++) longChat.append("word ");
+    String capped = AiAgent.sanitizeHistoryTurn(longChat.toString(), 120);
+    assertTrue(capped.length() <= 125);
+
+    // 2. Surgical Auto-Fix blueprint is ultra-compact for fast time-to-first-token
+    String fixBp = CodeArchitectEngine.buildSurgicalFixBlueprint();
+    assertTrue("Surgical fix blueprint must be compact (<1200 chars)", fixBp.length() < 1200);
+    assertTrue(fixBp.toLowerCase(java.util.Locale.ROOT).contains("<!doctype html>"));
+
+    // 3. CodingLauncher interface contract works non-blockingly for parallel voice/chat
+    final String[] captured = new String[4];
+    AiAgent.CodingLauncher prev = AiAgent.codingLauncher;
+    try {
+      AiAgent.codingLauncher = new AiAgent.CodingLauncher() {
+        @Override public String start(String title, String spec, String draft, String mode) {
+          captured[0] = title;
+          captured[1] = spec;
+          captured[2] = draft;
+          captured[3] = mode;
+          return "job-test-1";
+        }
+        @Override public String activeStatus() {
+          return "Building Turbo Racer (42 lines)";
+        }
+      };
+      String jobId = AiAgent.codingLauncher.start("Turbo Racer", "3D car game", "", "build");
+      assertEquals("job-test-1", jobId);
+      assertEquals("Turbo Racer", captured[0]);
+      assertEquals("build", captured[3]);
+      assertTrue(AiAgent.codingLauncher.activeStatus().contains("Turbo Racer"));
+    } finally {
+      AiAgent.codingLauncher = prev;
+    }
+  }
 }

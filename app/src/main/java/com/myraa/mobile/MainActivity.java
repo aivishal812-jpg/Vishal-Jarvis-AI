@@ -116,6 +116,15 @@ public class MainActivity extends Activity {
   private volatile boolean foreground;
   private volatile HttpsURLConnection activeConnection;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
+  private final ExecutorService codingExecutor = Executors.newSingleThreadExecutor();
+  private final AtomicInteger codingGeneration = new AtomicInteger();
+  private final Object codingLock = new Object();
+  private volatile boolean codingActive;
+  private volatile String codingJobId = "";
+  private volatile String codingJobTitle = "";
+  private volatile String codingJobStage = "";
+  private volatile int codingJobLines = 0;
+  private volatile HttpsURLConnection codingConnection;
   private final ExecutorService settingsNetwork = Executors.newSingleThreadExecutor();
   private final AtomicInteger settingsGeneration = new AtomicInteger();
   private final Object settingsLock = new Object();
@@ -144,6 +153,15 @@ public class MainActivity extends Activity {
       try { getSplashScreen().setOnExitAnimationListener(splashView -> splashView.remove()); } catch (RuntimeException ignored) {}
     }
     prefs = getSharedPreferences("myraa.mobile.v1", MODE_PRIVATE);
+    AiAgent.codingLauncher = new AiAgent.CodingLauncher() {
+      @Override public String start(String title, String spec, String draft, String mode) {
+        return launchBackgroundCoding(title, spec, draft, mode);
+      }
+      @Override public String activeStatus() {
+        if (!codingActive) return "";
+        return "Currently live-coding \"" + codingJobTitle + "\" (stage: " + codingJobStage + ", " + codingJobLines + " lines streamed).";
+      }
+    };
     AiTaskEvents.attach(taskListener);
     AiTaskCoordinator.recover(this);
     getWindow().setStatusBarColor(Color.parseColor("#06080D"));
@@ -876,6 +894,12 @@ public class MainActivity extends Activity {
       } catch (Exception e) { emit(json("type", "settings", "status", "error", "code", "SETTINGS_INVALID", "message", "Check the model identifier, graphics, language and key fields. Previous settings were kept.")); }
     }
     @JavascriptInterface public void chat(String text, String id) { startChat(text, id); }
+    @JavascriptInterface public String startCodingJob(String title, String spec, String draft, String mode) {
+      return launchBackgroundCoding(title, spec, draft, mode);
+    }
+    @JavascriptInterface public void cancelCodingJob() {
+      cancelBackgroundCoding();
+    }
     @JavascriptInterface public void cancel() {
       generation.incrementAndGet();
       HttpsURLConnection connection = activeConnection; if (connection != null) connection.disconnect();
@@ -885,7 +909,7 @@ public class MainActivity extends Activity {
       AiTaskStore.Task task = current == null ? AiTaskStore.get(MainActivity.this).latestPending() : AiTaskStore.get(MainActivity.this).find(current);
       AiTaskCoordinator.cancel(MainActivity.this, task);
       AiTaskCoordinator.endForeground(current);
-      stopService(new Intent(MainActivity.this, AiTaskForegroundService.class));
+      if (!codingActive) stopService(new Intent(MainActivity.this, AiTaskForegroundService.class));
     }
     @JavascriptInterface public void startLive(String id) {
       if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
@@ -1394,7 +1418,7 @@ public class MainActivity extends Activity {
     if (text.isEmpty() || text.length() > 40000 || id == null || !id.matches("[A-Za-z0-9-]{1,80}")) {
       error("text", "Enter a message between 1 and 40000 characters.", id); return;
     }
-    if (!prefs.contains("keyCipher")) { error("text", "Add your Gemini API key in Settings.", id); return; }
+    if (!prefs.contains("keyCipher") && !DualBrainRouter.hasSecondaryBrain(this)) { error("text", "Add your Gemini, Grok, Groq API key or GitHub Token in Settings.", id); return; }
     synchronized (chatLock) { if (busy) { error("text", "A reply is already running. Stop it or wait.", id); return; } busy = true; }
     ImageAttachment.claim(id);
     AiTaskStore store = AiTaskStore.get(this);
@@ -1476,7 +1500,143 @@ public class MainActivity extends Activity {
         boolean stop = false;
         synchronized (chatLock) { if (id.equals(activeTaskId)) { activeTaskId = null; busy = false; stop = true; } }
         AiTaskCoordinator.endForeground(id);
-        if (stop) stopService(new Intent(MainActivity.this, AiTaskForegroundService.class));
+        if (stop && !codingActive) stopService(new Intent(MainActivity.this, AiTaskForegroundService.class));
+      }
+    });
+  }
+
+  /**
+   * Independent parallel coding/fixing lane so Jarvis can stream live code token-by-token
+   * while remaining 100% responsive for voice & chat questions simultaneously and NEVER getting
+   * killed by chat turns, voice barge-in, or transient errors.
+   */
+  private String launchBackgroundCoding(String rawTitle, String rawSpec, String rawDraft, String rawMode) {
+    final String jobId = "code-" + UUID.randomUUID();
+    final String mode = (rawMode == null || rawMode.trim().isEmpty()) ? "build" : rawMode.trim().toLowerCase(Locale.ROOT);
+    final String title = CodeArchitectEngine.deriveTitle(rawSpec, rawTitle);
+    final String spec = rawSpec == null ? "" : rawSpec.trim();
+    final String draft = rawDraft == null ? "" : rawDraft;
+    if (spec.isEmpty() && draft.isEmpty()) {
+      emit(json("type", "code-stream", "phase", "error", "jobId", jobId, "title", title, "message", "No coding prompt provided."));
+      return jobId;
+    }
+    if (!prefs.contains("keyCipher") && !DualBrainRouter.hasSecondaryBrain(this)) {
+      emit(json("type", "code-stream", "phase", "error", "jobId", jobId, "title", title, "message", "Add your Gemini, Grok, Groq API key or GitHub Token in Settings."));
+      return jobId;
+    }
+
+    final int myToken = codingGeneration.incrementAndGet();
+    HttpsURLConnection oldConn = codingConnection;
+    if (oldConn != null) {
+      try { oldConn.disconnect(); } catch (Exception ignored) {}
+    }
+    synchronized (codingLock) {
+      codingActive = true;
+      codingJobId = jobId;
+      codingJobTitle = title;
+      codingJobStage = "fix".equals(mode) ? "fixing" : "writing";
+      codingJobLines = 0;
+    }
+    runOnUiThread(() -> {
+      try { getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (RuntimeException ignored) {}
+      if (foreground) {
+        try { startForegroundService(new Intent(MainActivity.this, AiTaskForegroundService.class)); }
+        catch (RuntimeException ignored) {}
+      }
+    });
+    emit(json("type", "code-stream", "phase", "start", "jobId", jobId, "title", title, "mode", mode,
+      "stage", codingJobStage, "message", "fix".equals(mode) ? "Auto-Fix চালু হয়েছে — লাইভ কোড স্ট্রিম চলছে…" : "লাইভ কোড লেখা শুরু হয়েছে…"));
+
+    codingExecutor.execute(() -> {
+      try {
+        String builtHtml = CodeArchitectEngine.buildHtml(
+          MainActivity.this, title, spec, draft, mode,
+          url -> (HttpsURLConnection) url.openConnection(),
+          () -> codingGeneration.get() != myToken || isDestroyed(),
+          c -> {
+            codingConnection = c;
+            if (c != null && codingGeneration.get() != myToken) {
+              try { c.disconnect(); } catch (Exception ignored) {}
+            }
+          },
+          new CodeArchitectEngine.StreamObserver() {
+            @Override public void onStatus(String stage, String message) {
+              if (codingGeneration.get() != myToken) return;
+              codingJobStage = stage == null ? "writing" : stage;
+              emit(json("type", "code-stream", "phase", "status", "jobId", jobId, "title", title,
+                "stage", codingJobStage, "message", message == null ? "" : message));
+            }
+            @Override public void onChunk(String delta, String fullSoFar) {
+              if (codingGeneration.get() != myToken) return;
+              int lines = 1;
+              for (int i = 0; i < fullSoFar.length(); i++) {
+                if (fullSoFar.charAt(i) == '\n') lines++;
+              }
+              codingJobLines = lines;
+              emit(json("type", "code-stream", "phase", "chunk", "jobId", jobId, "title", title,
+                "stage", codingJobStage, "delta", delta, "chars", fullSoFar.length(), "lines", lines));
+            }
+          }
+        );
+        if (codingGeneration.get() != myToken) return;
+        String previewUrl = stageCanvasHtml(builtHtml);
+        emit(json("type", "code-stream", "phase", "done", "jobId", jobId, "title", title, "mode", mode,
+          "content", builtHtml, "previewUrl", previewUrl, "lines", builtHtml.split("\n", -1).length));
+      } catch (InterruptedException cancelled) {
+        emit(json("type", "code-stream", "phase", "cancelled", "jobId", jobId, "title", title,
+          "message", "Live coding stopped."));
+      } catch (Throwable failure) {
+        if (codingGeneration.get() != myToken) return;
+        String msg = failure instanceof Exception
+          ? AiAgent.safeMessage((Exception) failure)
+          : "Memory or runtime interruption while building code. Tap Retry.";
+        emit(json("type", "code-stream", "phase", "error", "jobId", jobId, "title", title, "message", msg));
+      } finally {
+        boolean finishedMine = false;
+        synchronized (codingLock) {
+          if (jobId.equals(codingJobId)) {
+            codingActive = false;
+            codingJobId = "";
+            codingJobStage = "";
+            finishedMine = true;
+          }
+        }
+        if (finishedMine) {
+          runOnUiThread(() -> {
+            if (!shownOverLock) {
+              try { getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (RuntimeException ignored) {}
+            }
+          });
+          boolean chatRunning;
+          synchronized (chatLock) { chatRunning = busy; }
+          if (!chatRunning) {
+            try { stopService(new Intent(MainActivity.this, AiTaskForegroundService.class)); } catch (RuntimeException ignored) {}
+          }
+        }
+      }
+    });
+    return jobId;
+  }
+
+  private void cancelBackgroundCoding() {
+    codingGeneration.incrementAndGet();
+    HttpsURLConnection conn = codingConnection;
+    codingConnection = null;
+    if (conn != null) {
+      try { conn.disconnect(); } catch (Exception ignored) {}
+    }
+    String oldId, oldTitle;
+    synchronized (codingLock) {
+      oldId = codingJobId;
+      oldTitle = codingJobTitle;
+      codingActive = false;
+      codingJobId = "";
+      codingJobStage = "";
+    }
+    emit(json("type", "code-stream", "phase", "cancelled", "jobId", oldId, "title", oldTitle, "message", "Live coding stopped."));
+    runOnUiThread(() -> {
+      if (!shownOverLock) {
+        try { getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (RuntimeException ignored) {}
       }
     });
   }
@@ -2049,6 +2209,10 @@ public class MainActivity extends Activity {
     cancelLive(); liveNetwork.shutdownNow();
     synchronized (settingsLock) { settingsGeneration.incrementAndGet(); if (settingsConnection != null) settingsConnection.disconnect(); }
     settingsNetwork.shutdownNow();
+    AiAgent.codingLauncher = null;
+    codingGeneration.incrementAndGet();
+    if (codingConnection != null) { try { codingConnection.disconnect(); } catch (Exception ignored) {} }
+    codingExecutor.shutdownNow();
     generation.incrementAndGet();
     if (activeConnection != null) activeConnection.disconnect();
     cancelActionWaiters();

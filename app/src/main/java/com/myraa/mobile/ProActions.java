@@ -109,13 +109,21 @@ final class ProActions {
             ? queryArg
             : (!titleArg.isEmpty() ? "Build a complete, polished, playable " + titleArg : "Upgrade and complete this interactive HTML5 app/game");
           final String draft = rawText;
+          AiAgent.CodingLauncher launcher = AiAgent.codingLauncher;
+          if (launcher != null) {
+            launcher.start(finalTitle, finalSpec, draft, "build");
+            done.finish(id, "coding_started",
+              "“" + finalTitle + "”-এর লাইভ কোডিং শুরু করে দিয়েছি — স্ক্রিনে কোড লেখা দেখতে পাবে, এর মধ্যেই তুমি আমার সাথে কথা বলতে পারো।",
+              null);
+            return;
+          }
           network.execute(() -> {
             try {
               String builtHtml = CodeArchitectEngine.buildHtml(
-                activity, finalTitle, finalSpec, draft,
+                activity, finalTitle, finalSpec, draft, "build",
                 url -> (javax.net.ssl.HttpsURLConnection) url.openConnection(),
                 () -> false,
-                null
+                null, null
               );
               JSONObject payload = new JSONObject()
                 .put("kind", "html")

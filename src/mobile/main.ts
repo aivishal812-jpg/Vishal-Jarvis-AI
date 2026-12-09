@@ -55,6 +55,7 @@ interface AppState {
 }
 interface Bridge {
   getState(): string; configure(json: string): void; checkConnection(json: string): void; chat(text: string, id: string): void;
+  startCodingJob?(title: string, spec: string, draft: string, mode: string): string; cancelCodingJob?(): void;
   cancel(): void; startLive(id: string): void; endLive(): void; renewLive?(id: string): void; speak(text: string): void; stopSpeech(): void;
   startNativeCapture?(): string; stopNativeCapture?(): void; audioDiagnostics?(): string;
   clearHistory(): void; clearKey(): void; openSettings(): void; mobileAction(id: string, name: string, args: string): void;
@@ -101,6 +102,7 @@ let activeVaultTab = 'all';
 let canvasHud: JarvisCanvas | null = null;
 let revealedWifi: RevealedWifi | null = null;
 let revealedWifiTimer: ReturnType<typeof setTimeout> | undefined;
+let activeLiveCodeJob: { jobId: string; title: string; stage: string; lines: number } | null = null;
 
 const actionRequests = new Map<string, { resolve: (result: any) => void; timer: ReturnType<typeof setTimeout> }>();
 
@@ -285,6 +287,13 @@ app.innerHTML = `
       </button>
     </div>
   </nav>
+
+  <aside id="live-code-bar" class="live-code-bar" hidden role="status" aria-live="polite">
+    <span class="live-pulse-dot active" aria-hidden="true"></span>
+    <span id="live-code-bar-text" class="live-code-bar-text">Live Coding…</span>
+    <button type="button" id="live-code-bar-open" class="live-code-bar-btn primary">Open Code</button>
+    <button type="button" id="live-code-bar-stop" class="live-code-bar-btn danger" aria-label="Stop live coding">Stop</button>
+  </aside>
 
   <main class="orb-stage" id="stage" data-stage-state="idle">
     <button id="voice" class="orb-button" aria-label="Tap to turn microphone on or off" aria-pressed="false">
@@ -1212,7 +1221,7 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'tool-result') {
     const result = event.result || {};
-    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'vault_saved', 'vault_updated', 'proactive_changed', 'voice_muted', 'wifi_connecting', 'wifi_revealed', 'wifi_vault_opened', 'wifi_vault_updated', 'map_opened', 'mcp_opened', 'mcp_updated', 'mcp_tools', 'mcp_result'].includes(result.status);
+    const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'coding_started', 'vault_saved', 'vault_updated', 'proactive_changed', 'voice_muted', 'wifi_connecting', 'wifi_revealed', 'wifi_vault_opened', 'wifi_vault_updated', 'map_opened', 'mcp_opened', 'mcp_updated', 'mcp_tools', 'mcp_result'].includes(result.status);
     if (!good && result.message) toast(result.message, 3400);
     return;
   }
@@ -1300,6 +1309,70 @@ window.MyraaEvents = event => {
     if (event.message) {
       el('wifi-status').textContent = String(event.message);
       toast(String(event.message), 2800);
+    }
+    return;
+  }
+  if (event.type === 'code-stream') {
+    const phase = String(event.phase || '');
+    const jobId = String(event.jobId || '');
+    const title = String(event.title || 'Jarvis Live Studio');
+    const mode = String(event.mode || 'build');
+    const stage = String(event.stage || 'writing');
+    const syncFloatingBar = () => {
+      const bar = document.getElementById('live-code-bar');
+      const txt = document.getElementById('live-code-bar-text');
+      if (!bar || !txt) return;
+      if (!activeLiveCodeJob || canvasHud?.isOpen()) {
+        bar.hidden = true;
+        return;
+      }
+      txt.textContent = `${activeLiveCodeJob.stage === 'fixing' ? 'Auto-Fixing' : 'Live Coding'}: ${activeLiveCodeJob.title} · ${activeLiveCodeJob.lines} lines`;
+      bar.hidden = false;
+    };
+    if (phase === 'start') {
+      activeLiveCodeJob = { jobId, title, stage, lines: 0 };
+      canvasHud?.startLiveCodeStream(jobId, title, mode, String(event.message || ''));
+      syncFloatingBar();
+      return;
+    }
+    if (phase === 'status') {
+      if (activeLiveCodeJob && activeLiveCodeJob.jobId === jobId) activeLiveCodeJob.stage = stage;
+      canvasHud?.updateLiveCodeStatus(jobId, stage, String(event.message || ''));
+      syncFloatingBar();
+      return;
+    }
+    if (phase === 'chunk') {
+      const lines = Number(event.lines || 0);
+      const chars = Number(event.chars || 0);
+      if (activeLiveCodeJob && activeLiveCodeJob.jobId === jobId) {
+        activeLiveCodeJob.lines = lines;
+        activeLiveCodeJob.stage = stage;
+      }
+      canvasHud?.appendLiveCodeChunk(jobId, String(event.delta || ''), lines, chars);
+      syncFloatingBar();
+      return;
+    }
+    if (phase === 'done') {
+      activeLiveCodeJob = null;
+      syncFloatingBar();
+      canvasHud?.finishLiveCodeStream(jobId, title, String(event.content || ''), String(event.previewUrl || ''), mode);
+      toast(`“${title}” রেডি — Live Preview ও Code দুটোই খোলা!`, 2600);
+      return;
+    }
+    if (phase === 'error') {
+      activeLiveCodeJob = null;
+      syncFloatingBar();
+      const msg = String(event.message || 'Could not complete coding.');
+      canvasHud?.failLiveCodeStream(jobId, msg);
+      toast(msg, 3600);
+      return;
+    }
+    if (phase === 'cancelled') {
+      activeLiveCodeJob = null;
+      syncFloatingBar();
+      canvasHud?.cancelLiveCodeStream(jobId, String(event.message || 'Live coding stopped.'));
+      toast('Live coding stopped.', 1800);
+      return;
     }
     return;
   }
@@ -1416,14 +1489,15 @@ function toggleVoiceMic() {
     setStageState(isNowActive ? 'listening' : 'idle');
     return;
   }
-  if (!state.keyConfigured) {
-    toast('Add your Gemini, Grok or Groq API key in Settings.', 2800);
+  if (!state.keyConfigured && !state.pro?.hasGithubToken) {
+    toast('Add your Gemini, Grok, Groq API key or GitHub Token in Settings.', 2800);
     openSettings();
     return;
   }
   bridge.stopSpeech();
   const activeProv = (state.provider || '').toLowerCase();
-  const isNonGemini = activeProv === 'grok' || activeProv === 'groq'
+  const isNonGemini = activeProv === 'grok' || activeProv === 'groq' || activeProv === 'github'
+    || (!state.keyConfigured && !!state.pro?.hasGithubToken)
     || (state.model && !state.model.toLowerCase().startsWith('gemini'));
   if (isNonGemini) {
     nativeLiveActive = true;
@@ -1987,46 +2061,75 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
   },
   onProjectsChanged: () => renderStudioVault(),
   onOpenChange: open => {
+    const bar = document.getElementById('live-code-bar');
+    const txt = document.getElementById('live-code-bar-text');
+    if (bar && txt) {
+      if (!open && activeLiveCodeJob) {
+        txt.textContent = `${activeLiveCodeJob.stage === 'fixing' ? 'Auto-Fixing' : 'Live Coding'}: ${activeLiveCodeJob.title} · ${activeLiveCodeJob.lines} lines`;
+        bar.hidden = false;
+      } else {
+        bar.hidden = true;
+      }
+    }
     if (open) orb?.stop();
     else if (foreground && !document.hidden) orb?.start();
   },
+  onCancelCoding: () => {
+    bridge?.cancelCodingJob?.();
+  },
+  onTalkWhileCoding: () => {
+    // Keep Live Coding running in parallel while switching right back to Jarvis Voice!
+    if (!nativeLiveActive && (!liveSession || liveSession.getState() === 'disconnected') && !busy) {
+      toggleVoiceMic();
+    }
+  },
   onAutoFix: (title, html, errors) => {
     if (!bridge) { toast('Auto-Fix runs inside the Android app.'); return; }
-    canvasHud?.close();
-    stopVoice();
+    const snippet = html.length > 18000 ? `${html.slice(0, 18000)}\n<!-- truncated -->` : html;
+    const prompt = `Fix the runtime JavaScript error in "${title}".\nRuntime error(s):\n- ${errors.join('\n- ')}\n\nCurrent HTML:\n${snippet}`;
+    if (bridge.startCodingJob) {
+      // Runs on independent background coding lane: keeps Live Code ALWAYS visible & voice 100% free!
+      bridge.startCodingJob(title, prompt, snippet, 'fix');
+      return;
+    }
     const id = crypto.randomUUID();
     requestId = id;
     busy = true;
     setStageState('thinking');
-    toast('Jarvis is auto-fixing the runtime error…', 3200);
-    const snippet = html.length > 18000 ? `${html.slice(0, 18000)}\n<!-- truncated -->` : html;
-    const prompt = `Fix the runtime JavaScript error in "${title}" and immediately re-open the fixed complete HTML in open_canvas(kind='html', title='${title}').\nRuntime error(s):\n- ${errors.join('\n- ')}\n\nCurrent HTML:\n${snippet}`;
     bridge.chat(prompt, id);
   },
   onModifyWithAi: (title, html, instruction) => {
     if (!bridge) { toast('AI modification runs inside the Android app.'); return; }
-    canvasHud?.close();
-    stopVoice();
+    const snippet = html.length > 20000 ? `${html.slice(0, 20000)}\n<!-- truncated -->` : html;
+    const prompt = `Modify my existing Canvas project "${title}" according to this request: "${instruction}". Preserve everything that already works and apply the requested upgrade cleanly with zero TODOs.\n\nCurrent HTML:\n${snippet}`;
+    if (bridge.startCodingJob) {
+      bridge.startCodingJob(title, prompt, snippet, 'modify');
+      return;
+    }
     const id = crypto.randomUUID();
     requestId = id;
     busy = true;
     setStageState('thinking');
-    toast(`Jarvis is updating "${title}"…`, 3200);
-    const snippet = html.length > 22000 ? `${html.slice(0, 22000)}\n<!-- truncated -->` : html;
-    const prompt = `Modify my existing Canvas project "${title}" according to this request: "${instruction}". Preserve everything that already works, apply the requested upgrade cleanly with zero TODOs, and immediately re-open the complete updated single-file HTML in mobile_action(action='open_canvas', kind='html', title='${title}').\n\nCurrent HTML:\n${snippet}`;
     bridge.chat(prompt, id);
   },
   onArchitectBuild: (title, prompt) => {
     if (!bridge) { toast('AI Architect Build runs inside the Android app.'); return; }
-    canvasHud?.close();
-    stopVoice();
+    if (bridge.startCodingJob) {
+      bridge.startCodingJob(title, prompt, '', 'build');
+      return;
+    }
     const id = crypto.randomUUID();
     requestId = id;
     busy = true;
     setStageState('thinking');
-    toast(`Jarvis Architect is building "${title}"…`, 3400);
     bridge.chat(prompt, id);
   },
+});
+document.getElementById('live-code-bar-open')?.addEventListener('click', () => {
+  canvasHud?.reopenLiveCodeStream();
+});
+document.getElementById('live-code-bar-stop')?.addEventListener('click', () => {
+  bridge?.cancelCodingJob?.();
 });
 renderStudioVault();
 refreshSettings();

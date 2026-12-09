@@ -30,6 +30,8 @@ export interface CanvasActions {
   onAutoFix?: (title: string, html: string, errors: string[]) => void;
   onModifyWithAi?: (title: string, html: string, instruction: string) => void;
   onArchitectBuild?: (title: string, prompt: string) => void;
+  onCancelCoding?: () => void;
+  onTalkWhileCoding?: () => void;
   onProjectsChanged?: () => void;
   onOpenChange?: (open: boolean) => void;
 }
@@ -57,6 +59,28 @@ export class JarvisCanvas {
   private onRuntimeError: ((message: string, line: number) => void) | null = null;
   private onConsoleMessage: ((level: 'log' | 'warn' | 'error', message: string) => void) | null = null;
   private onFpsUpdate: ((fps: number) => void) | null = null;
+  private liveStream: {
+    jobId: string;
+    title: string;
+    mode: string;
+    stage: string;
+    message: string;
+    code: string;
+    lines: number;
+    chars: number;
+    startedAt: number;
+    active: boolean;
+    followTail: boolean;
+    preEl?: HTMLPreElement;
+    codeEl?: HTMLElement;
+    cursorEl?: HTMLElement;
+    statusEl?: HTMLElement;
+    metaEl?: HTMLElement;
+    stagePillEl?: HTMLElement;
+    followBtn?: HTMLButtonElement;
+    stopBtn?: HTMLButtonElement;
+    errBoxEl?: HTMLElement;
+  } | null = null;
 
   constructor(dialog: HTMLDialogElement, actions: CanvasActions) {
     this.dialog = dialog;
@@ -155,6 +179,219 @@ export class JarvisCanvas {
   close() {
     this.resetListeners();
     if (this.dialog.open) this.dialog.close();
+  }
+
+  isOpen(): boolean {
+    return this.dialog.open;
+  }
+
+  hasActiveLiveCode(): boolean {
+    return !!this.liveStream?.active;
+  }
+
+  /** Opens the always-visible Live Code Writer immediately when coding or auto-fixing starts. */
+  startLiveCodeStream(jobId: string, title: string, mode: string, statusMessage?: string) {
+    this.liveStream = {
+      jobId,
+      title: title || 'Jarvis Live Studio',
+      mode: mode || 'build',
+      stage: mode === 'fix' ? 'fixing' : 'writing',
+      message: statusMessage || (mode === 'fix' ? 'Auto-Fix streaming live…' : 'Writing live code…'),
+      code: '',
+      lines: 0,
+      chars: 0,
+      startedAt: Date.now(),
+      active: true,
+      followTail: true,
+    };
+    this.mountLiveCodeView(true);
+  }
+
+  /** Re-opens the live streaming code view if the user minimized it to talk to Jarvis. */
+  reopenLiveCodeStream() {
+    if (!this.liveStream) return;
+    this.mountLiveCodeView(true);
+  }
+
+  updateLiveCodeStatus(jobId: string, stage: string, message: string) {
+    const s = this.liveStream;
+    if (!s || s.jobId !== jobId) return;
+    s.stage = stage || s.stage;
+    s.message = message || s.message;
+    // When entering a repair/failover pass, show a clean separator in the live code stream
+    if ((stage === 'repairing' || stage === 'failover') && s.code.length > 0) {
+      s.code += `\n\n/* ─── ${message || stage} ─── */\n\n`;
+      if (s.codeEl) s.codeEl.textContent = s.code;
+    }
+    this.refreshLiveStreamHeader();
+  }
+
+  appendLiveCodeChunk(jobId: string, delta: string, lines: number, chars: number) {
+    const s = this.liveStream;
+    if (!s || s.jobId !== jobId) return;
+    if (delta) s.code += delta;
+    s.lines = lines || s.code.split('\n').length;
+    s.chars = chars || s.code.length;
+    if (s.codeEl) {
+      s.codeEl.textContent = s.code;
+      if (s.followTail && s.preEl) {
+        s.preEl.scrollTop = s.preEl.scrollHeight;
+      }
+    }
+    this.refreshLiveStreamHeader();
+  }
+
+  finishLiveCodeStream(jobId: string, title: string, content: string, previewUrl: string, mode: string) {
+    const s = this.liveStream;
+    if (s && s.jobId === jobId) {
+      s.active = false;
+      s.code = content;
+    }
+    this.liveStream = null;
+    this.open({
+      kind: 'html',
+      title: title || 'Jarvis Live Studio',
+      language: 'html',
+      content,
+      previewUrl,
+      versionNote: mode === 'fix' ? 'Auto-Fix' : mode === 'modify' ? 'AI Upgrade' : 'Live Build',
+    });
+  }
+
+  failLiveCodeStream(jobId: string, message: string) {
+    const s = this.liveStream;
+    if (!s || s.jobId !== jobId) return;
+    s.active = false;
+    s.stage = 'error';
+    s.message = message || 'Coding stopped due to an error.';
+    this.refreshLiveStreamHeader();
+    if (s.cursorEl) s.cursorEl.hidden = true;
+    if (s.stopBtn) s.stopBtn.hidden = true;
+    if (s.errBoxEl) {
+      s.errBoxEl.textContent = s.message;
+      s.errBoxEl.hidden = false;
+    }
+  }
+
+  cancelLiveCodeStream(jobId: string, message?: string) {
+    const s = this.liveStream;
+    if (!s || (jobId && s.jobId !== jobId)) return;
+    s.active = false;
+    s.stage = 'stopped';
+    s.message = message || 'Live coding stopped.';
+    this.refreshLiveStreamHeader();
+    if (s.cursorEl) s.cursorEl.hidden = true;
+    if (s.stopBtn) s.stopBtn.hidden = true;
+  }
+
+  private refreshLiveStreamHeader() {
+    const s = this.liveStream;
+    if (!s) return;
+    const elapsedSec = Math.max(0.4, (Date.now() - s.startedAt) / 1000);
+    const speed = Math.round(s.chars / elapsedSec);
+    if (s.statusEl) s.statusEl.textContent = s.message;
+    if (s.stagePillEl) {
+      const label = s.stage === 'fixing' ? 'AUTO-FIXING'
+        : s.stage === 'auditing' ? 'AUDITING'
+        : s.stage === 'repairing' ? 'SELF-REPAIR'
+        : s.stage === 'failover' ? 'DUAL-BRAIN SWITCH'
+        : s.stage === 'error' ? 'ERROR'
+        : s.stage === 'stopped' ? 'STOPPED'
+        : 'LIVE CODING';
+      s.stagePillEl.textContent = label;
+      s.stagePillEl.className = `live-stage-pill stage-${s.stage}`;
+    }
+    if (s.metaEl) {
+      s.metaEl.textContent = `HTML5 · ${s.lines} lines · ${(s.chars / 1024).toFixed(1)} KB · ${speed} ch/s`;
+    }
+  }
+
+  private mountLiveCodeView(openModal: boolean) {
+    const s = this.liveStream;
+    if (!s) return;
+    this.titleEl.textContent = s.title;
+    this.badgeEl.textContent = s.mode === 'fix' ? 'LIVE AUTO-FIX' : 'LIVE CODE WRITER';
+    this.resetListeners();
+    this.toolbarEl.replaceChildren();
+    this.bodyEl.replaceChildren();
+
+    this.addToolbarBtn('🎤 Talk to Jarvis', () => {
+      this.close();
+      this.actions.onTalkWhileCoding?.();
+    }, true);
+
+    const stopBtn = this.addToolbarBtn('⏹ Stop Build', () => {
+      this.actions.onCancelCoding?.();
+    });
+    stopBtn.hidden = !s.active;
+    s.stopBtn = stopBtn;
+
+    this.addToolbarBtn('Copy Live Code', () => this.actions.onCopy(s.code));
+
+    const followBtn = this.addToolbarBtn('↓ Follow Live', () => {
+      s.followTail = true;
+      followBtn.hidden = true;
+      if (s.preEl) s.preEl.scrollTop = s.preEl.scrollHeight;
+    });
+    followBtn.hidden = true;
+    s.followBtn = followBtn;
+
+    const statusBar = document.createElement('div');
+    statusBar.className = 'live-stream-banner';
+    const dot = document.createElement('span');
+    dot.className = s.active ? 'live-pulse-dot active' : 'live-pulse-dot';
+    const stagePill = document.createElement('span');
+    stagePill.className = `live-stage-pill stage-${s.stage}`;
+    const statusText = document.createElement('span');
+    statusText.className = 'live-status-text';
+    statusBar.append(dot, stagePill, statusText);
+
+    const errBox = document.createElement('div');
+    errBox.className = 'canvas-error-bar';
+    errBox.hidden = s.stage !== 'error';
+    if (s.stage === 'error') errBox.textContent = s.message;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'canvas-code-wrap live-code-wrap';
+    const meta = document.createElement('div');
+    meta.className = 'canvas-code-meta live-code-meta';
+    const pre = document.createElement('pre');
+    pre.className = 'canvas-code live-code-pre';
+    const codeEl = document.createElement('code');
+    codeEl.textContent = s.code;
+    const cursor = document.createElement('span');
+    cursor.className = 'live-cursor';
+    cursor.textContent = '▍';
+    cursor.hidden = !s.active;
+    pre.append(codeEl, cursor);
+
+    pre.addEventListener('scroll', () => {
+      const distFromBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight;
+      s.followTail = distFromBottom < 48;
+      followBtn.hidden = s.followTail;
+    }, { passive: true });
+
+    const tip = document.createElement('div');
+    tip.className = 'live-code-tip';
+    tip.textContent = 'Live code is streaming in the background. Tap "🎤 Talk to Jarvis" anytime to chat while coding continues!';
+
+    wrap.append(meta, pre);
+    this.bodyEl.append(statusBar, errBox, wrap, tip);
+
+    s.preEl = pre;
+    s.codeEl = codeEl;
+    s.cursorEl = cursor;
+    s.statusEl = statusText;
+    s.metaEl = meta;
+    s.stagePillEl = stagePill;
+    s.errBoxEl = errBox;
+
+    this.refreshLiveStreamHeader();
+    if (openModal && !this.dialog.open) {
+      this.dialog.showModal();
+      this.actions.onOpenChange?.(true);
+    }
+    if (s.followTail) pre.scrollTop = pre.scrollHeight;
   }
 
   private addToolbarBtn(label: string, onClick: () => void, primary = false): HTMLButtonElement {
