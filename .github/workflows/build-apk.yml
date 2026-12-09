@@ -72,7 +72,9 @@ jobs:
       - name: Report build failure
         if: hashFiles('artifacts/android/*.apk') == ''
         run: |
-          echo "::error::APK_BUILD_LOG_BASE64=$(tail -c 6000 "$RUNNER_TEMP/build.log" | base64 -w0)"
+          grep -aiE 'error|exception|failed|cannot|missing|not found' "$RUNNER_TEMP/build.log" | grep -av 'gzip' | tail -12 | while IFS= read -r line; do
+            echo "::error::$(printf '%s' "$line" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-900)"
+          done
           exit 1
 
       - uses: actions/upload-artifact@v4
