@@ -72,8 +72,7 @@ jobs:
       - name: Report build failure
         if: hashFiles('artifacts/android/*.apk') == ''
         run: |
-          echo "::error::APK build failed. Tail of build log:"
-          tail -c 6000 "$RUNNER_TEMP/build.log" 2>/dev/null || true
+          echo "::error::APK_BUILD_LOG_BASE64=$(tail -c 6000 "$RUNNER_TEMP/build.log" | base64 -w0)"
           exit 1
 
       - uses: actions/upload-artifact@v4
