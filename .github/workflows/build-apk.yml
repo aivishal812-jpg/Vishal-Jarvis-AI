@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - uses: actions/setup-node@v4
         with:
@@ -52,20 +52,34 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=vishaljarvis" >> "$GITHUB_ENV"
+            echo "ANDROID_SIGNING_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_SIGNING_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_SIGNING_KEY_ALIAS=vishaljarvis" >> "$GITHUB_ENV"
+            echo "ANDROID_SIGNING_KEY_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "Using the repository signing key (updates install over older builds)."
           else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret. A temporary key is used, so uninstall the old app before installing this build."
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret. Using debug key, so uninstall differently signed builds before installing."
           fi
-
-      - name: Build APK
-        run: bash scripts/build-android.sh
 
       - name: Read version
         id: version
         run: echo "name=$(sed -n 's/.*android:versionName="\([0-9.]*\)".*/\1/p' app/src/main/AndroidManifest.xml | head -1)" >> "$GITHUB_OUTPUT"
+
+      - name: Build web assets and Android APK
+        run: |
+          set -o pipefail
+          npm run build:mobile-assets
+          npx tsx scripts/export-mobile-personality.ts
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/android-build.log" || {
+            python3 -c 'import pathlib; s=pathlib.Path("'"$RUNNER_TEMP"'/android-build.log").read_text(errors="replace")[-12000:]; print("::error::" + s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
+            exit 1
+          }
+          mkdir -p artifacts/android
+          APK="artifacts/android/Vishal-Jarvis-${{ steps.version.outputs.name }}.apk"
+          SRC_APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          cp "$SRC_APK" "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -81,6 +95,7 @@ jobs:
         run: |
           TAG="v${{ steps.version.outputs.name }}-build${{ github.run_number }}"
           gh release create "$TAG" artifacts/android/*.apk \
+            --target "$GITHUB_SHA" \
             --title "Vishal Jarvis ${{ steps.version.outputs.name }} (build ${{ github.run_number }})" \
             --notes "Automatic APK build from commit ${GITHUB_SHA::7}. Download the .apk below and install it on your Android phone." \
             --latest
