@@ -12,12 +12,6 @@ android {
         versionName '2.1.1'
     }
     signingConfigs {
-        debugConfig {
-            storeFile file("${rootDir}/debug.keystore")
-            storePassword 'android'
-            keyAlias 'androiddebugkey'
-            keyPassword 'android'
-        }
         release {
             if (System.getenv('ANDROID_SIGNING_STORE_FILE')) {
                 storeFile file(System.getenv('ANDROID_SIGNING_STORE_FILE'))
@@ -28,10 +22,13 @@ android {
         }
     }
     buildTypes {
-        debug { signingConfig signingConfigs.debugConfig }
         release {
             minifyEnabled false
-            if (System.getenv('ANDROID_SIGNING_STORE_FILE')) signingConfig signingConfigs.release
+            if (System.getenv('ANDROID_SIGNING_STORE_FILE')) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
         }
     }
     compileOptions {
@@ -53,12 +50,6 @@ android {
 }
 
 dependencies {
-    implementation 'org.maplibre.gl:android-sdk:13.7.1'
-    implementation 'io.modelcontextprotocol:kotlin-sdk-client:0.8.1'
-    implementation 'io.ktor:ktor-client-core:3.2.3'
-    implementation 'io.ktor:ktor-client-cio:3.2.3'
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
-    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }
