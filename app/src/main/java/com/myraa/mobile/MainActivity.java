@@ -1007,7 +1007,14 @@ public class MainActivity extends Activity {
               if (settingsGeneration.get() != token) return;
               SharedPreferences.Editor edit = prefs.edit();
               if (!checkOnly) {
-                if (!key.isEmpty()) writeKey(edit, key);
+                if (!key.isEmpty()) {
+                  writeKey(edit, key);
+                  if (GeminiAccess.PROVIDER_GITHUB.equals(finalProvider)) {
+                    CredentialVault.writeGithubToken(edit, key);
+                    edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, finalModel);
+                    edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GITHUB);
+                  }
+                }
                 edit.putString("model", finalModel).putString("provider", finalProvider)
                   .putString("quality", quality).putString("language", language)
                   .putBoolean("spokenReplies", input.optBoolean("spokenReplies", false))
@@ -1020,6 +1027,10 @@ public class MainActivity extends Activity {
                   .putString("verifiedModel", finalModel)
                   .putString("provider", finalProvider)
                   .remove("providerErrorCode");
+                if (GeminiAccess.PROVIDER_GITHUB.equals(finalProvider) && !effectiveKey.isEmpty()) {
+                  CredentialVault.writeGithubToken(edit, effectiveKey);
+                  edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, finalModel);
+                }
               }
               if (!edit.commit()) throw new Exception("The settings could not be saved on this device.");
             }
@@ -1458,6 +1469,9 @@ public class MainActivity extends Activity {
               return json("ok", false, "message", "সঠিক GitHub Personal Access Token (ghp_… / github_pat_…) দাও।").toString();
             }
             CredentialVault.writeGithubToken(edit, gh);
+            if (!prefs.contains("keyCipher")) {
+              edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GITHUB);
+            }
           }
         }
         if (req.has("hfToken")) {
@@ -1507,14 +1521,28 @@ public class MainActivity extends Activity {
         try {
           String token = CredentialVault.readGithubToken(prefs);
           if (token.isEmpty()) {
+            try {
+              String primary = readKey();
+              if (GeminiAccess.PROVIDER_GITHUB.equals(GeminiAccess.detectProvider(primary, ""))) {
+                token = primary;
+                SharedPreferences.Editor syncEdit = prefs.edit();
+                CredentialVault.writeGithubToken(syncEdit, token);
+                syncEdit.commit();
+              }
+            } catch (Exception ignored) { }
+          }
+          if (token.isEmpty()) {
             emit(json("type", "dual-brain", "status", "error", "state", state(),
               "message", "আগে একটি GitHub Personal Access Token (ghp_… বা github_pat_…) সেভ করো।"));
             return;
           }
           String model = JarvisPrefs.dualBrainModel(MainActivity.this);
           GeminiAccess.VerificationResult res = new GeminiAccess().verifyGitHubModels(token, model, c -> {});
+          if (res.model != null && !res.model.isEmpty()) {
+            prefs.edit().putString(JarvisPrefs.DUAL_BRAIN_MODEL, res.model).commit();
+          }
           emit(json("type", "dual-brain", "status", "verified", "state", state(),
-            "message", "GitHub Models 2nd Brain ভেরিফাইড ✓ · Active: " + res.model));
+            "message", "GitHub Models 2nd Brain ভেরিফাইড ✓ · Active: " + GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, res.model) + " (" + res.model + ")"));
         } catch (Exception e) {
           emit(json("type", "dual-brain", "status", "error", "state", state(),
             "message", e instanceof GeminiAccess.Failure ? e.getMessage() : "GitHub Models যাচাই করা যায়নি—টোকেন ও ইন্টারনেট চেক করো।"));

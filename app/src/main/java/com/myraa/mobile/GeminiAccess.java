@@ -224,11 +224,133 @@ public final class GeminiAccess {
       || lower.contains("safeguard") || lower.contains("vision-preview") || lower.contains("distil-"));
   }
 
+  public static final String GITHUB_PRIMARY_ENDPOINT = "https://models.github.ai/inference";
+  public static final String GITHUB_AZURE_ENDPOINT = "https://models.inference.ai.azure.com";
+
   public static String endpointForProvider(String provider) {
     if (PROVIDER_GROK.equals(provider)) return "https://api.x.ai/v1";
     if (PROVIDER_GROQ.equals(provider)) return "https://api.groq.com/openai/v1";
-    if (PROVIDER_GITHUB.equals(provider)) return "https://models.github.ai/inference";
+    if (PROVIDER_GITHUB.equals(provider)) return GITHUB_PRIMARY_ENDPOINT;
     return "https://generativelanguage.googleapis.com/v1beta";
+  }
+
+  /** Strips publisher prefix ("openai/gpt-4o" -> "gpt-4o", "deepseek/DeepSeek-R1" -> "DeepSeek-R1") for Azure AI Inference endpoint compatibility. */
+  public static String stripPublisherPrefix(String model) {
+    if (model == null) return "gpt-4o";
+    String m = model.trim();
+    int slash = m.indexOf('/');
+    return (slash > 0 && slash < m.length() - 1) ? m.substring(slash + 1) : m;
+  }
+
+  /**
+   * Resilient parser for OpenAI / GitHub Models responses:
+   * - Strips UTF-8 BOM (\uFEFF) and whitespace
+   * - Parses standard JSON objects ({...}) and arrays ([{...}])
+   * - Reconstructs a standard ChatCompletion JSONObject if the server returned SSE (`data: {...}`) even when `stream: false`
+   * - Extracts embedded JSON object if wrapped in proxy/chunk framing
+   * - Promotes `reasoning_content` to `content` when `content` is null/empty (e.g. DeepSeek-R1)
+   */
+  public static JSONObject parseOpenAiOrSseJson(String raw) throws JSONException {
+    if (raw == null) throw new JSONException("Null response body");
+    String s = raw;
+    while (!s.isEmpty() && (s.charAt(0) == '\uFEFF' || s.charAt(0) <= ' ')) {
+      s = s.substring(1);
+    }
+    s = s.trim();
+    if (s.isEmpty()) throw new JSONException("Empty response body");
+
+    // 1. Check if server returned SSE lines (`data: {...}`)
+    if (s.startsWith("data:") || s.contains("\ndata:")) {
+      StringBuilder contentAcc = new StringBuilder();
+      StringBuilder reasoningAcc = new StringBuilder();
+      JSONArray lastToolCalls = null;
+      JSONObject lastObj = null;
+      boolean sawChoiceChunk = false;
+      String[] lines = s.split("\\r?\\n");
+      for (String line : lines) {
+        String t = line.trim();
+        if (!t.startsWith("data:")) continue;
+        String data = t.substring(5).trim();
+        if (data.isEmpty() || "[DONE]".equals(data)) continue;
+        try {
+          JSONObject chunk = new JSONObject(data);
+          lastObj = chunk;
+          if (chunk.has("error") && !chunk.isNull("error")) {
+            return chunk;
+          }
+          JSONArray choices = chunk.optJSONArray("choices");
+          if (choices != null && choices.length() > 0) {
+            sawChoiceChunk = true;
+            JSONObject c0 = choices.optJSONObject(0);
+            if (c0 != null) {
+              JSONObject delta = c0.optJSONObject("delta");
+              if (delta == null) delta = c0.optJSONObject("message");
+              if (delta != null) {
+                if (delta.has("content") && !delta.isNull("content")) {
+                  contentAcc.append(delta.optString("content", ""));
+                }
+                if (delta.has("reasoning_content") && !delta.isNull("reasoning_content")) {
+                  reasoningAcc.append(delta.optString("reasoning_content", ""));
+                }
+                JSONArray tc = delta.optJSONArray("tool_calls");
+                if (tc != null && tc.length() > 0) lastToolCalls = tc;
+              }
+            }
+          }
+        } catch (JSONException ignored) { }
+      }
+      if (sawChoiceChunk) {
+        String finalContent = contentAcc.length() > 0 ? contentAcc.toString() : reasoningAcc.toString();
+        JSONObject msg = new JSONObject().put("role", "assistant").put("content", finalContent);
+        if (lastToolCalls != null) msg.put("tool_calls", lastToolCalls);
+        return new JSONObject().put("choices", new JSONArray().put(new JSONObject().put("message", msg)));
+      }
+      if (lastObj != null) return normalizeChatChoices(lastObj);
+    }
+
+    // 2. Standard JSON object
+    if (s.startsWith("{")) {
+      return normalizeChatChoices(new JSONObject(s));
+    }
+
+    // 3. JSON array wrapper
+    if (s.startsWith("[")) {
+      JSONArray arr = new JSONArray(s);
+      if (arr.length() > 0 && arr.optJSONObject(0) != null) {
+        return normalizeChatChoices(arr.optJSONObject(0));
+      }
+    }
+
+    // 4. Embedded JSON object inside noise (only if not an HTML error page)
+    String lower = s.toLowerCase(Locale.ROOT);
+    if (!lower.startsWith("<!doctype") && !lower.startsWith("<html")) {
+      int open = s.indexOf('{');
+      int close = s.lastIndexOf('}');
+      if (open >= 0 && close > open) {
+        return normalizeChatChoices(new JSONObject(s.substring(open, close + 1)));
+      }
+    }
+    throw new JSONException("Response is not valid JSON");
+  }
+
+  private static JSONObject normalizeChatChoices(JSONObject obj) throws JSONException {
+    if (obj == null) return null;
+    JSONArray choices = obj.optJSONArray("choices");
+    if (choices != null && choices.length() > 0) {
+      JSONObject c0 = choices.optJSONObject(0);
+      if (c0 != null) {
+        JSONObject msg = c0.optJSONObject("message");
+        if (msg == null) msg = c0.optJSONObject("delta");
+        if (msg != null) {
+          String content = (msg.has("content") && !msg.isNull("content")) ? msg.optString("content", "") : "";
+          String reasoning = (msg.has("reasoning_content") && !msg.isNull("reasoning_content")) ? msg.optString("reasoning_content", "") : "";
+          if (content.isEmpty() && !reasoning.isEmpty()) {
+            msg.put("content", reasoning);
+          }
+        }
+      }
+    }
+    return obj;
   }
 
   public static Failure failure(int status, String payload) {
@@ -245,7 +367,7 @@ public final class GeminiAccess {
     if (status >= 500) return new Failure("PROVIDER_UNAVAILABLE", status, label + " is temporarily unavailable. Your key and conversation were kept. Try again later.");
     String reason = "", message = "", providerCode = "", failedGeneration = "";
     try {
-      JSONObject root = new JSONObject(payload == null ? "" : payload);
+      JSONObject root = parseOpenAiOrSseJson(payload == null ? "" : payload);
       JSONObject error = root.optJSONObject("error");
       if (error != null) {
         providerCode = error.optString("code", "");
@@ -259,17 +381,28 @@ public final class GeminiAccess {
       } else {
         message = root.optString("message", root.optString("error", ""));
       }
-    } catch (JSONException ignored) {}
+    } catch (JSONException ignored) {
+      String trimmedPayload = payload == null ? "" : payload.trim();
+      if (!trimmedPayload.isEmpty() && !trimmedPayload.toLowerCase(Locale.ROOT).startsWith("<")) {
+        message = cutSafe(trimmedPayload);
+      }
+    }
 
     if (!PROVIDER_GEMINI.equals(provider)) {
       String lower = message.toLowerCase(Locale.ROOT);
-      if (status == 401 || lower.contains("invalid api key") || lower.contains("incorrect api key")) {
+      if (status == 401 || lower.contains("invalid api key") || lower.contains("incorrect api key") || lower.contains("bad credentials")) {
+        if (PROVIDER_GITHUB.equals(provider)) {
+          return new Failure("API_KEY_INVALID", status, "GitHub Models rejected this token (HTTP 401). Check that your Personal Access Token (ghp_… or github_pat_…) is active and has no extra spaces.", providerCode, "");
+        }
         return new Failure("API_KEY_INVALID", status, label + " says this API key is invalid. Check that you pasted the full key without extra spaces.", providerCode, "");
       }
-      if (status == 403 || lower.contains("credit") || lower.contains("billing") || lower.contains("permission")) {
+      if (status == 403 || lower.contains("credit") || lower.contains("billing") || lower.contains("permission") || lower.contains("models")) {
+        if (PROVIDER_GITHUB.equals(provider)) {
+          return new Failure("PROVIDER_ACCESS_DENIED", status, "GitHub denied Models access for this token (HTTP 403). Enable Account permissions → Models: Read-only (models:read) on your GitHub token.", providerCode, "");
+        }
         return new Failure("PROVIDER_ACCESS_DENIED", status, label + " denied access for this key (check account credits or key permissions).", providerCode, "");
       }
-      if (status == 404 || (lower.contains("model") && (lower.contains("not found") || lower.contains("does not exist") || lower.contains("decommissioned")))) {
+      if (status == 404 || (lower.contains("model") && (lower.contains("not found") || lower.contains("does not exist") || lower.contains("decommissioned") || lower.contains("unknown model")))) {
         return new Failure("MODEL_UNAVAILABLE", status, label + " could not find this model for your key. Tap Save settings to auto-detect an available model.", providerCode, "");
       }
       if (status == 400 && ("tool_use_failed".equalsIgnoreCase(providerCode) || lower.contains("failed to call a function") || lower.contains("tool_use_failed") || !failedGeneration.isEmpty())) {
@@ -339,7 +472,7 @@ public final class GeminiAccess {
     }
   }
 
-  /** Verifies an official GitHub Personal Access Token against GitHub Models inference API. */
+  /** Verifies an official GitHub Personal Access Token against GitHub Models inference API (with automatic Azure inference endpoint fallback). */
   public VerificationResult verifyGitHubModels(String token, String requestedModel, ConnectionObserver observer) throws Exception {
     if (token == null || !token.trim().matches("[A-Za-z0-9._-]{16,300}")) {
       throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a valid GitHub Personal Access Token (ghp_… or github_pat_…).");
@@ -351,66 +484,106 @@ public final class GeminiAccess {
     for (String m : PREFERRED_GITHUB_MODELS) {
       if (!candidates.contains(m)) candidates.add(m);
     }
-    Failure lastFailure = null;
-    for (String chosen : candidates) {
-      HttpsURLConnection connection = null;
-      try {
-        connection = connections.open(new URL(endpointForProvider(PROVIDER_GITHUB) + "/chat/completions"));
-        if (observer != null) observer.opened(connection);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestMethod("POST");
-        connection.setConnectTimeout(10000);
-        connection.setReadTimeout(20000);
-        connection.setDoOutput(true);
-        connection.setRequestProperty("Content-Type", "application/json");
-        connection.setRequestProperty("Accept", "application/vnd.github+json");
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-        connection.setRequestProperty("User-Agent", USER_AGENT);
-        connection.setRequestProperty("Authorization", "Bearer " + trimmedToken);
-        JSONObject ping = new JSONObject()
-          .put("model", chosen)
-          .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Reply OK")))
-          .put("stream", false)
-          .put("max_tokens", 16);
-        try (OutputStream out = connection.getOutputStream()) {
-          out.write(ping.toString().getBytes(StandardCharsets.UTF_8));
+    String[] baseEndpoints = new String[] { GITHUB_PRIMARY_ENDPOINT, GITHUB_AZURE_ENDPOINT };
+    Failure lastHttpFailure = null;
+    Failure lastJsonFailure = null;
+
+    for (int pass = 0; pass < baseEndpoints.length; pass++) {
+      String baseEndpoint = baseEndpoints[pass];
+      boolean azureEndpoint = GITHUB_AZURE_ENDPOINT.equals(baseEndpoint);
+      for (String chosen : candidates) {
+        String wireModel = azureEndpoint ? stripPublisherPrefix(chosen) : chosen;
+        HttpsURLConnection connection = null;
+        try {
+          String targetUrl = baseEndpoint + "/chat/completions";
+          JSONObject ping = new JSONObject()
+            .put("model", wireModel)
+            .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Reply OK")))
+            .put("stream", false)
+            .put("max_tokens", 32);
+          byte[] payloadBytes = ping.toString().getBytes(StandardCharsets.UTF_8);
+
+          int status = 0;
+          for (int redirects = 0; redirects < 3; redirects++) {
+            connection = connections.open(new URL(targetUrl));
+            if (observer != null) observer.opened(connection);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(10000);
+            connection.setReadTimeout(20000);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setRequestProperty("Accept", azureEndpoint ? "application/json" : "application/vnd.github+json");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (!azureEndpoint) {
+              connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+            }
+            connection.setRequestProperty("User-Agent", USER_AGENT);
+            connection.setRequestProperty("Authorization", "Bearer " + trimmedToken);
+            try (OutputStream out = connection.getOutputStream()) {
+              out.write(payloadBytes);
+            }
+            status = connection.getResponseCode();
+            if ((status == 301 || status == 302 || status == 307 || status == 308) && redirects < 2) {
+              String loc = connection.getHeaderField("Location");
+              if (loc != null && loc.startsWith("https://")) {
+                connection.disconnect();
+                targetUrl = loc;
+                continue;
+              }
+            }
+            break;
+          }
+
+          if (status < 200 || status >= 300) {
+            Failure err = failure(PROVIDER_GITHUB, status, read(openBodyStream(connection, true), 65536));
+            lastHttpFailure = err;
+            if (status == 401 || status == 403) {
+              break;
+            }
+            continue;
+          }
+          String raw = read(openBodyStream(connection, false), 65536);
+          JSONObject parsed = parseOpenAiOrSseJson(raw);
+          JSONArray choices = parsed.optJSONArray("choices");
+          if (choices == null || choices.length() == 0) {
+            if (lastHttpFailure == null) {
+              lastJsonFailure = new Failure("GITHUB_INVALID_RESPONSE", 502, "GitHub Models returned an unexpected response without choices.");
+            }
+            continue;
+          }
+          return new VerificationResult(PROVIDER_GITHUB, chosen, requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen), Arrays.asList(PREFERRED_GITHUB_MODELS));
+        } catch (JSONException badJson) {
+          lastJsonFailure = new Failure("GITHUB_INVALID_JSON", 502, "GitHub Models returned a non-JSON response. Check your network or token permissions (models:read).");
+        } finally {
+          if (connection != null) connection.disconnect();
+          if (observer != null) observer.opened(null);
         }
-        int status = connection.getResponseCode();
-        if (status < 200 || status >= 300) {
-          Failure err = failure(PROVIDER_GITHUB, status, read(openBodyStream(connection, true), 65536));
-          lastFailure = err;
-          if (status == 401 || status == 403) throw err;
-          continue;
-        }
-        String raw = read(openBodyStream(connection, false), 65536);
-        JSONObject parsed = new JSONObject(raw);
-        JSONArray choices = parsed.optJSONArray("choices");
-        if (choices == null || choices.length() == 0) {
-          lastFailure = new Failure("GITHUB_INVALID_RESPONSE", 502, "GitHub Models returned an unexpected response without choices.");
-          continue;
-        }
-        return new VerificationResult(PROVIDER_GITHUB, chosen, requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen), Arrays.asList(PREFERRED_GITHUB_MODELS));
-      } catch (JSONException badJson) {
-        lastFailure = new Failure("GITHUB_INVALID_JSON", 502, "GitHub Models returned a non-JSON response. Check your network or token permissions (models:read).");
-      } finally {
-        if (connection != null) connection.disconnect();
-        if (observer != null) observer.opened(null);
       }
     }
-    if (lastFailure != null) throw lastFailure;
+    if (lastHttpFailure != null) throw lastHttpFailure;
+    if (lastJsonFailure != null) throw lastJsonFailure;
     throw new Failure("GITHUB_VERIFY_FAILED", 502, "Could not verify GitHub Models token.");
   }
 
-  /** Opens response/error stream and transparently unzips gzip when servers compress responses. */
+  /**
+   * Opens response/error stream and transparently unzips GZIP by inspecting magic bytes (0x1f 0x8b)
+   * as well as Content-Encoding header so compressed streams never fail JSON parsing.
+   */
   public static InputStream openBodyStream(HttpsURLConnection connection, boolean error) throws IOException {
     InputStream raw = error ? connection.getErrorStream() : connection.getInputStream();
     if (raw == null) return null;
-    String enc = connection.getContentEncoding();
-    if (enc != null && enc.toLowerCase(Locale.ROOT).contains("gzip")) {
-      return new java.util.zip.GZIPInputStream(raw);
+    BufferedInputStream buffered = (raw instanceof BufferedInputStream)
+      ? (BufferedInputStream) raw
+      : new BufferedInputStream(raw, 8192);
+    buffered.mark(4);
+    int b0 = buffered.read();
+    int b1 = buffered.read();
+    buffered.reset();
+    if (b0 == 0x1f && b1 == 0x8b) {
+      return new java.util.zip.GZIPInputStream(buffered);
     }
-    return raw;
+    return buffered;
   }
 
   private VerificationResult verifyOpenAiCompatible(String provider, String key, String requestedModel, ConnectionObserver observer) throws Exception {

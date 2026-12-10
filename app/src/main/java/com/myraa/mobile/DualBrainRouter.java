@@ -260,54 +260,86 @@ final class DualBrainRouter {
     JSONArray messages = new JSONArray()
       .put(new JSONObject().put("role", "system").put("content", systemPrompt == null ? "" : systemPrompt))
       .put(new JSONObject().put("role", "user").put("content", userPrompt == null ? "" : userPrompt));
-    JSONObject req = new JSONObject()
-      .put("model", model)
-      .put("messages", messages)
-      .put("stream", false)
-      .put("max_tokens", Math.max(256, Math.min(4096, maxTokens)));
-    // Reasoning models (DeepSeek-R1, o1/o3/o4) reject custom low temperature overrides
     String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
-    if (!lowM.contains("deepseek-r1") && !lowM.contains("/o1") && !lowM.contains("/o3") && !lowM.contains("/o4")) {
-      req.put("temperature", 0.35);
-    }
+    boolean isReasoning = lowM.contains("deepseek-r1") || lowM.contains("/o1") || lowM.contains("/o3") || lowM.contains("/o4");
+    String[] endpoints = new String[] { GeminiAccess.GITHUB_PRIMARY_ENDPOINT, GeminiAccess.GITHUB_AZURE_ENDPOINT };
+    Exception lastErr = null;
 
-    HttpsURLConnection connection = null;
-    try {
-      URL url = new URL(GeminiAccess.endpointForProvider(GeminiAccess.PROVIDER_GITHUB) + "/chat/completions");
-      connection = conn != null ? conn.open(url) : (HttpsURLConnection) url.openConnection();
-      if (connSink != null) connSink.connection(connection);
-      connection.setInstanceFollowRedirects(false);
-      connection.setRequestMethod("POST");
-      connection.setConnectTimeout(15000);
-      connection.setReadTimeout(95000);
-      connection.setDoOutput(true);
-      connection.setRequestProperty("Content-Type", "application/json");
-      connection.setRequestProperty("Accept", "application/vnd.github+json");
-      connection.setRequestProperty("Accept-Encoding", "identity");
-      connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-      connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
-      connection.setRequestProperty("Authorization", "Bearer " + token);
-      try (OutputStream out = connection.getOutputStream()) {
-        out.write(req.toString().getBytes(StandardCharsets.UTF_8));
+    for (String baseEndpoint : endpoints) {
+      boolean azureEndpoint = GeminiAccess.GITHUB_AZURE_ENDPOINT.equals(baseEndpoint);
+      String wireModel = azureEndpoint ? GeminiAccess.stripPublisherPrefix(model) : model;
+      JSONObject req = new JSONObject()
+        .put("model", wireModel)
+        .put("messages", messages)
+        .put("stream", false)
+        .put("max_tokens", Math.max(256, Math.min(4096, maxTokens)));
+      if (!isReasoning) {
+        req.put("temperature", 0.35);
       }
-      int status = connection.getResponseCode();
-      if (status < 200 || status >= 300) {
-        InputStream errStream = GeminiAccess.openBodyStream(connection, true);
-        String errBody = errStream == null ? "" : readString(errStream, 65536);
-        throw GeminiAccess.failure(GeminiAccess.PROVIDER_GITHUB, status, errBody);
+      byte[] payloadBytes = req.toString().getBytes(StandardCharsets.UTF_8);
+
+      HttpsURLConnection connection = null;
+      try {
+        String targetUrl = baseEndpoint + "/chat/completions";
+        int status = 0;
+        for (int redirects = 0; redirects < 3; redirects++) {
+          URL url = new URL(targetUrl);
+          connection = conn != null ? conn.open(url) : (HttpsURLConnection) url.openConnection();
+          if (connSink != null) connSink.connection(connection);
+          connection.setInstanceFollowRedirects(false);
+          connection.setRequestMethod("POST");
+          connection.setConnectTimeout(15000);
+          connection.setReadTimeout(95000);
+          connection.setDoOutput(true);
+          connection.setRequestProperty("Content-Type", "application/json");
+          connection.setRequestProperty("Accept", azureEndpoint ? "application/json" : "application/vnd.github+json");
+          connection.setRequestProperty("Accept-Encoding", "identity");
+          if (!azureEndpoint) {
+            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+          }
+          connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
+          connection.setRequestProperty("Authorization", "Bearer " + token);
+          try (OutputStream out = connection.getOutputStream()) {
+            out.write(payloadBytes);
+          }
+          status = connection.getResponseCode();
+          if ((status == 301 || status == 302 || status == 307 || status == 308) && redirects < 2) {
+            String loc = connection.getHeaderField("Location");
+            if (loc != null && loc.startsWith("https://")) {
+              connection.disconnect();
+              targetUrl = loc;
+              continue;
+            }
+          }
+          break;
+        }
+        if (status < 200 || status >= 300) {
+          InputStream errStream = GeminiAccess.openBodyStream(connection, true);
+          String errBody = errStream == null ? "" : readString(errStream, 65536);
+          lastErr = GeminiAccess.failure(GeminiAccess.PROVIDER_GITHUB, status, errBody);
+          continue;
+        }
+        InputStream okStream = GeminiAccess.openBodyStream(connection, false);
+        String body = okStream == null ? "" : readString(okStream, 512000);
+        JSONObject parsed = GeminiAccess.parseOpenAiOrSseJson(body);
+        JSONArray choices = parsed.optJSONArray("choices");
+        JSONObject choice = choices == null ? null : choices.optJSONObject(0);
+        JSONObject message = choice == null ? null : choice.optJSONObject("message");
+        String content = (message == null || message.isNull("content")) ? "" : message.optString("content", "");
+        String cleaned = AiAgent.stripReasoningTags(content);
+        if (!cleaned.trim().isEmpty()) {
+          return cleaned;
+        }
+        lastErr = new GeminiAccess.Failure("GITHUB_EMPTY", 502, "GitHub Models returned an empty response.");
+      } catch (Exception e) {
+        lastErr = e;
+      } finally {
+        if (connection != null) connection.disconnect();
+        if (connSink != null) connSink.connection(null);
       }
-      InputStream okStream = GeminiAccess.openBodyStream(connection, false);
-      String body = okStream == null ? "" : readString(okStream, 512000);
-      JSONObject parsed = new JSONObject(body);
-      JSONArray choices = parsed.optJSONArray("choices");
-      JSONObject choice = choices == null ? null : choices.optJSONObject(0);
-      JSONObject message = choice == null ? null : choice.optJSONObject("message");
-      String content = (message == null || message.isNull("content")) ? "" : message.optString("content", "");
-      return AiAgent.stripReasoningTags(content);
-    } finally {
-      if (connection != null) connection.disconnect();
-      if (connSink != null) connSink.connection(null);
     }
+    if (lastErr != null) throw lastErr;
+    return "";
   }
 
   private static String readString(InputStream in, int limit) throws IOException {

@@ -779,14 +779,12 @@ final class CodeArchitectEngine {
       if (!sawSse && acc.length() == 0 && nonSseBuf.length() > 0) {
         String rawJson = nonSseBuf.toString().trim();
         try {
-          if (rawJson.startsWith("{")) {
-            JSONObject obj = new JSONObject(rawJson);
-            if (obj.has("error")) throw GeminiAccess.failure(provider, 500, rawJson);
-            String full = extractOpenAiChunkText(obj);
-            if (!full.isEmpty()) {
-              acc.append(full);
-              if (observer != null) observer.onChunk(full, full);
-            }
+          JSONObject obj = GeminiAccess.parseOpenAiOrSseJson(rawJson);
+          if (obj.has("error")) throw GeminiAccess.failure(provider, 500, rawJson);
+          String full = extractOpenAiChunkText(obj);
+          if (!full.isEmpty()) {
+            acc.append(full);
+            if (observer != null) observer.onChunk(full, full);
           }
         } catch (JSONException ignored) {}
       } else if (observer != null && batch.length() > 0) {

@@ -958,6 +958,80 @@ public class AiAgentTest {
     assertTrue(extracted.contains("Hello Vishal Jarvis Report 2026"));
   }
 
+  @Test public void githubModelsMagicGzipSseParserAndAzureEndpointFallback() throws Exception {
+    // 1. parseOpenAiOrSseJson handles UTF-8 BOM, SSE data: stream on non-stream response, and reasoning_content promotion
+    org.json.JSONObject bomParsed = GeminiAccess.parseOpenAiOrSseJson(
+      "\uFEFF  {\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"OK from DeepSeek R1\"}}]}"
+    );
+    assertEquals("OK from DeepSeek R1",
+      bomParsed.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"));
+
+    org.json.JSONObject sseParsed = GeminiAccess.parseOpenAiOrSseJson(
+      "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n" +
+      "data: {\"choices\":[{\"delta\":{\"content\":\"GitHub\"}}]}\n\n" +
+      "data: [DONE]\n"
+    );
+    assertEquals("Hello GitHub",
+      sseParsed.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"));
+
+    // 2. Magic-byte GZIP decompression in openBodyStream even when Content-Encoding header is null!
+    java.io.ByteArrayOutputStream gzBuf = new java.io.ByteArrayOutputStream();
+    try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzBuf)) {
+      gz.write("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    final byte[] unlabelledGzip = gzBuf.toByteArray();
+    GeminiAccess.VerificationResult verMagicGz = new GeminiAccess(url -> new StubHttpsConnection(url) {
+      @Override public int getResponseCode() { return 200; }
+      @Override public String getContentEncoding() { return null; } // stripped/missing Content-Encoding header
+      @Override public java.io.InputStream getInputStream() { return new java.io.ByteArrayInputStream(unlabelledGzip); }
+    }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
+    assertEquals("openai/gpt-4o", verMagicGz.model);
+
+    // 3. Automatic fallback from models.github.ai/inference to models.inference.ai.azure.com with publisher prefix stripped
+    final java.util.List<String> requestedUrls = new java.util.ArrayList<>();
+    final java.util.List<String> requestedBodies = new java.util.ArrayList<>();
+    GeminiAccess.VerificationResult verAzure = new GeminiAccess(url -> new StubHttpsConnection(url) {
+      @Override public int getResponseCode() {
+        requestedUrls.add(url.toString());
+        requestedBodies.add(writtenBody());
+        if (url.toString().contains("models.github.ai")) {
+          return 200; // Primary returns non-JSON gateway HTML
+        }
+        return 200;
+      }
+      @Override public java.io.InputStream getInputStream() {
+        if (url.toString().contains("models.github.ai")) {
+          return new java.io.ByteArrayInputStream("<html>Gateway non-JSON</html>".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        return new java.io.ByteArrayInputStream("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      }
+    }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
+    assertEquals("openai/gpt-4o", verAzure.model);
+    assertTrue(requestedUrls.get(requestedUrls.size() - 1).startsWith("https://models.inference.ai.azure.com/chat/completions"));
+    assertTrue("Azure fallback must strip openai/ publisher prefix",
+      requestedBodies.get(requestedBodies.size() - 1).contains("\"model\":\"gpt-4o\""));
+
+    // 4. DualBrainRouter.callGitHubModelOnce also falls back to Azure endpoint and strips reasoning tags
+    String answer = DualBrainRouter.callGitHubModelOnce(
+      "github_pat_1234567890abcdef1234567890", "deepseek/DeepSeek-R1", "System", "User", 1024,
+      url -> new StubHttpsConnection(url) {
+        @Override public int getResponseCode() {
+          return url.toString().contains("models.github.ai") ? 502 : 200;
+        }
+        @Override public java.io.InputStream getErrorStream() {
+          return new java.io.ByteArrayInputStream("Bad Gateway".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        @Override public java.io.InputStream getInputStream() {
+          return new java.io.ByteArrayInputStream(
+            "{\"choices\":[{\"message\":{\"content\":\"<think>step 1</think>Solved via Azure GitHub Models!\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+          );
+        }
+      },
+      c -> {}
+    );
+    assertEquals("Solved via Azure GitHub Models!", answer);
+  }
+
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
     final java.util.Map<String, String> reqHeaders = new java.util.LinkedHashMap<>();
     final java.io.ByteArrayOutputStream reqOut = new java.io.ByteArrayOutputStream();

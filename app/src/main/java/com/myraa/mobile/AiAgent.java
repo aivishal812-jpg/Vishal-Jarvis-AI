@@ -186,6 +186,11 @@ final class AiAgent {
           String smart = GeminiAccess.pickSmartGeminiModel(task.prompt, discovered, coding, math, image != null || filePayload != null);
           if (!smart.isEmpty()) model = smart;
         }
+      } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
+        autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app);
+        model = autoSwitchUsed
+          ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
+          : JarvisPrefs.dualBrainModel(app);
       }
       if (!GeminiAccess.isProviderModelMatch(provider, model)) {
         if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
@@ -593,6 +598,9 @@ final class AiAgent {
         if (useStream && received.text.length() == 0 && received.calls.length() == 0) {
           received = streamOpenAi(provider, key, model, messages, suppressFunctions ? null : openAiTools, false, coding || writingOrCoding || math, openAiMaxTokens);
         }
+        if (received.text.length() == 0 && received.calls.length() == 0 && (isGroq || isGithub) && groqFallbackIdx < groqFallbacks.size()) {
+          throw new GeminiAccess.Failure("EMPTY_RESPONSE", 502, "Model returned an empty response.");
+        }
       } catch (GeminiAccess.Failure failure) {
         int code = failure.status;
         // 1. Salvage Groq's tool_use_failed XML/JSON function calls directly if present!
@@ -637,9 +645,9 @@ final class AiAgent {
               }
             } catch (Exception ignored) { }
           }
-          // 5. Rotate across active Groq or GitHub Models fallback candidates on 400/404/413/429/503.
+          // 5. Rotate across active Groq or GitHub Models fallback candidates on 400/404/413/429/5xx.
           if ((isGroq || isGithub) && groqFallbackIdx < groqFallbacks.size()
-              && (code == 400 || code == 404 || code == 413 || code == 429 || code == 503)) {
+              && (code == 400 || code == 404 || code == 413 || code == 429 || code >= 500)) {
             model = groqFallbacks.get(groqFallbackIdx++);
             if (isGithub) {
               listener.event(json("type", "model-active", "id", taskId, "slot", GeminiAccess.PROVIDER_GITHUB,
@@ -741,6 +749,31 @@ final class AiAgent {
 
   private Round streamOpenAi(String provider, String key, String model, JSONArray messages, JSONArray tools, boolean useStream, boolean highPrecision, int maxTokens) throws Exception {
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+    if (!isGithub) {
+      return streamOpenAiAtEndpoint(provider, GeminiAccess.endpointForProvider(provider), false, key, model, messages, tools, useStream, highPrecision, maxTokens);
+    }
+    String[] endpoints = new String[] { GeminiAccess.GITHUB_PRIMARY_ENDPOINT, GeminiAccess.GITHUB_AZURE_ENDPOINT };
+    Exception lastErr = null;
+    Round lastRound = null;
+    for (String baseEndpoint : endpoints) {
+      boolean azureEndpoint = GeminiAccess.GITHUB_AZURE_ENDPOINT.equals(baseEndpoint);
+      String wireModel = azureEndpoint ? GeminiAccess.stripPublisherPrefix(model) : model;
+      try {
+        Round r = streamOpenAiAtEndpoint(provider, baseEndpoint, azureEndpoint, key, wireModel, messages, tools, useStream, highPrecision, maxTokens);
+        lastRound = r;
+        if (r.text.length() > 0 || r.calls.length() > 0) {
+          return r;
+        }
+      } catch (Exception e) {
+        lastErr = e;
+      }
+    }
+    if (lastErr != null) throw lastErr;
+    return lastRound != null ? lastRound : new Round();
+  }
+
+  private Round streamOpenAiAtEndpoint(String provider, String baseEndpoint, boolean azureEndpoint, String key, String model, JSONArray messages, JSONArray tools, boolean useStream, boolean highPrecision, int maxTokens) throws Exception {
+    boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     JSONObject request = json(
       "model", model,
       "messages", messages,
@@ -748,32 +781,48 @@ final class AiAgent {
       "max_tokens", maxTokens
     );
     String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
-    if (!lowM.contains("deepseek-r1") && !lowM.contains("/o1") && !lowM.contains("/o3") && !lowM.contains("/o4")) {
+    boolean isReasoning = lowM.contains("deepseek-r1") || lowM.contains("/o1") || lowM.contains("/o3") || lowM.contains("/o4");
+    if (!isReasoning) {
       request.put("temperature", highPrecision ? 0.3 : 0.25);
     }
-    if (tools != null && tools.length() > 0) {
+    if (!isReasoning && tools != null && tools.length() > 0) {
       request.put("tools", tools);
       request.put("tool_choice", "auto");
     }
+    byte[] payloadBytes = request.toString().getBytes(StandardCharsets.UTF_8);
     HttpsURLConnection connection = null;
     try {
-      String url = GeminiAccess.endpointForProvider(provider) + "/chat/completions";
-      connection = connections.open(new URL(url));
-      listener.connection(connection); check();
-      connection.setInstanceFollowRedirects(false); connection.setRequestMethod("POST");
-      connection.setConnectTimeout(15000); connection.setReadTimeout(90000); connection.setDoOutput(true);
-      connection.setRequestProperty("Content-Type", "application/json");
-      connection.setRequestProperty("Accept", isGithub ? "application/vnd.github+json" : (useStream ? "text/event-stream, application/json, */*" : "application/json"));
-      connection.setRequestProperty("Accept-Encoding", "identity");
-      if (isGithub) {
-        connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+      String targetUrl = baseEndpoint + "/chat/completions";
+      int status = 0;
+      for (int redirects = 0; redirects < 3; redirects++) {
+        connection = connections.open(new URL(targetUrl));
+        listener.connection(connection); check();
+        connection.setInstanceFollowRedirects(false); connection.setRequestMethod("POST");
+        connection.setConnectTimeout(15000); connection.setReadTimeout(90000); connection.setDoOutput(true);
+        connection.setRequestProperty("Content-Type", "application/json");
+        connection.setRequestProperty("Accept", isGithub
+          ? (azureEndpoint ? "application/json" : "application/vnd.github+json")
+          : (useStream ? "text/event-stream, application/json, */*" : "application/json"));
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        if (isGithub && !azureEndpoint) {
+          connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+        }
+        connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
+        connection.setRequestProperty("Authorization", "Bearer " + key);
+        try (OutputStream out = connection.getOutputStream()) {
+          out.write(payloadBytes);
+        }
+        status = connection.getResponseCode();
+        if ((status == 301 || status == 302 || status == 307 || status == 308) && redirects < 2) {
+          String loc = connection.getHeaderField("Location");
+          if (loc != null && loc.startsWith("https://")) {
+            connection.disconnect();
+            targetUrl = loc;
+            continue;
+          }
+        }
+        break;
       }
-      connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
-      connection.setRequestProperty("Authorization", "Bearer " + key);
-      try (OutputStream out = connection.getOutputStream()) {
-        out.write(request.toString().getBytes(StandardCharsets.UTF_8));
-      }
-      int status = connection.getResponseCode();
       if (status < 200 || status >= 300) {
         InputStream err = GeminiAccess.openBodyStream(connection, true);
         String body = err == null ? "" : new String(readLimited(err, 65536), StandardCharsets.UTF_8);
@@ -793,7 +842,7 @@ final class AiAgent {
           String trimmed = line.trim();
           if (trimmed.isEmpty()) continue;
           if (!trimmed.startsWith("data:")) {
-            if (!sawSseData && rawNonSse.length() < 400000) rawNonSse.append(trimmed);
+            if (!sawSseData && rawNonSse.length() < 400000) rawNonSse.append(trimmed).append('\n');
             continue;
           }
           sawSseData = true;
@@ -827,7 +876,7 @@ final class AiAgent {
   private void parseOpenAiChunk(String provider, String payload, Round round, Map<Integer, String> callIds,
       Map<Integer, String> callNames, Map<Integer, StringBuilder> argBuilders, boolean isSse) throws GeminiAccess.Failure {
     JSONObject chunk;
-    try { chunk = new JSONObject(payload); } catch (JSONException malformed) { return; }
+    try { chunk = isSse ? new JSONObject(payload) : GeminiAccess.parseOpenAiOrSseJson(payload); } catch (JSONException malformed) { return; }
     JSONObject failure = chunk.optJSONObject("error");
     if (failure != null) {
       int errStatus = failure.optInt("status", failure.optInt("code", 500));
