@@ -27,10 +27,14 @@ export interface CanvasActions {
   onStageHtml?: (html: string) => string;
   onStagePython?: (code: string) => string;
   onSavePng?: (dataUrl: string, filename: string) => void;
+  onSaveVideo?: (dataUrl: string, filename: string) => void;
+  onLaunchAr?: (glbUrl: string, title: string) => void;
+  onStudio3dBridge?: (reqId: string, action: string, payload: Record<string, unknown>) => void;
   onAutoFix?: (title: string, html: string, errors: string[]) => void;
   onModifyWithAi?: (title: string, html: string, instruction: string) => void;
   onArchitectBuild?: (title: string, prompt: string) => void;
   onCancelCoding?: () => void;
+  onRetryCoding?: () => void;
   onTalkWhileCoding?: () => void;
   onProjectsChanged?: () => void;
   onOpenChange?: (open: boolean) => void;
@@ -59,6 +63,7 @@ export class JarvisCanvas {
   private onRuntimeError: ((message: string, line: number) => void) | null = null;
   private onConsoleMessage: ((level: 'log' | 'warn' | 'error', message: string) => void) | null = null;
   private onFpsUpdate: ((fps: number) => void) | null = null;
+  private activeIframe: HTMLIFrameElement | null = null;
   private liveStream: {
     jobId: string;
     title: string;
@@ -79,6 +84,7 @@ export class JarvisCanvas {
     stagePillEl?: HTMLElement;
     followBtn?: HTMLButtonElement;
     stopBtn?: HTMLButtonElement;
+    retryBtn?: HTMLButtonElement;
     errBoxEl?: HTMLElement;
   } | null = null;
 
@@ -97,7 +103,7 @@ export class JarvisCanvas {
       this.actions.onOpenChange?.(false);
     });
     window.addEventListener('message', ev => {
-      const data = ev.data as { type?: string; message?: string; line?: number; level?: string; fps?: number; dataUrl?: string; filename?: string; title?: string; prompt?: string; text?: string } | null;
+      const data = ev.data as { type?: string; message?: string; line?: number; level?: string; fps?: number; dataUrl?: string; filename?: string; title?: string; prompt?: string; text?: string; glbUrl?: string; reqId?: string; action?: string; payload?: Record<string, unknown> } | null;
       if (!data || typeof data !== 'object') return;
       if (data.type === 'jarvis-canvas-error' && this.onRuntimeError) {
         this.onRuntimeError(String(data.message || 'Runtime error'), Number(data.line || 0));
@@ -109,6 +115,12 @@ export class JarvisCanvas {
         if (Number.isFinite(fps) && fps >= 0) this.onFpsUpdate(Math.round(fps));
       } else if (data.type === 'jarvis-canvas-screenshot' && this.actions.onSavePng && typeof data.dataUrl === 'string') {
         this.actions.onSavePng(data.dataUrl, String(data.filename || 'jarvis-3d-render.png'));
+      } else if (data.type === 'jarvis-canvas-video' && this.actions.onSaveVideo && typeof data.dataUrl === 'string') {
+        this.actions.onSaveVideo(data.dataUrl, String(data.filename || 'jarvis-360-render.webm'));
+      } else if (data.type === 'jarvis-launch-ar' && this.actions.onLaunchAr && typeof data.glbUrl === 'string') {
+        this.actions.onLaunchAr(data.glbUrl, String(data.title || 'Vishal Jarvis 3D AR'));
+      } else if (data.type === 'jarvis-3d-bridge' && this.actions.onStudio3dBridge && typeof data.reqId === 'string' && typeof data.action === 'string') {
+        this.actions.onStudio3dBridge(data.reqId, data.action, data.payload || {});
       } else if (data.type === 'jarvis-canvas-copy' && typeof data.text === 'string' && data.text.trim()) {
         this.actions.onCopy(data.text);
       } else if (data.type === 'jarvis-architect-build' && this.actions.onArchitectBuild && typeof data.prompt === 'string' && data.prompt.trim()) {
@@ -117,11 +129,18 @@ export class JarvisCanvas {
     });
   }
 
+  deliver3dBridgeResult(reqId: string, result: unknown) {
+    try {
+      this.activeIframe?.contentWindow?.postMessage({ type: 'jarvis-3d-bridge-result', reqId, result }, '*');
+    } catch { /* ignore cross-origin or closed frame */ }
+  }
+
   private resetListeners() {
     this.dialog.classList.remove('canvas-fullscreen');
     this.onRuntimeError = null;
     this.onConsoleMessage = null;
     this.onFpsUpdate = null;
+    this.activeIframe = null;
   }
 
   open(raw: Partial<CanvasPayload>) {
@@ -267,6 +286,7 @@ export class JarvisCanvas {
     this.refreshLiveStreamHeader();
     if (s.cursorEl) s.cursorEl.hidden = true;
     if (s.stopBtn) s.stopBtn.hidden = true;
+    if (s.retryBtn) s.retryBtn.hidden = false;
     if (s.errBoxEl) {
       s.errBoxEl.textContent = s.message;
       s.errBoxEl.hidden = false;
@@ -282,6 +302,7 @@ export class JarvisCanvas {
     this.refreshLiveStreamHeader();
     if (s.cursorEl) s.cursorEl.hidden = true;
     if (s.stopBtn) s.stopBtn.hidden = true;
+    if (s.retryBtn) s.retryBtn.hidden = false;
   }
 
   private refreshLiveStreamHeader() {
@@ -325,6 +346,12 @@ export class JarvisCanvas {
     });
     stopBtn.hidden = !s.active;
     s.stopBtn = stopBtn;
+
+    const retryBtn = this.addToolbarBtn('↻ Retry Build', () => {
+      this.actions.onRetryCoding?.();
+    }, true);
+    retryBtn.hidden = s.active || (s.stage !== 'error' && s.stage !== 'stopped');
+    s.retryBtn = retryBtn;
 
     this.addToolbarBtn('Copy Live Code', () => this.actions.onCopy(s.code));
 
@@ -568,8 +595,10 @@ export class JarvisCanvas {
 
     const frame = document.createElement('iframe');
     frame.className = 'canvas-iframe';
-    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups');
+    frame.setAttribute('allow', 'camera; microphone; fullscreen; xr-spatial-tracking; accelerometer; gyroscope');
     frame.setAttribute('title', 'Jarvis Live Studio Preview');
+    this.activeIframe = frame;
     frameWrap.appendChild(frame);
 
     const errorBar = document.createElement('div');

@@ -753,4 +753,78 @@ public class AiAgentTest {
       AiAgent.codingLauncher = prev;
     }
   }
+
+  @Test public void ultra3dShowroomPubChemSdfAndTrustedHostAllowlist() throws Exception {
+    // 1. Procedural 3D Showcase matcher (English + Bengali prompts)
+    assertEquals("urus", Real3DGeneratorClient.matchProceduralShowcase("Lamborghini Urus 4 door open"));
+    assertEquals("urus", Real3DGeneratorClient.matchProceduralShowcase("একটা স্পোর্টস গাড়ির দরজা খোলার থ্রিডি মডেল"));
+    assertEquals("eiffel", Real3DGeneratorClient.matchProceduralShowcase("Eiffel Tower with Paris sunset scenery"));
+    assertEquals("eiffel", Real3DGeneratorClient.matchProceduralShowcase("আইফেল টাওয়ার বানাও"));
+    assertEquals("taj", Real3DGeneratorClient.matchProceduralShowcase("Taj Mahal with reflection pool"));
+    assertEquals("v8", Real3DGeneratorClient.matchProceduralShowcase("Animated V8 engine cutaway"));
+
+    // 2. Pure-Java PubChem V2000 3D SDF parser (Water H2O: 3 atoms, 2 bonds)
+    String waterSdf =
+      "962\n"
+      + "  -OEChem-01012600003D\n"
+      + "\n"
+      + "  3  2  0     0  0  0  0  0  0999 V2000\n"
+      + "    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n"
+      + "    0.7570    0.5860    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0\n"
+      + "   -0.7570    0.5860    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0\n"
+      + "  1  2  1  0  0  0  0\n"
+      + "  1  3  1  0  0  0  0\n"
+      + "M  END\n";
+    org.json.JSONObject mol = Real3DGeneratorClient.parseSdf3d(waterSdf, "Water");
+    assertTrue(mol.getBoolean("ok"));
+    assertEquals("Water", mol.getString("name"));
+    assertEquals(3, mol.getJSONArray("atoms").length());
+    assertEquals(2, mol.getJSONArray("bonds").length());
+    assertEquals("O", mol.getJSONArray("atoms").getJSONObject(0).getString("el"));
+    assertEquals("H", mol.getJSONArray("atoms").getJSONObject(1).getString("el"));
+
+    // 3. Trusted 3D Studio WebView host allowlist (allows PBR/Babylon/Sketchfab/PubChem/Meshy, blocks SSRF)
+    assertTrue(MainActivity.isTrusted3dStudioHost("cdn.babylonjs.com"));
+    assertTrue(MainActivity.isTrusted3dStudioHost("api.sketchfab.com"));
+    assertTrue(MainActivity.isTrusted3dStudioHost("pubchem.ncbi.nlm.nih.gov"));
+    assertTrue(MainActivity.isTrusted3dStudioHost("assets.meshy.ai"));
+    assertTrue(MainActivity.isTrusted3dStudioHost("dl.polyhaven.org"));
+    assertTrue(MainActivity.isTrusted3dStudioHost("raw.githubusercontent.com"));
+    assertFalse(MainActivity.isTrusted3dStudioHost("localhost"));
+    assertFalse(MainActivity.isTrusted3dStudioHost("127.0.0.1"));
+    assertFalse(MainActivity.isTrusted3dStudioHost("192.168.1.1"));
+    assertFalse(MainActivity.isTrusted3dStudioHost("evil.example.com"));
+    assertFalse(MainActivity.isTrusted3dStudioHost(""));
+
+    // 4. Upgraded 3D Studio blueprint enforces 60-120Hz articulation & scenery
+    String bp3d = CodeArchitectEngine.buildSystemBlueprint("Build a 3D Lamborghini Urus model with doors opening and Eiffel Tower scenery");
+    assertTrue(bp3d.toLowerCase(java.util.Locale.ROOT).contains("bonnet") || bp3d.toLowerCase(java.util.Locale.ROOT).contains("door"));
+  }
+
+  @Test public void liveCodeWriterStreamingNullGuardAndGeminiFallbackChain() throws Exception {
+    // 1. Default Gemini model is live (never non-existent gemini-3.5-flash) and has full fallback chain
+    assertEquals("gemini-2.5-flash", GeminiAccess.DEFAULT_GEMINI_MODEL);
+    java.util.List<String> fb = GeminiAccess.geminiFallbackCandidates("gemini-3.5-flash");
+    assertTrue(fb.contains("gemini-2.5-flash"));
+    assertTrue(fb.contains("gemini-2.0-flash"));
+
+    // 2. OpenAI/GitHub SSE delta with JSON null content must return "" (NEVER literal "null")
+    org.json.JSONObject nullDelta = new org.json.JSONObject("{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}");
+    assertEquals("", CodeArchitectEngine.extractOpenAiChunkText(nullDelta));
+    org.json.JSONObject realDelta = new org.json.JSONObject("{\"choices\":[{\"delta\":{\"content\":\"<!doctype html>\"}}]}");
+    assertEquals("<!doctype html>", CodeArchitectEngine.extractOpenAiChunkText(realDelta));
+    // Non-SSE fallback format (choices[0].message.content) also parses cleanly
+    org.json.JSONObject fullMsg = new org.json.JSONObject("{\"choices\":[{\"message\":{\"content\":\"<html><body>OK</body></html>\"}}]}");
+    assertEquals("<html><body>OK</body></html>", CodeArchitectEngine.extractOpenAiChunkText(fullMsg));
+
+    // 3. Gemini chunk parser skips thought parts and extracts real code text cleanly
+    org.json.JSONObject geminiChunk = new org.json.JSONObject(
+      "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"thinking...\",\"thought\":true},{\"text\":\"<!doctype html>\"}]}}]}");
+    assertEquals("<!doctype html>", CodeArchitectEngine.extractGeminiChunkText(geminiChunk));
+
+    // 4. GitHub Models coding priority places non-reasoning coders ahead of DeepSeek-R1
+    java.util.List<String> gh = java.util.Arrays.asList(GeminiAccess.PREFERRED_GITHUB_MODELS);
+    assertTrue(gh.indexOf("openai/gpt-4o") < gh.indexOf("deepseek/DeepSeek-R1"));
+    assertTrue(gh.indexOf("deepseek/DeepSeek-V3-0324") < gh.indexOf("deepseek/DeepSeek-R1"));
+  }
 }

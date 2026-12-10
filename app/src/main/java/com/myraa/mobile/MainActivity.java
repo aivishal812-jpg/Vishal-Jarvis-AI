@@ -74,6 +74,8 @@ public class MainActivity extends Activity {
   private static final int EXPORT_ZIP_REQUEST = 99;
   private static final int WEB_FILE_CHOOSER_REQUEST = 100;
   private static final int EXPORT_PNG_REQUEST = 101;
+  private static final int EXPORT_VIDEO_REQUEST = 102;
+  private volatile int maxDisplayRefreshHz = 60;
   private boolean pendingAutoVoice;
   private boolean shownOverLock;
   private boolean lastAccessibility = false;
@@ -92,6 +94,8 @@ public class MainActivity extends Activity {
   private ValueCallback<Uri[]> pendingFileChooserCallback;
   private volatile byte[] pendingExportPng;
   private volatile String pendingExportPngName = "jarvis-3d-render.png";
+  private volatile byte[] pendingExportVideo;
+  private volatile String pendingExportVideoName = "jarvis-360-render.webm";
   private boolean allowBackgroundLive;
   private volatile boolean livePaused;
   private boolean stopLiveRegistered;
@@ -166,6 +170,7 @@ public class MainActivity extends Activity {
     AiTaskCoordinator.recover(this);
     getWindow().setStatusBarColor(Color.parseColor("#06080D"));
     getWindow().setNavigationBarColor(Color.parseColor("#06080D"));
+    enableHighRefreshRate();
     setVolumeControlStream(AudioManager.STREAM_MUSIC);
     try { personality = new String(readLimited(getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
     catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali. Be honest about your capabilities."; }
@@ -382,7 +387,8 @@ public class MainActivity extends Activity {
             || "files.pythonhosted.org".equals(host)
             || "pypi.org".equals(host);
           boolean dracoAllowed = "www.gstatic.com".equals(host) && file != null && file.startsWith("/draco/");
-          if (pyodideAllowed || dracoAllowed) return null;
+          boolean studio3dAllowed = isTrusted3dStudioHost(host);
+          if (pyodideAllowed || dracoAllowed || studio3dAllowed) return null;
         }
         if (!"https".equals(scheme) || !"appassets.androidplatform.net".equals(host)) return blocked();
         if (file != null && file.startsWith("/canvas-preview/")) {
@@ -392,7 +398,7 @@ public class MainActivity extends Activity {
             Map<String,String> headers = new HashMap<>();
             headers.put("X-Content-Type-Options", "nosniff");
             headers.put("Cache-Control", "no-store");
-            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js " + ORIGIN + "/assets/canvas-rapier.js " + ORIGIN + "/assets/canvas-tone.js https://www.gstatic.com/draco/; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob: https://www.gstatic.com/draco/; connect-src data: blob: https://www.gstatic.com/draco/; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js " + ORIGIN + "/assets/canvas-rapier.js " + ORIGIN + "/assets/canvas-tone.js https://www.gstatic.com/draco/ https://cdn.babylonjs.com https://ajax.googleapis.com/ajax/libs/model-viewer/ https://cdn.jsdelivr.net https://cesium.com; style-src 'unsafe-inline' https://cesium.com; img-src data: blob: https://media.sketchfab.com https://dl.polyhaven.org https://cdn.polyhaven.com https://tile.openstreetmap.org https://*.cesium.com https://*.basemaps.cartocdn.com; font-src data:; media-src data: blob:; worker-src blob: https://www.gstatic.com/draco/; connect-src data: blob: https://www.gstatic.com/draco/ https://raw.githubusercontent.com https://dl.polyhaven.org https://api.polyhaven.com https://cdn.babylonjs.com https://ajax.googleapis.com https://pubchem.ncbi.nlm.nih.gov https://api.sketchfab.com https://assets.meshy.ai https://tripo-data.rg1.data.tripo3d.com https://*.amazonaws.com https://*.cloudfront.net https://*.cesium.com https://tiles.googleapis.com https://demotiles.maplibre.org; frame-src https://sketchfab.com; object-src 'none'; base-uri 'none'; form-action 'none'");
             return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
           }
           return blocked();
@@ -491,16 +497,35 @@ public class MainActivity extends Activity {
       }
       @Override public void onPermissionRequest(PermissionRequest request) {
         runOnUiThread(() -> {
-          if (foreground && ORIGIN.equals(request.getOrigin().toString().replaceAll("/$", "")) &&
-              web != null && (ORIGIN + "/assets/mobile.html").equals(web.getUrl()) &&
-              checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
-              request.getResources().length == 1 && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]))
-            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-          else {
-            request.deny();
-            // A silent denial looks like a broken voice button; tell the user what to allow.
-            if (foreground) emit(json("type", "error", "service", "live", "message",
-              "Microphone access was blocked. Allow Microphone in Settings → Permissions, then tap Talk again."));
+          String reqOrigin = request.getOrigin() == null ? "" : request.getOrigin().toString().replaceAll("/$", "");
+          String[] resources = request.getResources();
+          if (foreground && ORIGIN.equals(reqOrigin) && web != null && (ORIGIN + "/assets/mobile.html").equals(web.getUrl()) && resources != null) {
+            ArrayList<String> grantList = new ArrayList<>();
+            for (String res : resources) {
+              if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                  && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                grantList.add(res);
+              } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                  && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                grantList.add(res);
+              }
+            }
+            if (!grantList.isEmpty()) {
+              request.grant(grantList.toArray(new String[0]));
+              return;
+            }
+          }
+          request.deny();
+          if (foreground && resources != null) {
+            boolean askedCamera = Arrays.asList(resources).contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE);
+            if (askedCamera) {
+              requestPermissions(new String[]{Manifest.permission.CAMERA}, PERMISSION_REQUEST);
+              emit(json("type", "error", "service", "ar", "message",
+                "Allow Camera permission to use Real-World AR Vision, then tap AR Vision again."));
+            } else {
+              emit(json("type", "error", "service", "live", "message",
+                "Microphone access was blocked. Allow Microphone in Settings → Permissions, then tap Talk again."));
+            }
           }
         });
       }
@@ -716,6 +741,65 @@ public class MainActivity extends Activity {
     message.setOnClickListener(v -> createWebView()); setContentView(message);
   }
 
+  /** Unlocks the highest supported Android display refresh rate (60–120Hz) for buttery-smooth 3D rendering. */
+  @SuppressWarnings("deprecation")
+  private void enableHighRefreshRate() {
+    try {
+      android.view.Display display = Build.VERSION.SDK_INT >= 30
+        ? getDisplay()
+        : getWindowManager().getDefaultDisplay();
+      if (display == null) return;
+      android.view.Display.Mode current = display.getMode();
+      android.view.Display.Mode best = current;
+      float bestHz = current != null ? current.getRefreshRate() : 60f;
+      for (android.view.Display.Mode mode : display.getSupportedModes()) {
+        if (current != null && (mode.getPhysicalWidth() != current.getPhysicalWidth()
+            || mode.getPhysicalHeight() != current.getPhysicalHeight())) {
+          continue;
+        }
+        if (mode.getRefreshRate() > bestHz && mode.getRefreshRate() <= 144f) {
+          bestHz = mode.getRefreshRate();
+          best = mode;
+        }
+      }
+      maxDisplayRefreshHz = Math.max(60, Math.round(bestHz));
+      if (best != null && current != null && best.getModeId() != current.getModeId()) {
+        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(lp);
+      }
+    } catch (RuntimeException ignored) { }
+  }
+
+  /** Strict HTTPS allowlist for official 3D assets, HDRIs, Babylon/model-viewer/Cesium, Sketchfab, PubChem & AI-3D CDNs. */
+  static boolean isTrusted3dStudioHost(String rawHost) {
+    if (rawHost == null) return false;
+    String h = rawHost.trim().toLowerCase(Locale.ROOT);
+    if (h.isEmpty() || McpClientManager.isBlockedHostName(h)) return false;
+    return h.equals("raw.githubusercontent.com")
+      || h.equals("dl.polyhaven.org")
+      || h.equals("api.polyhaven.com")
+      || h.equals("cdn.polyhaven.com")
+      || h.equals("cdn.babylonjs.com")
+      || h.equals("ajax.googleapis.com")
+      || h.equals("pubchem.ncbi.nlm.nih.gov")
+      || h.equals("sketchfab.com")
+      || h.equals("api.sketchfab.com")
+      || h.equals("media.sketchfab.com")
+      || h.equals("static.sketchfab.com")
+      || h.equals("assets.meshy.ai")
+      || h.equals("tripo-data.rg1.data.tripo3d.com")
+      || h.equals("cesium.com")
+      || h.endsWith(".cesium.com")
+      || h.equals("tiles.googleapis.com")
+      || h.equals("tile.openstreetmap.org")
+      || h.endsWith(".basemaps.cartocdn.com")
+      || h.equals("demotiles.maplibre.org")
+      || h.equals("cdn.jsdelivr.net")
+      || h.endsWith(".amazonaws.com")
+      || h.endsWith(".cloudfront.net");
+  }
+
   private WebResourceResponse blocked() { return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", null, new ByteArrayInputStream(new byte[0])); }
   private JSONObject state() {
     JSONObject permissions = json(
@@ -727,7 +811,11 @@ public class MainActivity extends Activity {
       "phone", granted(Manifest.permission.CALL_PHONE),
       "sms", granted(Manifest.permission.SEND_SMS),
       "accessibility", MessageAutomationService.available());
-    String activeModel = prefs.getString("model", "gemini-3.5-flash");
+    String activeModel = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
+    if ("gemini-3.5-flash".equalsIgnoreCase(activeModel)) {
+      activeModel = GeminiAccess.DEFAULT_GEMINI_MODEL;
+      prefs.edit().putString("model", activeModel).apply();
+    }
     String activeProvider = prefs.getString("provider", "");
     if (activeProvider.isEmpty()) {
       String savedKey = "";
@@ -756,6 +844,13 @@ public class MainActivity extends Activity {
         "imageAttached", ImageAttachment.hasStaged(),
         "hasGithubToken", CredentialVault.hasGithubToken(prefs),
         "hasHfToken", CredentialVault.hasHfToken(prefs),
+        "hasSketchfabToken", CredentialVault.has3dKey(prefs, "sketchfab"),
+        "hasMeshyKey", CredentialVault.has3dKey(prefs, "meshy"),
+        "hasTripoKey", CredentialVault.has3dKey(prefs, "tripo"),
+        "hasRodinKey", CredentialVault.has3dKey(prefs, "rodin"),
+        "hasStudio3dKey", CredentialVault.has3dKey(prefs, "studio3d"),
+        "hasCesiumKey", CredentialVault.has3dKey(prefs, "cesium"),
+        "maxRefreshHz", maxDisplayRefreshHz,
         "dualBrainMoa", JarvisPrefs.dualBrainMoa(this),
         "dualBrainFailover", JarvisPrefs.dualBrainFailover(this),
         "dualBrainModel", JarvisPrefs.dualBrainModel(this),
@@ -827,7 +922,7 @@ public class MainActivity extends Activity {
             if (verified && "offline".equals(networkStatus)) throw new GeminiAccess.Failure("NO_INTERNET", 0, "No internet connection is available. Connect to Wi-Fi or mobile data, then retry.");
             if (verified && "captive_portal".equals(networkStatus)) throw new GeminiAccess.Failure("CAPTIVE_PORTAL", 0, "The network requires a sign-in before internet access. Sign in, then retry.");
             String effectiveKey = candidate.isEmpty() ? savedKey : candidate;
-            String detectedProvider = GeminiAccess.detectProvider(effectiveKey, rawModel.isEmpty() ? prefs.getString("model", "gemini-3.5-flash") : rawModel);
+            String detectedProvider = GeminiAccess.detectProvider(effectiveKey, rawModel.isEmpty() ? prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL) : rawModel);
             String requestedModel = rawModel;
             if (!requestedModel.isEmpty() && !GeminiAccess.isProviderModelMatch(detectedProvider, requestedModel)) {
               requestedModel = ""; // auto-detect model when switching between Gemini, Grok and Groq
@@ -849,7 +944,7 @@ public class MainActivity extends Activity {
               if (!requestedModel.isEmpty() && GeminiAccess.isProviderModelMatch(finalProvider, requestedModel)) {
                 finalModel = requestedModel;
               } else if (GeminiAccess.PROVIDER_GEMINI.equals(finalProvider)) {
-                finalModel = "gemini-3.5-flash";
+                finalModel = GeminiAccess.DEFAULT_GEMINI_MODEL;
               } else {
                 finalModel = GeminiAccess.pickBestOpenAiModel(finalProvider, "", Collections.emptyList());
               }
@@ -896,6 +991,14 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void chat(String text, String id) { startChat(text, id); }
     @JavascriptInterface public String startCodingJob(String title, String spec, String draft, String mode) {
       return launchBackgroundCoding(title, spec, draft, mode);
+    }
+    @JavascriptInterface public String retryCodingJob() {
+      String t, s, d, m;
+      synchronized (codingLock) {
+        t = lastCodingTitle; s = lastCodingSpec; d = lastCodingDraft; m = lastCodingMode;
+      }
+      if ((s == null || s.isEmpty()) && (d == null || d.isEmpty())) return "";
+      return launchBackgroundCoding(t, s, d, m);
     }
     @JavascriptInterface public void cancelCodingJob() {
       cancelBackgroundCoding();
@@ -1155,6 +1258,70 @@ public class MainActivity extends Activity {
         error("export", "Invalid screenshot image data.", null);
       }
     }
+    @JavascriptInterface public void saveCanvasVideo(String dataUrl, String filename) {
+      if (dataUrl == null || (!dataUrl.startsWith("data:video/") && !dataUrl.startsWith("data:application/octet-stream"))) return;
+      int comma = dataUrl.indexOf(";base64,");
+      if (comma < 0) return;
+      String mime = dataUrl.substring(5, comma).toLowerCase(Locale.ROOT);
+      if (!mime.startsWith("video/")) mime = "video/webm";
+      String b64 = dataUrl.substring(comma + 8);
+      if (b64.isEmpty() || b64.length() > 36_000_000) {
+        error("export", "Recorded 360° video is too large—try a 5-10 second clip.", null);
+        return;
+      }
+      try {
+        byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
+        if (decoded == null || decoded.length < 64) return;
+        String ext = mime.contains("mp4") ? ".mp4" : ".webm";
+        String safeName = (filename == null ? "jarvis-360-render" + ext : filename).replaceAll("[^A-Za-z0-9._-]", "_");
+        if (!safeName.toLowerCase(Locale.ROOT).endsWith(".webm") && !safeName.toLowerCase(Locale.ROOT).endsWith(".mp4")) {
+          safeName += ext;
+        }
+        pendingExportVideo = decoded;
+        pendingExportVideoName = safeName;
+        final String finalName = safeName;
+        final String finalMime = mime;
+        runOnUiThread(() -> {
+          try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+              .setType(finalMime).putExtra(Intent.EXTRA_TITLE, finalName);
+            startActivityForResult(intent, EXPORT_VIDEO_REQUEST);
+          } catch (Exception e) {
+            pendingExportVideo = null;
+            error("export", "Could not open video save picker.", null);
+          }
+        });
+      } catch (Exception ignored) {
+        error("export", "Invalid recorded video payload.", null);
+      }
+    }
+    @JavascriptInterface public void launchNativeArSceneViewer(String glbUrl, String title) {
+      try {
+        String safeUrl = Real3DGeneratorClient.validateModelUrl(glbUrl);
+        String cleanTitle = title == null || title.trim().isEmpty() ? "Vishal Jarvis 3D AR" : title.trim();
+        Uri sceneUri = Uri.parse("https://arvr.google.com/scene-viewer/1.0").buildUpon()
+          .appendQueryParameter("file", safeUrl)
+          .appendQueryParameter("mode", "ar_preferred")
+          .appendQueryParameter("title", cleanTitle)
+          .appendQueryParameter("resizable", "true")
+          .build();
+        runOnUiThread(() -> {
+          try {
+            Intent sceneIntent = new Intent(Intent.ACTION_VIEW, sceneUri);
+            sceneIntent.setPackage("com.google.android.googlequicksearchbox");
+            startActivity(sceneIntent);
+          } catch (Exception noGoogleApp) {
+            try {
+              startActivity(new Intent(Intent.ACTION_VIEW, sceneUri));
+            } catch (Exception noBrowser) {
+              emit(json("type", "clipboard", "message", "ARCore Scene Viewer পাওয়া যায়নি—In-App Live Camera AR Vision ব্যবহার করো!"));
+            }
+          }
+        });
+      } catch (Exception e) {
+        emit(json("type", "clipboard", "message", e.getMessage() == null ? "Valid HTTPS .GLB URL required for Native AR." : e.getMessage()));
+      }
+    }
     @JavascriptInterface public String stageCanvasPython(String code) {
       if (code == null || code.trim().isEmpty() || code.length() > 80000) return "";
       return MainActivity.this.stageCanvasPython(code);
@@ -1241,6 +1408,25 @@ public class MainActivity extends Activity {
             CredentialVault.writeHfToken(edit, hf);
           }
         }
+        String[][] cloud3dFields = new String[][] {
+          { "sketchfabToken", "sketchfab" },
+          { "meshyKey", "meshy" },
+          { "tripoKey", "tripo" },
+          { "rodinKey", "rodin" },
+          { "studio3dKey", "studio3d" },
+          { "cesiumKey", "cesium" }
+        };
+        for (String[] pair : cloud3dFields) {
+          if (req.has(pair[0])) {
+            String val = req.optString(pair[0], "").trim();
+            if (!val.isEmpty()) {
+              if (!val.matches("[A-Za-z0-9._:/+-]{8,360}")) {
+                return json("ok", false, "message", "অবৈধ " + pair[1] + " API Key ফরম্যাট।").toString();
+              }
+              CredentialVault.write3dKey(edit, pair[1], val);
+            }
+          }
+        }
         if (req.has("dualBrainMoa")) edit.putBoolean(JarvisPrefs.DUAL_BRAIN_MOA, req.optBoolean("dualBrainMoa", true));
         if (req.has("dualBrainFailover")) edit.putBoolean(JarvisPrefs.DUAL_BRAIN_FAILOVER, req.optBoolean("dualBrainFailover", true));
         if (req.has("dualBrainModel")) {
@@ -1248,11 +1434,11 @@ public class MainActivity extends Activity {
           if (m.matches("[A-Za-z0-9._/-]{2,120}")) edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, m);
         }
         edit.commit();
-        String msg = "Dual-Brain MoA & GitHub Models পাইপলাইন নিরাপদে সেভ হয়েছে।";
+        String msg = "Dual-Brain & 3D Cloud Studio কীগুলো নিরাপদে হার্ডওয়্যার-এনক্রিপ্ট হয়ে সেভ হয়েছে।";
         emit(json("type", "dual-brain", "status", "saved", "state", state(), "message", msg));
         return json("ok", true, "message", msg).toString();
       } catch (Exception e) {
-        return json("ok", false, "message", "Could not save Dual-Brain settings.").toString();
+        return json("ok", false, "message", "Could not save Dual-Brain & 3D settings.").toString();
       }
     }
     @JavascriptInterface public void verifyDualBrain() {
@@ -1279,9 +1465,10 @@ public class MainActivity extends Activity {
         SharedPreferences.Editor edit = prefs.edit();
         CredentialVault.writeGithubToken(edit, "");
         CredentialVault.writeHfToken(edit, "");
+        CredentialVault.clearAll3dKeys(edit);
         edit.commit();
       } catch (Exception ignored) { }
-      emit(json("type", "dual-brain", "status", "cleared", "state", state(), "message", "GitHub & Hugging Face টোকেন মুছে ফেলা হয়েছে।"));
+      emit(json("type", "dual-brain", "status", "cleared", "state", state(), "message", "সব Dual-Brain ও 3D Cloud API টোকেন মুছে ফেলা হয়েছে।"));
     }
     @JavascriptInterface public String querySemanticMemory(String query) {
       try {
@@ -1295,6 +1482,32 @@ public class MainActivity extends Activity {
       settingsNetwork.execute(() -> {
         JSONObject res = Real3DGeneratorClient.resolveAsset(MainActivity.this, prompt, engine);
         emit(json("type", "real-3d-asset", "result", res));
+      });
+    }
+    @JavascriptInterface public void studio3dBridgeCall(String reqId, String action, String payloadJson) {
+      final String rid = reqId == null ? "" : reqId;
+      final String act = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+      settingsNetwork.execute(() -> {
+        JSONObject result;
+        try {
+          JSONObject p = new JSONObject(payloadJson == null || payloadJson.trim().isEmpty() ? "{}" : payloadJson);
+          if ("sketchfab_search".equals(act)) {
+            result = Real3DGeneratorClient.searchSketchfab(MainActivity.this, p.optString("query", ""));
+          } else if ("sketchfab_glb".equals(act)) {
+            result = Real3DGeneratorClient.fetchSketchfabGlb(MainActivity.this, p.optString("uid", ""));
+          } else if ("generate_3d".equals(act)) {
+            result = Real3DGeneratorClient.resolveAsset(MainActivity.this, p.optString("prompt", ""), p.optString("engine", "auto"));
+          } else if ("pubchem_molecule".equals(act)) {
+            result = Real3DGeneratorClient.fetchPubChemMolecule(p.optString("name", "caffeine"));
+          } else if ("cesium_status".equals(act)) {
+            result = json("ok", true, "hasCesiumKey", CredentialVault.has3dKey(prefs, "cesium"), "maxRefreshHz", maxDisplayRefreshHz);
+          } else {
+            result = json("ok", false, "message", "Unknown 3D bridge action: " + act);
+          }
+        } catch (Exception e) {
+          result = json("ok", false, "message", "3D Bridge error: " + (e.getMessage() == null ? "failed" : e.getMessage()));
+        }
+        emit(json("type", "studio-3d-response", "reqId", rid, "action", act, "result", result));
       });
     }
     @JavascriptInterface public void exportCanvasHtml(String title, String html) {
@@ -1510,12 +1723,20 @@ public class MainActivity extends Activity {
    * while remaining 100% responsive for voice & chat questions simultaneously and NEVER getting
    * killed by chat turns, voice barge-in, or transient errors.
    */
+  private String lastCodingTitle = "", lastCodingSpec = "", lastCodingDraft = "", lastCodingMode = "build";
+
   private String launchBackgroundCoding(String rawTitle, String rawSpec, String rawDraft, String rawMode) {
     final String jobId = "code-" + UUID.randomUUID();
     final String mode = (rawMode == null || rawMode.trim().isEmpty()) ? "build" : rawMode.trim().toLowerCase(Locale.ROOT);
     final String title = CodeArchitectEngine.deriveTitle(rawSpec, rawTitle);
     final String spec = rawSpec == null ? "" : rawSpec.trim();
     final String draft = rawDraft == null ? "" : rawDraft;
+    synchronized (codingLock) {
+      lastCodingTitle = title;
+      lastCodingSpec = spec;
+      lastCodingDraft = draft;
+      lastCodingMode = mode;
+    }
     if (spec.isEmpty() && draft.isEmpty()) {
       emit(json("type", "code-stream", "phase", "error", "jobId", jobId, "title", title, "message", "No coding prompt provided."));
       return jobId;
@@ -1879,7 +2100,7 @@ public class MainActivity extends Activity {
     liveNetwork.execute(() -> {
       try {
         String key = readKey(); if (key.isEmpty()) throw new IOException("Missing key");
-        String activeModel = prefs.getString("model", "gemini-3.5-flash");
+        String activeModel = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
         String activeProvider = GeminiAccess.detectProvider(key, activeModel);
         if (!GeminiAccess.PROVIDER_GEMINI.equals(activeProvider)) {
           runOnUiThread(() -> startNativeVoiceSession(id, mine));
@@ -2145,6 +2366,20 @@ public class MainActivity extends Activity {
           out.write(pngBytes);
           emit(json("type", "clipboard", "message", "HD 3D PNG screenshot saved to device."));
         } catch (Exception e) { error("export", "Could not save PNG screenshot.", null); }
+      });
+      return;
+    }
+    if (request == EXPORT_VIDEO_REQUEST) {
+      byte[] vidBytes = pendingExportVideo;
+      pendingExportVideo = null;
+      if (result != RESULT_OK || data == null || data.getData() == null || vidBytes == null || vidBytes.length == 0) return;
+      Uri vidDest = data.getData();
+      settingsNetwork.execute(() -> {
+        try (OutputStream out = getContentResolver().openOutputStream(vidDest, "wt")) {
+          if (out == null) throw new IOException("No document stream");
+          out.write(vidBytes);
+          emit(json("type", "clipboard", "message", "🎬 60 FPS 360° 3D ভিডিও ফোনে সফলভাবে সেভ হয়েছে!"));
+        } catch (Exception e) { error("export", "Could not save 360° video.", null); }
       });
       return;
     }

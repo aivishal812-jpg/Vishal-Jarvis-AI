@@ -82,7 +82,7 @@ final class DualBrainRouter {
     throw new GeminiAccess.Failure("GITHUB_EMPTY", 200, "GitHub Models returned an empty response.");
   }
 
-  /** Streaming GitHub Models caller for live code visibility and zero idle timeouts. */
+  /** Streaming GitHub Models caller for live code visibility, 4096-token free-tier safety, and automatic non-streaming fallback. */
   static String callSecondaryBrainStream(Context context, String systemPrompt, String userPrompt, int maxTokens,
       AiAgent.Connections conn, CodeArchitectEngine.CancelCheck cancel, CodeArchitectEngine.ConnSink connSink,
       CodeArchitectEngine.StreamObserver observer) throws Exception {
@@ -93,20 +93,44 @@ final class DualBrainRouter {
     }
     String preferred = JarvisPrefs.dualBrainModel(context);
     List<String> candidates = new ArrayList<>();
-    candidates.add(preferred);
+    // Prefer fast non-reasoning coding models before DeepSeek-R1 when building HTML so thinking never exhausts the 4096-token cap
+    if (preferred != null && !preferred.isEmpty() && !preferred.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
+      candidates.add(preferred);
+    }
     for (String m : GeminiAccess.PREFERRED_GITHUB_MODELS) {
       if (!candidates.contains(m)) candidates.add(m);
     }
+    if (preferred != null && !preferred.isEmpty() && !candidates.contains(preferred)) {
+      candidates.add(preferred);
+    }
+    // GitHub Models free tier enforces <= 4096 output tokens on gpt-4o / DeepSeek / Llama / Phi-4
+    int safeMaxTokens = Math.max(512, Math.min(4096, maxTokens));
     GeminiAccess.Failure lastErr = null;
     for (String model : candidates) {
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+      if (observer != null) {
+        observer.onStatus("writing", "GitHub Models (" + model + ") streaming live…");
+      }
       try {
-        return CodeArchitectEngine.callOpenAiStreamOnce(
+        String streamed = CodeArchitectEngine.callOpenAiStreamOnce(
           GeminiAccess.PROVIDER_GITHUB, ghToken, model, systemPrompt, userPrompt,
-          Math.max(512, Math.min(12000, maxTokens)), conn, cancel, connSink, observer);
+          safeMaxTokens, conn, cancel, connSink, observer);
+        String cleaned = AiAgent.stripReasoningTags(streamed).trim();
+        if (!cleaned.isEmpty() && cleaned.contains("<")) {
+          return streamed;
+        }
+        // Fallback: if SSE stream yielded empty/non-HTML (e.g. proxy or reasoning-only delta), retry once non-streaming
+        String nonStream = callGitHubModelOnce(ghToken, model, systemPrompt, userPrompt, safeMaxTokens, conn, connSink);
+        String nonStreamClean = AiAgent.stripReasoningTags(nonStream).trim();
+        if (!nonStreamClean.isEmpty() && nonStreamClean.contains("<")) {
+          if (observer != null) observer.onChunk(nonStreamClean, nonStreamClean);
+          return nonStreamClean;
+        }
+        lastErr = new GeminiAccess.Failure("GITHUB_EMPTY_HTML", 502, "GitHub model " + model + " returned empty code.");
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
-        if (!(f.status == 400 || f.status == 404 || f.status == 413 || f.status == 429 || f.status >= 500)) {
+        // If max_tokens or payload limit caused 400/413, try next candidate model immediately
+        if (f.status == 401 || f.status == 403) {
           throw f;
         }
       }
@@ -210,7 +234,7 @@ final class DualBrainRouter {
       .put("model", model)
       .put("messages", messages)
       .put("stream", false)
-      .put("max_tokens", Math.max(256, Math.min(12000, maxTokens)));
+      .put("max_tokens", Math.max(256, Math.min(4096, maxTokens)));
     // DeepSeek-R1 reasoning models ignore/dislike low temperature overrides; keep temperature on standard chat models
     if (!model.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
       req.put("temperature", 0.35);
@@ -243,7 +267,8 @@ final class DualBrainRouter {
       JSONArray choices = parsed.optJSONArray("choices");
       JSONObject choice = choices == null ? null : choices.optJSONObject(0);
       JSONObject message = choice == null ? null : choice.optJSONObject("message");
-      return message == null ? "" : AiAgent.stripReasoningTags(message.optString("content", ""));
+      String content = (message == null || message.isNull("content")) ? "" : message.optString("content", "");
+      return AiAgent.stripReasoningTags(content);
     } finally {
       if (connection != null) connection.disconnect();
       if (connSink != null) connSink.connection(null);

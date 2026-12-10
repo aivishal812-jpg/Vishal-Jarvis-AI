@@ -22,6 +22,11 @@ import { PRO_3D_INSPECTION_STUDIO_HTML } from './Pro3DInspectionStudio';
 import { ARCHITECT_MINDMAP_STUDIO_HTML } from './ArchitectMindMapStudio';
 import { OFFLINE_CAR_RACING_3D_STARTER } from './CarRacing3DStarter';
 import { REAL_3D_PBR_GLB_STUDIO_HTML } from './Real3DAssetStudio';
+import {
+  MOLECULE_3D_LAB_HTML,
+  FLUID_CIRCUIT_LAB_HTML,
+  EARTH_3D_FLIGHT_STUDIO_HTML,
+} from './ProInteractiveStudios';
 
 interface MemoryFact { id: string; text: string; at: number }
 interface VaultItem {
@@ -49,13 +54,16 @@ interface AppState {
     wakeWord?: boolean; wakeStatus?: string; busyMode?: boolean; busyAutoReply?: boolean; proactiveMode?: boolean;
     secureActions?: boolean; notificationAccess?: boolean; calendar?: boolean; homeCity?: string;
     fallbackModel?: string; reminders?: number; notes?: number; vaultCount?: number; imageAttached?: boolean;
-    hasGithubToken?: boolean; hasHfToken?: boolean; dualBrainMoa?: boolean; dualBrainFailover?: boolean;
+    hasGithubToken?: boolean; hasHfToken?: boolean; hasSketchfabToken?: boolean;
+    hasMeshyKey?: boolean; hasTripoKey?: boolean; hasRodinKey?: boolean;
+    hasStudio3dKey?: boolean; hasCesiumKey?: boolean; maxRefreshHz?: number;
+    dualBrainMoa?: boolean; dualBrainFailover?: boolean;
     dualBrainModel?: string; mem0ProfileCount?: number;
   };
 }
 interface Bridge {
   getState(): string; configure(json: string): void; checkConnection(json: string): void; chat(text: string, id: string): void;
-  startCodingJob?(title: string, spec: string, draft: string, mode: string): string; cancelCodingJob?(): void;
+  startCodingJob?(title: string, spec: string, draft: string, mode: string): string; retryCodingJob?(): string; cancelCodingJob?(): void;
   cancel(): void; startLive(id: string): void; endLive(): void; renewLive?(id: string): void; speak(text: string): void; stopSpeech(): void;
   startNativeCapture?(): string; stopNativeCapture?(): void; audioDiagnostics?(): string;
   clearHistory(): void; clearKey(): void; openSettings(): void; mobileAction(id: string, name: string, args: string): void;
@@ -71,8 +79,10 @@ interface Bridge {
   connectGitHubMcpPreset?(token: string): string;
   saveDualBrainSettings?(json: string): string; verifyDualBrain?(): void; clearDualBrainTokens?(): void;
   querySemanticMemory?(query: string): string; fetchReal3dAsset?(prompt: string, engine: string): void;
+  studio3dBridgeCall?(reqId: string, action: string, payloadJson: string): void;
+  launchNativeArSceneViewer?(glbUrl: string, title: string): void;
   setProactiveMode?(enabled: boolean): void;
-  requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; saveCanvasPng?(dataUrl: string, filename: string): void; shareTranscript(): void;
+  requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; saveCanvasPng?(dataUrl: string, filename: string): void; saveCanvasVideo?(dataUrl: string, filename: string): void; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
 }
 declare global {
@@ -84,7 +94,7 @@ declare global {
 }
 
 const bridge = window.MyraaNative;
-const fallbackState: AppState = { history: [], model: 'gemini-3.5-flash', provider: 'gemini', quality: 'low', language: 'bn-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
+const fallbackState: AppState = { history: [], model: 'gemini-2.5-flash', provider: 'gemini', quality: 'low', language: 'bn-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
 let state: AppState = bridge ? JSON.parse(bridge.getState()) : fallbackState;
 
 let orb: LiveCloudOrb | null = null;
@@ -367,10 +377,16 @@ app.innerHTML = `
         <option value="microsoft/Phi-4">GitHub · Microsoft Phi-4</option>
       </select></label>
       <label>Hugging Face Token (optional · TRELLIS / Hunyuan3D-2)<input id="hf-token-input" type="password" autocomplete="off" placeholder="hf_… (optional for cloud AI-to-3D)"></label>
+      <label>Sketchfab API Token (optional · direct .GLB download; Search is Free)<input id="sketchfab-token-input" type="password" autocomplete="off" placeholder="Sketchfab token (optional)"></label>
+      <label>Meshy AI Key (optional · 4K PBR Text-to-3D)<input id="meshy-key-input" type="password" autocomplete="off" placeholder="msy_… (optional)"></label>
+      <label>Tripo3D Key (optional · Fast Mobile .GLB)<input id="tripo-key-input" type="password" autocomplete="off" placeholder="tsk_… (optional)"></label>
+      <label>Rodin / Hyper3D Key (optional)<input id="rodin-key-input" type="password" autocomplete="off" placeholder="Hyper3D Rodin key (optional)"></label>
+      <label>3D AI Studio Key (optional · Hunyuan / Trellis Hub)<input id="studio3d-key-input" type="password" autocomplete="off" placeholder="3D AI Studio key (optional)"></label>
+      <label>Cesium / Google 3D Tiles Key (optional)<input id="cesium-key-input" type="password" autocomplete="off" placeholder="Optional for Photorealistic 3D Earth Tiles"></label>
       <label class="check"><input id="dual-brain-moa" type="checkbox" checked> Dual-Brain MoA (Brain #2 reviews &amp; upgrades games/code/reasoning)</label>
       <label class="check"><input id="dual-brain-failover" type="checkbox" checked> Smart RouteLLM Failover (auto-switch to GitHub Models on quota/error)</label>
       <div class="button-row">
-        <button type="button" id="dual-brain-save" class="primary">Save Pipeline</button>
+        <button type="button" id="dual-brain-save" class="primary">Save Pipeline &amp; 3D Keys</button>
         <button type="button" id="dual-brain-verify">Verify GitHub Brain</button>
         <button type="button" id="dual-brain-clear" class="danger">Clear</button>
       </div>
@@ -450,7 +466,10 @@ app.innerHTML = `
     <form method="dialog" class="dialog-heading"><h2>Jarvis Pro Studio</h2><button aria-label="Close studio" value="close">${ICONS.close}</button></form>
     <p class="muted">60 FPS High-Graphics 3D Games, Real .GLB PBR Studio, Rapier Physics, Tone.js Music, Pyodide Python, Diagrams, KaTeX &amp; 3D Maps.</p>
     <div class="studio-quick-grid">
-      <button type="button" id="studio-open-real3d" class="studio-quick-btn" style="grid-column:span 2"><strong>💎 Real 3D PBR &amp; .GLB Studio</strong><small>Khronos Real .GLB Models · Gaussian Splat (.PLY) · Local Loader &amp; 60 FPS PBR</small></button>
+      <button type="button" id="studio-open-real3d" class="studio-quick-btn" style="grid-column:span 2"><strong>💎 Ultra 60–120Hz 3D Showroom · AR &amp; Video</strong><small>Urus (4 Doors, Bonnet V8, Backdoor) · Eiffel Tower · Sketchfab · Meshy/Tripo/Rodin · Babylon WebGPU · AR Vision · 60fps Rec</small></button>
+      <button type="button" id="studio-open-earth3d" class="studio-quick-btn" style="grid-column:span 2"><strong>🌍 3D Earth &amp; Landmark Drone Flight</strong><small>60–120Hz Flyover · Paris Eiffel, Kolkata Howrah, Taj Mahal, NYC, Giza &amp; Day/Sunset/Night</small></button>
+      <button type="button" id="studio-open-molecule" class="studio-quick-btn"><strong>🧬 3D Molecule Lab</strong><small>Live PubChem 3D &amp; DNA</small></button>
+      <button type="button" id="studio-open-fluid" class="studio-quick-btn"><strong>🌊 Fluid &amp; Circuit</strong><small>GPU Fluid + Live Ohm Lab</small></button>
       <button type="button" id="studio-open-architect" class="studio-quick-btn" style="grid-column:span 2"><strong>🧠 Principal Architect Studio</strong><small>7-Branch Engineering Mind Map · Blueprint Builder, Live Auditor &amp; 1-Tap AI Build</small></button>
       <button type="button" id="studio-open-inspector3d" class="studio-quick-btn" style="grid-column:span 2"><strong>🏎️ Pro 360° 3D Inspection Studio</strong><small>PBR Hypercar · Exploded View, Slicer, GLB Loader &amp; HD PNG</small></button>
       <button type="button" id="studio-open-car3d" class="studio-quick-btn" style="grid-column:span 2"><strong>🏁 3D Car Racing · Turbo Apex</strong><small>60 FPS · 4-Wheel Highway Racer, Traffic, Coins &amp; Nitro</small></button>
@@ -461,7 +480,7 @@ app.innerHTML = `
       <button type="button" id="studio-open-python" class="studio-quick-btn"><strong>🐍 Python Lab</strong><small>Live Pyodide Python 3</small></button>
       <button type="button" id="studio-open-diagram" class="studio-quick-btn"><strong>🗺️ Mermaid Diagrams</strong><small>Flowcharts &amp; mind-maps</small></button>
       <button type="button" id="studio-open-math" class="studio-quick-btn"><strong>∑ KaTeX Math</strong><small>Print-quality LaTeX</small></button>
-      <button type="button" id="studio-open-map" class="studio-quick-btn"><strong>🌍 3D Vector Map</strong><small>MapLibre Native 3D</small></button>
+      <button type="button" id="studio-open-map" class="studio-quick-btn"><strong>🗺️ 3D Vector Map</strong><small>MapLibre Native 3D</small></button>
       <button type="button" id="studio-open-graph" class="studio-quick-btn"><strong>📈 Math Grapher</strong><small>Plot, pan &amp; slope f'(x)</small></button>
       <button type="button" id="studio-open-web" class="studio-quick-btn"><strong>🌐 Web Sandbox</strong><small>Live HTML/CSS/JS editor</small></button>
     </div>
@@ -770,9 +789,19 @@ function refreshSettings() {
   el<HTMLSelectElement>('dual-brain-model').value = state.pro?.dualBrainModel || 'openai/gpt-4o';
   el<HTMLInputElement>('dual-brain-moa').checked = state.pro?.dualBrainMoa !== false;
   el<HTMLInputElement>('dual-brain-failover').checked = state.pro?.dualBrainFailover !== false;
+  const cloud3dReady = [
+    state.pro?.hasHfToken ? 'HF 3D ✓' : '',
+    state.pro?.hasSketchfabToken ? 'Sketchfab ✓' : '',
+    state.pro?.hasMeshyKey ? 'Meshy ✓' : '',
+    state.pro?.hasTripoKey ? 'Tripo3D ✓' : '',
+    state.pro?.hasRodinKey ? 'Rodin ✓' : '',
+    state.pro?.hasStudio3dKey ? '3D AI Studio ✓' : '',
+    state.pro?.hasCesiumKey ? 'Cesium 3D ✓' : ''
+  ].filter(Boolean).join(' · ');
+  const hzNote = state.pro?.maxRefreshHz ? ` · Display ${state.pro.maxRefreshHz}Hz` : '';
   el('dual-brain-status').textContent = ghReady
-    ? `GitHub Models Brain #2 connected ✓ (${state.pro?.dualBrainModel || 'openai/gpt-4o'})${state.pro?.hasHfToken ? ' · Hugging Face 3D ✓' : ''}`
-    : 'Not connected yet. Paste a free GitHub PAT (ghp_… / github_pat_…) to activate Dual-Brain MoA.';
+    ? `GitHub Models Brain #2 ✓ (${state.pro?.dualBrainModel || 'openai/gpt-4o'})${cloud3dReady ? ' · ' + cloud3dReady : ''}${hzNote}`
+    : (cloud3dReady ? `3D Cloud Keys active: ${cloud3dReady}${hzNote}` : `Paste optional GitHub PAT or 3D Studio API keys (Sketchfab Search, PubChem 3D & Showrooms work free without keys!)${hzNote}`);
   el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · com.myraa.mobile`.trim();
   refreshKeyStatus();
   renderMemory();
@@ -1312,6 +1341,10 @@ window.MyraaEvents = event => {
     }
     return;
   }
+  if (event.type === 'studio-3d-response') {
+    canvasHud?.deliver3dBridgeResult(String(event.reqId || ''), event.result || {});
+    return;
+  }
   if (event.type === 'code-stream') {
     const phase = String(event.phase || '');
     const jobId = String(event.jobId || '');
@@ -1662,10 +1695,16 @@ el('mcp-preset-blender').onclick = () => {
   el('mcp-status').textContent = 'Blender MCP preset filled — replace with your HTTPS tunnel URL and tap Save.';
 };
 el('dual-brain-save').onclick = () => {
-  if (!bridge?.saveDualBrainSettings) { el('dual-brain-status').textContent = 'Dual-Brain Pipeline runs inside the Android app.'; return; }
+  if (!bridge?.saveDualBrainSettings) { el('dual-brain-status').textContent = 'Dual-Brain & 3D Pipeline runs inside the Android app.'; return; }
   const payload = {
     githubToken: el<HTMLInputElement>('gh-token-input').value.trim(),
     hfToken: el<HTMLInputElement>('hf-token-input').value.trim(),
+    sketchfabToken: el<HTMLInputElement>('sketchfab-token-input').value.trim(),
+    meshyKey: el<HTMLInputElement>('meshy-key-input').value.trim(),
+    tripoKey: el<HTMLInputElement>('tripo-key-input').value.trim(),
+    rodinKey: el<HTMLInputElement>('rodin-key-input').value.trim(),
+    studio3dKey: el<HTMLInputElement>('studio3d-key-input').value.trim(),
+    cesiumKey: el<HTMLInputElement>('cesium-key-input').value.trim(),
     dualBrainModel: el<HTMLSelectElement>('dual-brain-model').value,
     dualBrainMoa: el<HTMLInputElement>('dual-brain-moa').checked,
     dualBrainFailover: el<HTMLInputElement>('dual-brain-failover').checked,
@@ -1674,12 +1713,12 @@ el('dual-brain-save').onclick = () => {
     const res = JSON.parse(bridge.saveDualBrainSettings(JSON.stringify(payload)) || '{}');
     if (res.message) el('dual-brain-status').textContent = String(res.message);
     if (res.ok) {
-      el<HTMLInputElement>('gh-token-input').value = '';
-      el<HTMLInputElement>('hf-token-input').value = '';
+      ['gh-token-input', 'hf-token-input', 'sketchfab-token-input', 'meshy-key-input', 'tripo-key-input', 'rodin-key-input', 'studio3d-key-input', 'cesium-key-input']
+        .forEach(id => { el<HTMLInputElement>(id).value = ''; });
       vibe([10, 28, 10]);
     }
   } catch {
-    el('dual-brain-status').textContent = 'Could not save Dual-Brain settings.';
+    el('dual-brain-status').textContent = 'Could not save Dual-Brain & 3D keys.';
   }
 };
 el('dual-brain-verify').onclick = () => {
@@ -1689,8 +1728,8 @@ el('dual-brain-verify').onclick = () => {
 };
 el('dual-brain-clear').onclick = () => {
   bridge?.clearDualBrainTokens?.();
-  el<HTMLInputElement>('gh-token-input').value = '';
-  el<HTMLInputElement>('hf-token-input').value = '';
+  ['gh-token-input', 'hf-token-input', 'sketchfab-token-input', 'meshy-key-input', 'tripo-key-input', 'rodin-key-input', 'studio3d-key-input', 'cesium-key-input']
+    .forEach(id => { el<HTMLInputElement>(id).value = ''; });
 };
 function runSemanticSearch() {
   const q = el<HTMLInputElement>('semantic-search-input').value.trim();
@@ -1729,7 +1768,22 @@ el<HTMLInputElement>('semantic-search-input').addEventListener('keydown', event 
 el('studio-open-real3d').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
   const url = bridge?.stageCanvasHtml?.(REAL_3D_PBR_GLB_STUDIO_HTML) || '';
-  canvasHud?.open({ kind: 'html', title: 'Real 3D PBR · .GLB & Splat Studio', content: REAL_3D_PBR_GLB_STUDIO_HTML, previewUrl: url || undefined });
+  canvasHud?.open({ kind: 'html', title: 'Ultra 60–120Hz 3D Showroom · AR & Video', content: REAL_3D_PBR_GLB_STUDIO_HTML, previewUrl: url || undefined });
+};
+el('studio-open-earth3d').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(EARTH_3D_FLIGHT_STUDIO_HTML) || '';
+  canvasHud?.open({ kind: 'html', title: '3D Earth & Landmark Drone Flight', content: EARTH_3D_FLIGHT_STUDIO_HTML, previewUrl: url || undefined });
+};
+el('studio-open-molecule').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(MOLECULE_3D_LAB_HTML) || '';
+  canvasHud?.open({ kind: 'html', title: 'Live 3D Science & Molecule Lab', content: MOLECULE_3D_LAB_HTML, previewUrl: url || undefined });
+};
+el('studio-open-fluid').onclick = () => {
+  el<HTMLDialogElement>('studio-dialog').close();
+  const url = bridge?.stageCanvasHtml?.(FLUID_CIRCUIT_LAB_HTML) || '';
+  canvasHud?.open({ kind: 'html', title: 'GPU Fluid & Live Circuit Lab', content: FLUID_CIRCUIT_LAB_HTML, previewUrl: url || undefined });
 };
 el('studio-open-architect').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
@@ -2059,6 +2113,18 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
     if (bridge?.saveCanvasPng) bridge.saveCanvasPng(dataUrl, filename);
     else toast('Screenshot saved.', 1800);
   },
+  onSaveVideo: (dataUrl, filename) => {
+    if (bridge?.saveCanvasVideo) bridge.saveCanvasVideo(dataUrl, filename);
+    else toast('Video saved.', 1800);
+  },
+  onLaunchAr: (glbUrl, title) => {
+    if (bridge?.launchNativeArSceneViewer) bridge.launchNativeArSceneViewer(glbUrl, title);
+    else toast('Native AR Scene Viewer runs inside the Android app.', 2200);
+  },
+  onStudio3dBridge: (reqId, action, payload) => {
+    if (bridge?.studio3dBridgeCall) bridge.studio3dBridgeCall(reqId, action, JSON.stringify(payload || {}));
+    else canvasHud?.deliver3dBridgeResult(reqId, { ok: false, message: '3D Cloud Bridge runs inside the Android app.' });
+  },
   onProjectsChanged: () => renderStudioVault(),
   onOpenChange: open => {
     const bar = document.getElementById('live-code-bar');
@@ -2076,6 +2142,9 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
   },
   onCancelCoding: () => {
     bridge?.cancelCodingJob?.();
+  },
+  onRetryCoding: () => {
+    bridge?.retryCodingJob?.();
   },
   onTalkWhileCoding: () => {
     // Keep Live Coding running in parallel while switching right back to Jarvis Voice!

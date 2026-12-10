@@ -39,7 +39,7 @@ final class AiAgent {
   private static final Pattern CODING_REQUEST = Pattern.compile(
     "(?iu)(\\b(code|coding|program|programming|script|algorithm|function|class|method|html|css|javascript|typescript|python|pyodide|java|kotlin|c\\+\\+|cpp|csharp|sql|react|nodejs|api|debug|refactor|fix\\s+bug|syntax|website|web\\s*app|webpage|landing\\s*page|portfolio|dashboard|study\\s+dashboard|kanban|tracker|planner|architect|architecture|blueprint|full[- ]?stack|system\\s+design|mind\\s*map|game|3d|360|threejs|three\\.js|rapier|webgl|canvas|animation|simulation|shader|tonejs|tone\\.js|synth|synthesizer|sequencer|beat\\s*maker|mermaid|flowchart|mindmap|diagram|katex|latex|glb|gltf|blender|exploded\\s*view|cross[- ]?section|slicer|hypercar|sports\\s*car|photorealistic|inspection\\s*studio|calculator\\s+app|todo\\s+app|notes\\s+app|ecommerce|ui\\s+design|frontend|backend|build\\s+(?:a|an|me)|create\\s+(?:a|an|me)\\s+(?:website|site|app|game|3d|model|page|tool|dashboard|tracker|planner|diagram|flowchart|synth|beat))\\b|কোড|কোডিং|প্রোগ্রাম|প্রোগ্রামিং|স্ক্রিপ্ট|অ্যালগরিদম|এইচটিএমএল|পাইথন|জাভাস্ক্রিপ্ট|ওয়েবসাইট|ওয়েবসাইট|ওয়েব\\s*অ্যাপ|ওয়েব\\s*অ্যাপ|ড্যাশবোর্ড|আর্কিটেকচার|ব্লুপ্রিন্ট|ট্র্যাকার|প্ল্যানার|গেম|থ্রিডি|থ্রি-ডি|৩ডি|মডেল|ডায়াগ্রাম|ডায়াগ্রাম|ফ্লোচার্ট|সিন্থ|বিট\\s*মেকার|অ্যাপ\\s+বানা|অ্যাপ\\s+তৈরি|কোড\\s+লিখ|कोड|कोडिंग|प्रोग्राम|वेबसाइट|डैशबोर्ड|गेम|3डी)");
   private static final Pattern MODEL_3D_STUDIO_REQUEST = Pattern.compile(
-    "(?iu)(\\b(3d\\s+model|360\\s*(?:deg|°|degree)?\\s*(?:inspect|studio|viewer|model)?|exploded\\s+view|cross[- ]?section\\s+slicer|inspection\\s+studio|photorealistic\\s+3d|industrial\\s+3d|hypercar|sports\\s*car\\s+3d|3d\\s+(?:car|watch|drone|camera|robot|jet|aircraft|bike|phone|laptop|shoe|helmet|spaceship|engine|product|showcase|viewer)|glb|gltf|wireframe\\s+overlay|raycaster\\s+inspector)\\b|(?:থ্রিডি|৩ডি|3d)\\s*(?:মডেল|গাড়ি|কার|ঘড়ি|ড্রোন|রোবট|জেট|স্টুডিও|শোকেস|ইনস্পেকশন))");
+    "(?iu)(\\b(3d\\s+(?:[a-z0-9_-]+\\s+){0,3}(?:model|car|suv|supercar|hypercar|vehicle|tower|landmark|scenery|showroom|viewer|studio|watch|drone|camera|robot|jet|aircraft|bike|phone|laptop|shoe|helmet|spaceship|engine|product|showcase|molecule)|360\\s*(?:deg|°|degree)?\\s*(?:inspect|studio|viewer|model|view)?|exploded\\s+view|cross[- ]?section\\s+slicer|inspection\\s+studio|photorealistic\\s+3d|industrial\\s+3d|hypercar|sports\\s*car\\s+3d|lamborghini|urus|eiffel\\s*tower|taj\\s*mahal|sketchfab|babylon\\.?js|glb|gltf|wireframe\\s+overlay|raycaster\\s+inspector)\\b|(?:থ্রিডি|৩ডি|3d)\\s*(?:মডেল|গাড়ি|গাড়ি|কার|ঘড়ি|ড্রোন|রোবট|জেট|স্টুডিও|শোকেস|শোরুম|ইনস্পেকশন|রেন্ডার)|আইফেল\\s*টাওয়ার|আইফেল\\s*টাওয়ার|তাজমহল)");
   private static final Pattern WRITING_REQUEST = Pattern.compile(
     "(?iu)(\\b(essay|article|paragraph|letter|application|email|gmail|mail|speech|story|biography|bio|report|detailed|compose|draft|write\\s+(?:a|an|me|about|on|for)|summary|summarize)\\b|রচনা|প্রবন্ধ|অনুচ্ছেদ|চিঠি|আবেদন|ইমেইল|ইমেল|জিমেইল|মেল|বিস্তারিত|ডিটেইলস|লিখে\\s+(?:দাও|পাঠাও|পাঠিয়ে|দিন)|লিখে\\s+দে|লেখো|লিখুন|নিবন্ধ|বক্তৃতা|গল্প|জীবনী|निबंध|पत्र|ईमेल|विस्तार|लिखो|लिखकर)");
   private static final Pattern THINK_BLOCK = Pattern.compile("(?is)<think>.*?</think>");
@@ -154,11 +154,15 @@ final class AiAgent {
       key = CredentialVault.readGithubToken(prefs);
       prefs.edit().putString("model", JarvisPrefs.dualBrainModel(app)).putString("provider", GeminiAccess.PROVIDER_GITHUB).apply();
     }
-    String model = prefs.getString("model", "gemini-3.5-flash").trim();
+    String model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim();
+    if ("gemini-3.5-flash".equalsIgnoreCase(model)) {
+      model = GeminiAccess.DEFAULT_GEMINI_MODEL;
+      prefs.edit().putString("model", model).apply();
+    }
     String provider = GeminiAccess.detectProvider(key, model);
     if (!GeminiAccess.isProviderModelMatch(provider, model)) {
       if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
-        model = "gemini-3.5-flash";
+        model = GeminiAccess.DEFAULT_GEMINI_MODEL;
       } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
         model = JarvisPrefs.dualBrainModel(app);
       } else {

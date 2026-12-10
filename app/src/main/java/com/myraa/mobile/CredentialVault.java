@@ -55,6 +55,42 @@ final class CredentialVault {
   static boolean hasHfToken(SharedPreferences prefs) {
     return prefs != null && prefs.contains("hfTokenCipher") && prefs.contains("hfTokenIv");
   }
+  static void write3dKey(SharedPreferences.Editor editor, String provider, String value) throws Exception {
+    String p = sanitizeKeyName(provider);
+    if (p.isEmpty()) return;
+    String ck = "k3d_" + p + "_c";
+    String ik = "k3d_" + p + "_iv";
+    if (value == null || value.trim().isEmpty()) {
+      editor.remove(ck).remove(ik);
+      return;
+    }
+    writeNamed(editor, ck, ik, value.trim());
+  }
+  static String read3dKey(SharedPreferences prefs, String provider) {
+    String p = sanitizeKeyName(provider);
+    if (p.isEmpty()) return "";
+    try { return readNamed(prefs, "k3d_" + p + "_c", "k3d_" + p + "_iv"); } catch (Exception e) { return ""; }
+  }
+  static boolean has3dKey(SharedPreferences prefs, String provider) {
+    String p = sanitizeKeyName(provider);
+    if (p.isEmpty() || prefs == null) return false;
+    return prefs.contains("k3d_" + p + "_c") && prefs.contains("k3d_" + p + "_iv");
+  }
+  static void clearAll3dKeys(SharedPreferences.Editor editor) {
+    String[] providers = new String[] { "sketchfab", "meshy", "tripo", "rodin", "studio3d", "cesium" };
+    for (String p : providers) {
+      editor.remove("k3d_" + p + "_c").remove("k3d_" + p + "_iv");
+    }
+  }
+  private static String sanitizeKeyName(String provider) {
+    if (provider == null) return "";
+    String clean = provider.trim().toLowerCase(java.util.Locale.ROOT);
+    if (clean.equals("sketchfab") || clean.equals("meshy") || clean.equals("tripo")
+        || clean.equals("rodin") || clean.equals("studio3d") || clean.equals("cesium")) {
+      return clean;
+    }
+    return "";
+  }
   private static void writeNamed(SharedPreferences.Editor editor, String cipherKey, String ivKey, String value) throws Exception {
     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
     cipher.init(Cipher.ENCRYPT_MODE, key());

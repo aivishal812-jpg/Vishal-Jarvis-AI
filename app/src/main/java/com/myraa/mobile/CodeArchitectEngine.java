@@ -106,13 +106,17 @@ final class CodeArchitectEngine {
     if (key.isEmpty() && !hasGhBrain) {
       throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini, Grok, Groq API key or GitHub Models PAT in Settings.");
     }
-    String model = prefs.getString("model", "gemini-3.5-flash").trim();
+    String model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim();
+    if ("gemini-3.5-flash".equalsIgnoreCase(model)) {
+      model = GeminiAccess.DEFAULT_GEMINI_MODEL;
+      prefs.edit().putString("model", model).apply();
+    }
     String provider = GeminiAccess.detectProvider(key, model);
     if (!key.isEmpty() && !GeminiAccess.isProviderModelMatch(provider, model)) {
       if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
-        model = "gemini-3.5-flash";
+        model = GeminiAccess.DEFAULT_GEMINI_MODEL;
       } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
-        model = GeminiAccess.PREFERRED_GITHUB_MODELS[0];
+        model = JarvisPrefs.dualBrainModel(app);
       } else {
         try {
           GeminiAccess.VerificationResult detected = new GeminiAccess(conn::open)
@@ -161,22 +165,34 @@ final class CodeArchitectEngine {
 
     String raw = "";
     boolean usedSecondaryAsPrimary = false;
+    Exception lastFailure = null;
     int fastThinkingBudget = isFix ? 512 : 1024;
     if (!key.isEmpty()) {
       try {
         raw = generateRawStream(provider, key, model, systemPrompt, userMsg.toString(), fastThinkingBudget, conn, cancel, connSink, app, observer);
+        String probe = extractHtmlDocument(raw);
+        if (probe.isEmpty() || !probe.toLowerCase(Locale.ROOT).contains("<")) {
+          throw new GeminiAccess.Failure("EMPTY_HTML_STREAM", 502, "Primary model returned empty HTML.");
+        }
       } catch (Exception primaryErr) {
         if (primaryErr instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw primaryErr;
+        lastFailure = primaryErr;
         if (hasGhBrain && JarvisPrefs.dualBrainFailover(app)) {
           if (observer != null) observer.onStatus("failover", "Primary busy — switching to GitHub Models live stream…");
-          raw = DualBrainRouter.callSecondaryBrainStream(app, systemPrompt, userMsg.toString(), 10000, conn, cancel, connSink, observer);
-          usedSecondaryAsPrimary = true;
+          try {
+            raw = DualBrainRouter.callSecondaryBrainStream(app, systemPrompt, userMsg.toString(), 4096, conn, cancel, connSink, observer);
+            usedSecondaryAsPrimary = true;
+          } catch (Exception secondaryErr) {
+            if (secondaryErr instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw secondaryErr;
+            lastFailure = secondaryErr;
+            throw secondaryErr;
+          }
         } else {
           throw primaryErr;
         }
       }
     } else {
-      raw = DualBrainRouter.callSecondaryBrainStream(app, systemPrompt, userMsg.toString(), 10000, conn, cancel, connSink, observer);
+      raw = DualBrainRouter.callSecondaryBrainStream(app, systemPrompt, userMsg.toString(), 4096, conn, cancel, connSink, observer);
       usedSecondaryAsPrimary = true;
     }
 
@@ -220,6 +236,7 @@ final class CodeArchitectEngine {
     }
 
     if (html.isEmpty() || !html.toLowerCase(Locale.ROOT).contains("<")) {
+      if (lastFailure instanceof GeminiAccess.Failure) throw lastFailure;
       throw new GeminiAccess.Failure("EMPTY_HTML", 200, "Could not generate a complete HTML preview. Please retry.");
     }
     return html;
@@ -277,11 +294,13 @@ final class CodeArchitectEngine {
 
     if (is3dStudio) {
       return "You are a Principal WebGL/Three.js Industrial 3D Designer. Output ONLY one complete, self-contained HTML5 document (`<!doctype html>...</html>`).\n"
-        + "- Use `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` (`window.THREE`, `THREE.OrbitControls`, `THREE.RoomEnvironment`, `THREE.GLTFLoader`, `THREE.DRACOLoader`).\n"
-        + "- NEVER build a single box or incomplete shell! Decompose the 3D subject into rich, symmetrical, multi-part `THREE.Group` assemblies resting flush on `y = 0` (e.g., a car MUST have 4 detailed wheels with tires, multi-spoke rims & red brake calipers, lower chassis, sculpted body, tinted glass canopy, interior seats/dashboard, LED headlights & taillights, diffuser & spoiler; a watch MUST have case, bezel, dial, hands, crown, glass crystal, strap).\n"
-        + "- Lighting: `ACESFilmicToneMapping`, `PMREMGenerator` + `new THREE.RoomEnvironment()` IBL, bright 3-point lighting + shadow-catcher ground + toggleable scale grid.\n"
-        + "- Controls: Smooth damped `OrbitControls`, camera presets (`Hero`, `Front`, `Side`, `Top`, `Reset`), Auto-Spin toggle, Exploded View slider (`0–100%`), Color Swatches + Finish (`Metallic`, `Matte`, `Chrome`), Raycaster Part Inspector tooltip, and 1-Click HD PNG Screenshot (`window.parent.postMessage({type:'jarvis-canvas-screenshot', dataUrl, filename}, '*')`).\n"
-        + "- Zero external image URLs (use procedural Canvas textures), zero TODOs, clean resize handler, mobile-friendly collapsible glassmorphic HUD.";
+        + "- Use `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` (`window.THREE`, `THREE.OrbitControls`, `THREE.RoomEnvironment`, `THREE.GLTFLoader`, `THREE.DRACOLoader`). Target buttery-smooth 60–120Hz (`powerPreference:'high-performance'`, clamped `dt`, `setPixelRatio(Math.min(devicePixelRatio, 2))`).\n"
+        + "- NEVER build a single box or incomplete shell! Decompose ANY 3D subject into rich, symmetrical, multi-part `THREE.Group` assemblies resting flush on `y = 0`:\n"
+        + "  * CARS / SUVs / VEHICLES: MUST include sculpted body, 4 detailed wheels (tires, multi-spoke rims, brake rotors & colored calipers), full interior (4 seats, dashboard, steering wheel), V8 engine bay, LED headlights/taillights, AND REAL HINGED ANIMATION BUTTONS to smoothly open/close ALL 4 DOORS (FL/FR/RL/RR + Open All), FRONT BONNET/HOOD, and REAR BACKDOOR/TRUNK!\n"
+        + "  * LANDMARKS / ARCHITECTURE (e.g. Eiffel Tower, Taj Mahal, Bridges, Buildings): MUST include realistic multi-tier architectural structure PLUS matching 360° scenery (stone plaza/courtyard, reflective water pool, trees, glowing streetlamps, and procedural sunset/city skyline skybox!).\n"
+        + "- Photorealistic Lighting: `ACESFilmicToneMapping`, procedural 360° equirectangular sky/plaza Canvas texture fed into `PMREMGenerator` for authentic clearcoat reflections, soft PCF shadows, and selectable scenery presets (`City Plaza`, `Golden Sunset`, `Showroom`, `Night`).\n"
+        + "- Controls: Smooth damped 360° `OrbitControls`, camera presets (`360° Ext`, `Interior`, `Close-Up`, `Reset`), Auto-Spin toggle, Exploded X-Ray slider (`0–100%`), Color Swatches, 1-Click HD PNG (`window.parent.postMessage({type:'jarvis-canvas-screenshot', dataUrl, filename}, '*')`), and 60 FPS 360° Video Rec (`window.parent.postMessage({type:'jarvis-canvas-video', dataUrl, filename}, '*')`).\n"
+        + "- Zero external broken image URLs, zero TODOs, clean resize handler, mobile-friendly collapsible glassmorphic HUD.";
     }
 
     return "You are a Principal Full-Stack Software Architect and UI/UX Craftsperson. Output ONLY one complete, production-grade single-file HTML5 + CSS3 + ES6 document (`<!doctype html>...</html>`).\n"
@@ -320,17 +339,60 @@ final class CodeArchitectEngine {
       String userPrompt, int thinkingBudget, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink,
       Context app, StreamObserver observer) throws Exception {
     if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
-      try {
-        return callGeminiStream(key, model, systemPrompt, userPrompt, thinkingBudget, conn, cancel, connSink, observer);
-      } catch (GeminiAccess.Failure f) {
-        String fallback = JarvisPrefs.fallbackModel(app);
-        if (!fallback.isEmpty() && !fallback.equals(model) && GeminiAccess.isProviderModelMatch(provider, fallback)
-            && (f.status == 404 || f.status == 429 || f.status >= 500)) {
-          if (observer != null) observer.onStatus("failover", "Switching to backup Gemini model (" + fallback + ")…");
-          return callGeminiStream(key, fallback, systemPrompt, userPrompt, thinkingBudget, conn, cancel, connSink, observer);
-        }
-        throw f;
+      List<String> candidates = new java.util.ArrayList<>();
+      if (model != null && !model.trim().isEmpty()) candidates.add(model.trim());
+      String configuredFallback = JarvisPrefs.fallbackModel(app);
+      if (!configuredFallback.isEmpty() && GeminiAccess.isProviderModelMatch(provider, configuredFallback)
+          && !candidates.contains(configuredFallback)) {
+        candidates.add(configuredFallback);
       }
+      for (String pref : GeminiAccess.geminiFallbackCandidates(model)) {
+        if (!candidates.contains(pref)) candidates.add(pref);
+      }
+
+      GeminiAccess.Failure lastErr = null;
+      boolean saw404 = false;
+      for (int i = 0; i < candidates.size(); i++) {
+        if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+        String candidate = candidates.get(i);
+        if (i > 0 && observer != null) {
+          observer.onStatus("failover", "Switching to available Gemini model (" + candidate + ")…");
+        }
+        try {
+          String res = callGeminiStream(key, candidate, systemPrompt, userPrompt, thinkingBudget, conn, cancel, connSink, observer);
+          if (res != null && !res.trim().isEmpty() && res.contains("<")) {
+            if (i > 0 && saw404 && app != null) {
+              JarvisPrefs.get(app).edit().putString("model", candidate).apply();
+            }
+            return res;
+          }
+          lastErr = new GeminiAccess.Failure("EMPTY_STREAM", 502, "Gemini model " + candidate + " returned empty code.");
+        } catch (GeminiAccess.Failure f) {
+          lastErr = f;
+          if (f.status == 404) saw404 = true;
+          if (!(f.status == 400 || f.status == 404 || f.status == 429 || f.status >= 500)) {
+            throw f;
+          }
+        }
+      }
+
+      // Dynamic model discovery if all known Gemini IDs returned 404 for this key
+      if (saw404 && (cancel == null || !cancel.cancelled())) {
+        try {
+          if (observer != null) observer.onStatus("failover", "Auto-detecting live Gemini model for your API key…");
+          GeminiAccess.VerificationResult detected = new GeminiAccess(conn::open)
+            .verifyAndDetectModel(key, "", connSink::connection);
+          if (detected != null && detected.model != null && !detected.model.isEmpty()
+              && !candidates.contains(detected.model)) {
+            if (app != null) {
+              JarvisPrefs.get(app).edit().putString("model", detected.model).putString("provider", detected.provider).apply();
+            }
+            return callGeminiStream(key, detected.model, systemPrompt, userPrompt, thinkingBudget, conn, cancel, connSink, observer);
+          }
+        } catch (Exception ignored) { }
+      }
+      if (lastErr != null) throw lastErr;
+      throw new GeminiAccess.Failure("EMPTY_STREAM", 502, "Could not generate HTML from Gemini.");
     }
     return callOpenAiStream(provider, key, model, systemPrompt, userPrompt, conn, cancel, connSink, observer);
   }
@@ -338,15 +400,62 @@ final class CodeArchitectEngine {
   private static String callGeminiStream(String key, String model, String systemPrompt, String userPrompt,
       int thinkingBudget, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     String low = model == null ? "" : model.toLowerCase(Locale.ROOT);
-    boolean tryThinking = thinkingBudget > 0 && (low.contains("flash") || low.contains("2.5") || low.contains("3."));
+    boolean tryThinking = thinkingBudget > 0 && (low.contains("2.5") || low.contains("3."));
     try {
-      return callGeminiStreamOnce(key, model, systemPrompt, userPrompt, tryThinking ? thinkingBudget : -1, conn, cancel, connSink, observer);
+      String out = callGeminiStreamOnce(key, model, systemPrompt, userPrompt, tryThinking ? thinkingBudget : -1, conn, cancel, connSink, observer);
+      // If thinking tokens consumed the whole stream with no HTML, retry once without thinkingBudget!
+      if (tryThinking && (out == null || !out.contains("<"))) {
+        return callGeminiStreamOnce(key, model, systemPrompt, userPrompt, 0, conn, cancel, connSink, observer);
+      }
+      return out;
     } catch (GeminiAccess.Failure f) {
       if (tryThinking && f.status == 400) {
         return callGeminiStreamOnce(key, model, systemPrompt, userPrompt, -1, conn, cancel, connSink, observer);
       }
       throw f;
     }
+  }
+
+  static String safeJsonString(JSONObject obj, String key) {
+    if (obj == null || key == null || obj.isNull(key)) return "";
+    String v = obj.optString(key, "");
+    return v == null ? "" : v;
+  }
+
+  /** Extracts text from a Gemini JSON candidate chunk (works for both SSE frames and plain JSON responses). */
+  static String extractGeminiChunkText(JSONObject parsed) {
+    if (parsed == null) return "";
+    StringBuilder sb = new StringBuilder();
+    JSONArray cands = parsed.optJSONArray("candidates");
+    JSONObject cand = cands == null ? null : cands.optJSONObject(0);
+    JSONObject content = cand == null ? null : cand.optJSONObject("content");
+    JSONArray parts = content == null ? null : content.optJSONArray("parts");
+    if (parts != null) {
+      for (int i = 0; i < parts.length(); i++) {
+        JSONObject p = parts.optJSONObject(i);
+        if (p == null || p.optBoolean("thought", false)) continue;
+        String chunk = safeJsonString(p, "text");
+        if (!chunk.isEmpty()) sb.append(chunk);
+      }
+    }
+    return sb.toString();
+  }
+
+  /** Extracts text from an OpenAI-compatible SSE delta or full non-SSE chat completion object. */
+  static String extractOpenAiChunkText(JSONObject parsed) {
+    if (parsed == null) return "";
+    JSONArray choices = parsed.optJSONArray("choices");
+    JSONObject choice = choices == null ? null : choices.optJSONObject(0);
+    if (choice == null) return "";
+    JSONObject delta = choice.optJSONObject("delta");
+    if (delta != null) {
+      return safeJsonString(delta, "content");
+    }
+    JSONObject msg = choice.optJSONObject("message");
+    if (msg != null) {
+      return safeJsonString(msg, "content");
+    }
+    return "";
   }
 
   private static String callGeminiStreamOnce(String key, String model, String systemPrompt, String userPrompt,
@@ -380,30 +489,28 @@ final class CodeArchitectEngine {
       }
       StringBuilder acc = new StringBuilder(16384);
       StringBuilder batch = new StringBuilder(512);
+      StringBuilder nonSseBuf = new StringBuilder(1024);
+      boolean sawSse = false;
       long lastEmitMs = System.currentTimeMillis();
       try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8), 8192)) {
         String line;
         while ((line = reader.readLine()) != null) {
           if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
-          if (!line.startsWith("data:")) continue;
-          String data = line.substring(5).trim();
+          String trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) {
+            if (!sawSse && nonSseBuf.length() < 512000 && !trimmed.isEmpty()) nonSseBuf.append(trimmed);
+            continue;
+          }
+          sawSse = true;
+          String data = trimmed.substring(5).trim();
           if (data.isEmpty() || "[DONE]".equals(data)) continue;
           try {
             JSONObject parsed = new JSONObject(data);
-            JSONArray cands = parsed.optJSONArray("candidates");
-            JSONObject cand = cands == null ? null : cands.optJSONObject(0);
-            JSONObject content = cand == null ? null : cand.optJSONObject("content");
-            JSONArray parts = content == null ? null : content.optJSONArray("parts");
-            if (parts != null) {
-              for (int i = 0; i < parts.length(); i++) {
-                JSONObject p = parts.optJSONObject(i);
-                if (p == null || p.optBoolean("thought", false)) continue;
-                String chunk = p.optString("text", "");
-                if (!chunk.isEmpty()) {
-                  acc.append(chunk);
-                  batch.append(chunk);
-                }
-              }
+            if (parsed.has("error")) throw GeminiAccess.failure(500, data);
+            String chunk = extractGeminiChunkText(parsed);
+            if (!chunk.isEmpty()) {
+              acc.append(chunk);
+              batch.append(chunk);
             }
           } catch (JSONException ignored) {}
           long now = System.currentTimeMillis();
@@ -415,7 +522,25 @@ final class CodeArchitectEngine {
           if (acc.length() > 500000) break;
         }
       }
-      if (observer != null && batch.length() > 0) {
+      if (!sawSse && acc.length() == 0 && nonSseBuf.length() > 0) {
+        String rawJson = nonSseBuf.toString().trim();
+        try {
+          if (rawJson.startsWith("[")) {
+            JSONArray arr = new JSONArray(rawJson);
+            for (int i = 0; i < arr.length(); i++) {
+              String chunk = extractGeminiChunkText(arr.optJSONObject(i));
+              if (!chunk.isEmpty()) acc.append(chunk);
+            }
+          } else if (rawJson.startsWith("{")) {
+            JSONObject obj = new JSONObject(rawJson);
+            if (obj.has("error")) throw GeminiAccess.failure(500, rawJson);
+            acc.append(extractGeminiChunkText(obj));
+          }
+          if (observer != null && acc.length() > 0) {
+            observer.onChunk(acc.toString(), acc.toString());
+          }
+        } catch (JSONException ignored) {}
+      } else if (observer != null && batch.length() > 0) {
         observer.onChunk(batch.toString(), acc.toString());
       }
       return acc.toString();
@@ -428,21 +553,31 @@ final class CodeArchitectEngine {
   private static String callOpenAiStream(String provider, String key, String model, String systemPrompt, String userPrompt,
       AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
+    boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     List<String> candidates = new java.util.ArrayList<>();
-    candidates.add(model);
+    if (model != null && !model.trim().isEmpty()) candidates.add(model.trim());
     if (isGroq) {
       for (String fb : GeminiAccess.groqFallbackCandidates(model)) {
         if (!candidates.contains(fb)) candidates.add(fb);
       }
+    } else if (isGithub) {
+      for (String fb : GeminiAccess.PREFERRED_GITHUB_MODELS) {
+        if (!candidates.contains(fb)) candidates.add(fb);
+      }
     }
+    int maxTokens = isGithub ? 4096 : (isGroq ? 8000 : 12000);
     GeminiAccess.Failure lastErr = null;
     for (String candidateModel : candidates) {
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
       try {
-        return callOpenAiStreamOnce(provider, key, candidateModel, systemPrompt, userPrompt, isGroq ? 8000 : 12000, conn, cancel, connSink, observer);
+        String out = callOpenAiStreamOnce(provider, key, candidateModel, systemPrompt, userPrompt, maxTokens, conn, cancel, connSink, observer);
+        String clean = AiAgent.stripReasoningTags(out).trim();
+        if (!clean.isEmpty() && clean.contains("<")) return out;
+        lastErr = new GeminiAccess.Failure("EMPTY_HTML_STREAM", 502, "Model " + candidateModel + " returned empty HTML.");
+        if (!isGroq && !isGithub) throw lastErr;
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
-        if (!isGroq || !(f.status == 400 || f.status == 404 || f.status == 413 || f.status == 429 || f.status == 503)) {
+        if ((!isGroq && !isGithub) || f.status == 401 || f.status == 403) {
           throw f;
         }
       }
@@ -454,6 +589,9 @@ final class CodeArchitectEngine {
   static String callOpenAiStreamOnce(String provider, String key, String model, String systemPrompt, String userPrompt,
       int maxTokens, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+    int safeTokens = GeminiAccess.PROVIDER_GITHUB.equals(provider)
+      ? Math.max(512, Math.min(4096, maxTokens))
+      : Math.max(512, Math.min(12000, maxTokens));
     JSONArray messages = new JSONArray()
       .put(new JSONObject().put("role", "system").put("content", systemPrompt))
       .put(new JSONObject().put("role", "user").put("content", userPrompt));
@@ -461,7 +599,7 @@ final class CodeArchitectEngine {
       .put("model", model)
       .put("messages", messages)
       .put("stream", true)
-      .put("max_tokens", maxTokens);
+      .put("max_tokens", safeTokens);
     if (model == null || !model.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
       request.put("temperature", 0.3);
     }
@@ -489,21 +627,26 @@ final class CodeArchitectEngine {
       }
       StringBuilder acc = new StringBuilder(16384);
       StringBuilder batch = new StringBuilder(512);
+      StringBuilder nonSseBuf = new StringBuilder(1024);
+      boolean sawSse = false;
       long lastEmitMs = System.currentTimeMillis();
       boolean insideThink = false;
       try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8), 8192)) {
         String line;
         while ((line = reader.readLine()) != null) {
           if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
-          if (!line.startsWith("data:")) continue;
-          String data = line.substring(5).trim();
+          String trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) {
+            if (!sawSse && nonSseBuf.length() < 512000 && !trimmed.isEmpty()) nonSseBuf.append(trimmed);
+            continue;
+          }
+          sawSse = true;
+          String data = trimmed.substring(5).trim();
           if (data.isEmpty() || "[DONE]".equals(data)) continue;
           try {
             JSONObject parsed = new JSONObject(data);
-            JSONArray choices = parsed.optJSONArray("choices");
-            JSONObject choice = choices == null ? null : choices.optJSONObject(0);
-            JSONObject delta = choice == null ? null : choice.optJSONObject("delta");
-            String chunk = delta == null ? "" : delta.optString("content", "");
+            if (parsed.has("error")) throw GeminiAccess.failure(provider, 500, data);
+            String chunk = extractOpenAiChunkText(parsed);
             if (!chunk.isEmpty()) {
               acc.append(chunk);
               // Hide <think> blocks from live code stream while keeping real code flowing cleanly
@@ -521,7 +664,20 @@ final class CodeArchitectEngine {
           if (acc.length() > 500000) break;
         }
       }
-      if (observer != null && batch.length() > 0) {
+      if (!sawSse && acc.length() == 0 && nonSseBuf.length() > 0) {
+        String rawJson = nonSseBuf.toString().trim();
+        try {
+          if (rawJson.startsWith("{")) {
+            JSONObject obj = new JSONObject(rawJson);
+            if (obj.has("error")) throw GeminiAccess.failure(provider, 500, rawJson);
+            String full = extractOpenAiChunkText(obj);
+            if (!full.isEmpty()) {
+              acc.append(full);
+              if (observer != null) observer.onChunk(full, full);
+            }
+          }
+        } catch (JSONException ignored) {}
+      } else if (observer != null && batch.length() > 0) {
         observer.onChunk(batch.toString(), acc.toString());
       }
       return acc.toString();

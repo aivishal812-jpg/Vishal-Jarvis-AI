@@ -36,16 +36,17 @@ public final class GeminiAccess {
     "qwen/qwen3-32b",
     "openai/gpt-oss-120b"
   };
-  private static final String[] PREFERRED_GEMINI_MODELS = {
-    "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"
+  public static final String DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+  public static final String[] PREFERRED_GEMINI_MODELS = {
+    "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-pro", "gemini-2.0-flash-lite"
   };
   public static final String[] PREFERRED_GITHUB_MODELS = {
     "openai/gpt-4o",
-    "deepseek/DeepSeek-R1",
     "deepseek/DeepSeek-V3-0324",
     "openai/gpt-4o-mini",
     "meta/Llama-3.3-70B-Instruct",
-    "microsoft/Phi-4"
+    "microsoft/Phi-4",
+    "deepseek/DeepSeek-R1"
   };
 
   public interface Connections { HttpsURLConnection open(URL url) throws IOException; }
@@ -94,6 +95,17 @@ public final class GeminiAccess {
   public static List<String> groqFallbackCandidates(String currentModel) {
     List<String> out = new ArrayList<>();
     for (String candidate : GROQ_FALLBACK_ORDER) {
+      if (currentModel == null || !candidate.equalsIgnoreCase(currentModel.trim())) {
+        out.add(candidate);
+      }
+    }
+    return out;
+  }
+
+  /** Ordered list of live Google Gemini fallback models for automatic 404/429/5xx recovery. */
+  public static List<String> geminiFallbackCandidates(String currentModel) {
+    List<String> out = new ArrayList<>();
+    for (String candidate : PREFERRED_GEMINI_MODELS) {
       if (currentModel == null || !candidate.equalsIgnoreCase(currentModel.trim())) {
         out.add(candidate);
       }
@@ -371,7 +383,7 @@ public final class GeminiAccess {
     String candidateModel = requestedModel == null ? "" : requestedModel.trim();
     boolean autoSwitched = false;
     if (candidateModel.isEmpty() || !isProviderModelMatch(PROVIDER_GEMINI, candidateModel) || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) {
-      candidateModel = "gemini-3.5-flash";
+      candidateModel = DEFAULT_GEMINI_MODEL;
       autoSwitched = true;
     }
     try {
