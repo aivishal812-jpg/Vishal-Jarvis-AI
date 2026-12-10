@@ -1,9 +1,9 @@
-# Vishal Jarvis AI (Android) — v2.1.2
+# Vishal Jarvis AI (Android) — v2.1.3
 
 বাংলা-প্রথম Android AI অ্যাসিস্ট্যান্ট: Gemini টেক্সট চ্যাট, Gemini Live ভয়েস কল, 3D রোবট ক্যারেক্টার এবং ফোন কন্ট্রোল।
 
 > **সরাসরি ডাউনলোড লিংক (সবসময় সর্বশেষ APK):**
-> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.1.2.apk
+> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.1.3.apk
 
 ## APK ডাউনলোড
 
@@ -59,6 +59,14 @@
 - Android Studio: `android/` ফোল্ডার খুলুন (Gradle wrapper যুক্ত আছে)।
 
 APK সাইনিং: রিপোর `ANDROID_KEYSTORE_BASE64` ও `ANDROID_KEYSTORE_PASSWORD` সিক্রেট থাকলে প্রতিটি বিল্ড একই কী-তে সাইন হয়, ফলে নতুন APK পুরনোটার উপর আপডেট হিসেবে ইনস্টল হবে।
+
+## দরকার
+
+- Android 8.0+ ফোন, নিজের Gemini API key (অ্যাপের Settings-এ দিন)।
+- ওয়েক ওয়ার্ডের জন্য Google অ্যাপের স্পিচ রিকগনাইজার।
+
+বিস্তারিত: `README-BN.md`, `android/README.md`, `ANDROID-SOURCE-NOTES.md`।
+রেট থাকলে প্রতিটি বিল্ড একই কী-তে সাইন হয়, ফলে নতুন APK পুরনোটার উপর আপডেট হিসেবে ইনস্টল হবে।
 
 ## দরকার
 
