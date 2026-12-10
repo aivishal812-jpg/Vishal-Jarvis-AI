@@ -54,11 +54,14 @@ interface AppState {
     wakeWord?: boolean; wakeStatus?: string; busyMode?: boolean; busyAutoReply?: boolean; proactiveMode?: boolean;
     secureActions?: boolean; notificationAccess?: boolean; calendar?: boolean; homeCity?: string;
     fallbackModel?: string; reminders?: number; notes?: number; vaultCount?: number; imageAttached?: boolean;
+    fileAttached?: { name: string; mime: string; sizeBytes?: number; sizeLabel: string; isPdf?: boolean } | null;
     hasGithubToken?: boolean; hasHfToken?: boolean; hasSketchfabToken?: boolean;
     hasMeshyKey?: boolean; hasTripoKey?: boolean; hasRodinKey?: boolean;
     hasStudio3dKey?: boolean; hasCesiumKey?: boolean; maxRefreshHz?: number;
     dualBrainMoa?: boolean; dualBrainFailover?: boolean;
     dualBrainModel?: string; mem0ProfileCount?: number;
+    activeSlot?: string; geminiAutoSwitch?: boolean; githubAutoSwitch?: boolean;
+    geminiModels?: string[]; githubModels?: string[]; activeModelLabel?: string;
   };
 }
 interface Bridge {
@@ -83,7 +86,9 @@ interface Bridge {
   launchNativeArSceneViewer?(glbUrl: string, title: string): void;
   setProactiveMode?(enabled: boolean): void;
   requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; saveCanvasPng?(dataUrl: string, filename: string): void; saveCanvasVideo?(dataUrl: string, filename: string): void; shareTranscript(): void;
-  pickImage?(): void; clearImage?(): void; openProSettings?(): void; takeLaunchAction?(): string;
+  pickImage?(): void; clearImage?(): void; openCamera?(): void; pickFile?(): void; clearFile?(): void;
+  selectAiSlot?(slot: string, model: string, autoSwitch: boolean): string; refreshGeminiModels?(): void;
+  openProSettings?(): void; takeLaunchAction?(): string;
 }
 declare global {
   interface Window {
@@ -113,6 +118,22 @@ let canvasHud: JarvisCanvas | null = null;
 let revealedWifi: RevealedWifi | null = null;
 let revealedWifiTimer: ReturnType<typeof setTimeout> | undefined;
 let activeLiveCodeJob: { jobId: string; title: string; stage: string; lines: number } | null = null;
+let chatOpen = false;
+let liveModelInfo: { slot: string; provider: string; model: string; label: string; auto: boolean } = {
+  slot: state.pro?.activeSlot || 'gemini',
+  provider: state.pro?.activeSlot || state.provider || 'gemini',
+  model: state.pro?.activeSlot === 'github' ? (state.pro?.dualBrainModel || 'openai/gpt-4o') : (state.model || 'gemini-2.5-flash'),
+  label: state.pro?.activeModelLabel || 'Gemini 2.5 Flash',
+  auto: state.pro?.activeSlot === 'github' ? (state.pro?.githubAutoSwitch !== false) : (state.pro?.geminiAutoSwitch !== false),
+};
+let streamingText = '';
+let streamingUserPrompt = '';
+let streamingModelLabel = '';
+let streamingSlot = liveModelInfo.slot;
+let stagedImageThumb: string | null = null;
+let stagedImageFlag = state.pro?.imageAttached === true;
+let stagedFile: { name: string; mime: string; sizeBytes?: number; sizeLabel: string; isPdf?: boolean } | null = state.pro?.fileAttached || null;
+const turnModelBadges = new Map<number, { label: string; slot: string }>();
 
 const actionRequests = new Map<string, { resolve: (result: any) => void; timer: ReturnType<typeof setTimeout> }>();
 
@@ -154,6 +175,12 @@ const MEMORY_RING_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 const STUDIO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="14" y1="5" x2="10" y2="19"/></svg>`;
 const WIFI_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>`;
 const MCP_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><line x1="8.3" y1="10.9" x2="15.7" y2="7.1"/><line x1="8.3" y1="13.1" x2="15.7" y2="16.9"/></svg>`;
+const CAMERA_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>`;
+const ATTACH_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+const SEND_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>`;
+const STOP_ICON = `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>`;
+const CHAT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+const CHEVRON_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 
 const GLASS_WAVE_SVG = `
   <div class="glass-wave-bg" aria-hidden="true">
@@ -213,6 +240,15 @@ app.innerHTML = `
   ${GLASS_WAVE_SVG}
 
   <button id="menu-toggle" class="menu-trigger" aria-label="Menu" aria-expanded="false">${MENU_ICON}</button>
+
+  <button id="model-switcher-btn" class="model-switcher-pill" aria-label="Switch active AI model" aria-haspopup="dialog">
+    <span id="model-live-dot" class="model-live-dot" aria-hidden="true"></span>
+    <span id="model-slot-tag" class="model-slot-tag">GEMINI</span>
+    <span id="model-active-name" class="model-active-name">Gemini 2.5 Flash</span>
+    <span class="model-chevron" aria-hidden="true">${CHEVRON_ICON}</span>
+  </button>
+
+  <button id="chat-toggle-btn" class="chat-toggle-trigger" aria-label="Toggle text chat panel" aria-pressed="false">${CHAT_ICON}</button>
 
   <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
   <nav id="nav-drawer" class="nav-drawer" aria-label="Controls">
@@ -312,7 +348,67 @@ app.innerHTML = `
     </button>
   </main>
 
+  <section id="chat-sheet" class="chat-sheet" aria-label="Live AI conversation" aria-hidden="true">
+    <header class="chat-sheet-head">
+      <div class="chat-sheet-title-wrap">
+        <span id="chat-sheet-slot-dot" class="model-live-dot" aria-hidden="true"></span>
+        <span id="chat-sheet-model" class="chat-sheet-model">Gemini 2.5 Flash</span>
+      </div>
+      <div class="chat-sheet-actions">
+        <button type="button" id="chat-clear-btn" class="chat-head-btn" aria-label="Clear chat history">Clear</button>
+        <button type="button" id="chat-minimize-btn" class="chat-head-btn" aria-label="Minimize chat to voice orb">${CHEVRON_ICON}</button>
+      </div>
+    </header>
+    <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
+  </section>
+
+  <footer id="composer-dock" class="composer-dock" aria-label="Type a message or attach camera and files">
+    <div id="composer-attachments" class="composer-attachments" hidden></div>
+    <div id="composer-bar" class="composer-bar">
+      <button type="button" id="composer-camera" class="composer-icon-btn" aria-label="Take a photo with camera">${CAMERA_ICON}</button>
+      <button type="button" id="composer-attach" class="composer-icon-btn" aria-label="Attach a file or image">${ATTACH_ICON}</button>
+      <textarea id="chat-input" class="composer-input" rows="1" maxlength="6000" placeholder="Type to Jarvis…" aria-label="Type your message to AI"></textarea>
+      <button type="button" id="composer-send" class="composer-send-btn" aria-label="Send message">${SEND_ICON}</button>
+    </div>
+  </footer>
+
   <div id="notice" class="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="model-picker-dialog" aria-label="Select AI Model and Slot">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <form method="dialog" class="dialog-heading">
+      <h2>AI Model Slots</h2>
+      <button aria-label="Close model picker" value="close">${ICONS.close}</button>
+    </form>
+    <p class="muted">Live active model updates automatically in real time at the top bar. Choose a slot or turn on Auto-Switch.</p>
+
+    <section class="slot-card" id="slot-card-gemini" data-slot="gemini">
+      <div class="slot-card-head">
+        <div>
+          <div class="slot-card-kicker">SLOT 1 · GOOGLE API KEY</div>
+          <h3 class="slot-card-title">✦ Google Gemini</h3>
+        </div>
+        <div class="slot-card-right">
+          <span id="slot-gemini-status" class="pill">Key Needed</span>
+          <button type="button" id="slot-gemini-refresh" class="slot-sync-btn" aria-label="Sync models from Gemini API key">↻ Sync</button>
+        </div>
+      </div>
+      <div id="slot-gemini-list" class="slot-model-list"></div>
+    </section>
+
+    <section class="slot-card" id="slot-card-github" data-slot="github">
+      <div class="slot-card-head">
+        <div>
+          <div class="slot-card-kicker">SLOT 2 · SELECTIVE REAL-TIME AI</div>
+          <h3 class="slot-card-title">⚡ GitHub Models · ChatGPT &amp; DeepSeek</h3>
+        </div>
+        <div class="slot-card-right">
+          <span id="slot-github-status" class="pill">PAT Needed</span>
+        </div>
+      </div>
+      <div id="slot-github-list" class="slot-model-list"></div>
+    </section>
+  </dialog>
 
   <aside id="proactive-card" class="proactive-card" role="status" aria-live="polite">
     <div class="proactive-head">
@@ -368,13 +464,11 @@ app.innerHTML = `
       <summary>Dual-Brain MoA &amp; GitHub Models <span id="dual-brain-pill" class="pill">Off</span></summary>
       <p class="muted">Connect a free GitHub Personal Access Token (PAT) as Brain #2 (GPT-4o / DeepSeek-R1 / Llama-3.3). Both brains collaborate via Mixture-of-Agents (MoA) &amp; automatic failover, with offline local fallback. Tokens stay hardware-encrypted on-device.</p>
       <label>GitHub Models PAT (Brain #2)<input id="gh-token-input" type="password" autocomplete="off" placeholder="ghp_… or github_pat_… (leave blank to keep saved)"></label>
-      <label>Brain #2 Model<select id="dual-brain-model">
-        <option value="openai/gpt-4o">GitHub · OpenAI GPT-4o</option>
-        <option value="deepseek/DeepSeek-R1">GitHub · DeepSeek-R1 (Reasoning)</option>
-        <option value="deepseek/DeepSeek-V3-0324">GitHub · DeepSeek-V3</option>
-        <option value="openai/gpt-4o-mini">GitHub · OpenAI GPT-4o Mini (Fast)</option>
-        <option value="meta/Llama-3.3-70B-Instruct">GitHub · Meta Llama 3.3 70B</option>
-        <option value="microsoft/Phi-4">GitHub · Microsoft Phi-4</option>
+      <label>Brain #2 Model (Selective ChatGPT &amp; DeepSeek)<select id="dual-brain-model">
+        <option value="openai/gpt-4o">ChatGPT · OpenAI GPT-4o</option>
+        <option value="deepseek/DeepSeek-V3-0324">DeepSeek · DeepSeek-V3</option>
+        <option value="deepseek/DeepSeek-R1">DeepSeek · DeepSeek-R1 (Reasoning)</option>
+        <option value="openai/gpt-4o-mini">ChatGPT · OpenAI GPT-4o Mini (Fast)</option>
       </select></label>
       <label>Hugging Face Token (optional · TRELLIS / Hunyuan3D-2)<input id="hf-token-input" type="password" autocomplete="off" placeholder="hf_… (optional for cloud AI-to-3D)"></label>
       <label>Sketchfab API Token (optional · direct .GLB download; Search is Free)<input id="sketchfab-token-input" type="password" autocomplete="off" placeholder="Sketchfab token (optional)"></label>
@@ -621,6 +715,467 @@ function isModelForProvider(provider: 'grok' | 'groq' | 'github' | 'gemini', mod
   return !m.startsWith('gemini') && !m.startsWith('grok');
 }
 
+const GITHUB_SELECTIVE_META: Array<{ id: string; title: string; subtitle: string; badge: string }> = [
+  { id: 'openai/gpt-4o', title: 'ChatGPT · GPT-4o', subtitle: 'Best all-round, vision & creative', badge: 'ChatGPT' },
+  { id: 'deepseek/DeepSeek-V3-0324', title: 'DeepSeek V3', subtitle: 'Fast coding, apps & deep Bengali/English', badge: 'DeepSeek' },
+  { id: 'deepseek/DeepSeek-R1', title: 'DeepSeek R1', subtitle: 'Step-by-step math & deep reasoning', badge: 'Reasoning' },
+  { id: 'openai/gpt-4o-mini', title: 'ChatGPT · GPT-4o Mini', subtitle: 'Ultra-fast everyday replies', badge: 'Fast' },
+];
+
+function shortModelLabel(slot?: string, model?: string): string {
+  const m = (model || '').trim();
+  const low = m.toLowerCase();
+  if (!m) return slot === 'github' ? 'GPT-4o' : 'Gemini 2.5 Flash';
+  if (low === 'openai/gpt-4o') return 'GPT-4o';
+  if (low === 'openai/gpt-4o-mini') return 'GPT-4o Mini';
+  if (low.includes('deepseek-r1')) return 'DeepSeek R1';
+  if (low.includes('deepseek-v3')) return 'DeepSeek V3';
+  if (low.includes('/')) return m.split('/').pop() || m;
+  if (low.startsWith('gemini-')) {
+    return m
+      .replace(/^gemini-/, 'Gemini ')
+      .replace(/-preview.*$/, ' Preview')
+      .replace(/-latest$/, '')
+      .replace(/-/g, ' ')
+      .replace(/\b([a-z])/g, c => c.toUpperCase());
+  }
+  return m;
+}
+
+function syncModelFromState() {
+  const slot = (state.pro?.activeSlot || 'gemini').toLowerCase() === 'github' ? 'github' : 'gemini';
+  const model = slot === 'github'
+    ? (state.pro?.dualBrainModel || 'openai/gpt-4o')
+    : (state.model || 'gemini-2.5-flash');
+  const auto = slot === 'github'
+    ? state.pro?.githubAutoSwitch !== false
+    : state.pro?.geminiAutoSwitch !== false;
+  if (!busy) {
+    liveModelInfo = {
+      slot,
+      provider: slot,
+      model,
+      label: state.pro?.activeModelLabel || shortModelLabel(slot, model),
+      auto,
+    };
+  }
+}
+
+function selectSlot(slot: 'gemini' | 'github', model: string, autoSwitch: boolean) {
+  vibe(10);
+  if (slot === 'github' && !state.pro?.hasGithubToken && bridge) {
+    el<HTMLDialogElement>('model-picker-dialog').close();
+    toast('Add your GitHub PAT in Settings → Dual-Brain to activate Slot 2.', 3000);
+    openSettings();
+    return;
+  }
+  if (slot === 'gemini' && !state.keyConfigured && bridge) {
+    el<HTMLDialogElement>('model-picker-dialog').close();
+    toast('Add your Gemini API key in Settings → Connection to activate Slot 1.', 3000);
+    openSettings();
+    return;
+  }
+  if (bridge?.selectAiSlot) {
+    try {
+      const res = JSON.parse(bridge.selectAiSlot(slot, model, autoSwitch) || '{}');
+      liveModelInfo = {
+        slot,
+        provider: slot,
+        model: String(res.model || model || liveModelInfo.model),
+        label: String(res.label || shortModelLabel(slot, model)),
+        auto: autoSwitch,
+      };
+    } catch { /* fallback below */ }
+  } else {
+    state.pro = {
+      ...(state.pro || {}),
+      activeSlot: slot,
+      geminiAutoSwitch: slot === 'gemini' ? autoSwitch : state.pro?.geminiAutoSwitch,
+      githubAutoSwitch: slot === 'github' ? autoSwitch : state.pro?.githubAutoSwitch,
+      dualBrainModel: slot === 'github' && model ? model : state.pro?.dualBrainModel,
+    };
+    if (slot === 'gemini' && model) state.model = model;
+    liveModelInfo = { slot, provider: slot, model: model || liveModelInfo.model, label: shortModelLabel(slot, model), auto: autoSwitch };
+  }
+  renderModelUI();
+  el<HTMLDialogElement>('model-picker-dialog').close();
+  toast(
+    autoSwitch
+      ? `${slot === 'github' ? 'GitHub Models' : 'Google Gemini'} Auto-Switch ON · ${liveModelInfo.label}`
+      : `Active model: ${liveModelInfo.label}`,
+    2200
+  );
+}
+
+function renderModelUI() {
+  const slot = liveModelInfo.slot === 'github' ? 'github' : 'gemini';
+  const btn = document.getElementById('model-switcher-btn');
+  const dot = document.getElementById('model-live-dot');
+  const sheetDot = document.getElementById('chat-sheet-slot-dot');
+  const slotTag = document.getElementById('model-slot-tag');
+  const nameEl = document.getElementById('model-active-name');
+  const sheetModel = document.getElementById('chat-sheet-model');
+
+  const displayName = liveModelInfo.auto ? `Auto · ${liveModelInfo.label}` : liveModelInfo.label;
+  if (btn) btn.dataset.slot = slot;
+  if (dot) { dot.dataset.slot = slot; dot.classList.toggle('pulsing', busy); }
+  if (sheetDot) { sheetDot.dataset.slot = slot; sheetDot.classList.toggle('pulsing', busy); }
+  if (slotTag) slotTag.textContent = slot === 'github' ? 'GITHUB' : 'GEMINI';
+  if (nameEl) nameEl.textContent = displayName;
+  if (sheetModel) sheetModel.textContent = `${slot === 'github' ? '⚡' : '✦'} ${displayName}`;
+
+  const gemCard = document.getElementById('slot-card-gemini');
+  const ghCard = document.getElementById('slot-card-github');
+  const gemStatus = document.getElementById('slot-gemini-status');
+  const ghStatus = document.getElementById('slot-github-status');
+  const activeSavedSlot = (state.pro?.activeSlot || slot) === 'github' ? 'github' : 'gemini';
+  if (gemCard) gemCard.classList.toggle('slot-active', activeSavedSlot === 'gemini');
+  if (ghCard) ghCard.classList.toggle('slot-active', activeSavedSlot === 'github');
+  if (gemStatus) gemStatus.textContent = state.keyConfigured ? 'Connected ✓' : 'Add Key';
+  if (ghStatus) ghStatus.textContent = state.pro?.hasGithubToken ? 'Connected ✓' : 'Add PAT';
+
+  // Slot 1: Google Gemini dynamic models
+  const gemList = document.getElementById('slot-gemini-list');
+  if (gemList) {
+    gemList.replaceChildren();
+    const gemAuto = state.pro?.geminiAutoSwitch !== false;
+    const isGemSlot = activeSavedSlot === 'gemini';
+    const autoBtn = document.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = `slot-model-btn auto-opt${isGemSlot && gemAuto ? ' active' : ''}`;
+    autoBtn.innerHTML = `<div class="slot-opt-text"><strong>✦ Auto-Switch (API Key Models)</strong><small>Automatically switches across your Gemini key models by task</small></div><span class="slot-opt-check">${isGemSlot && gemAuto ? '✓' : 'Auto'}</span>`;
+    autoBtn.onclick = () => selectSlot('gemini', '', true);
+    gemList.appendChild(autoBtn);
+
+    const discovered = (state.pro?.geminiModels && state.pro.geminiModels.length > 0)
+      ? state.pro.geminiModels
+      : ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+    const currentGemModel = (state.model || 'gemini-2.5-flash').trim();
+    for (const modelId of discovered) {
+      const selected = isGemSlot && !gemAuto && currentGemModel === modelId;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = `slot-model-btn${selected ? ' active' : ''}`;
+      const textWrap = document.createElement('div');
+      textWrap.className = 'slot-opt-text';
+      const strong = document.createElement('strong');
+      strong.textContent = shortModelLabel('gemini', modelId);
+      const small = document.createElement('small');
+      small.textContent = modelId;
+      textWrap.append(strong, small);
+      const check = document.createElement('span');
+      check.className = 'slot-opt-check';
+      check.textContent = selected ? '✓' : '';
+      item.append(textWrap, check);
+      item.onclick = () => selectSlot('gemini', modelId, false);
+      gemList.appendChild(item);
+    }
+    if (!state.keyConfigured) {
+      const setupBtn = document.createElement('button');
+      setupBtn.type = 'button';
+      setupBtn.className = 'slot-setup-btn';
+      setupBtn.textContent = 'Add Gemini API Key in Settings →';
+      setupBtn.onclick = () => { el<HTMLDialogElement>('model-picker-dialog').close(); openSettings(); };
+      gemList.appendChild(setupBtn);
+    }
+  }
+
+  // Slot 2: GitHub Models (Selective ChatGPT + DeepSeek)
+  const ghList = document.getElementById('slot-github-list');
+  if (ghList) {
+    ghList.replaceChildren();
+    const ghAuto = state.pro?.githubAutoSwitch !== false;
+    const isGhSlot = activeSavedSlot === 'github';
+    const autoBtn = document.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = `slot-model-btn auto-opt${isGhSlot && ghAuto ? ' active' : ''}`;
+    autoBtn.innerHTML = `<div class="slot-opt-text"><strong>⚡ Auto-Switch (ChatGPT + DeepSeek)</strong><small>Real-time auto-switching across GPT-4o, DeepSeek V3 &amp; DeepSeek R1</small></div><span class="slot-opt-check">${isGhSlot && ghAuto ? '✓' : 'Auto'}</span>`;
+    autoBtn.onclick = () => selectSlot('github', '', true);
+    ghList.appendChild(autoBtn);
+
+    const currentGhModel = (state.pro?.dualBrainModel || 'openai/gpt-4o').trim();
+    for (const meta of GITHUB_SELECTIVE_META) {
+      const selected = isGhSlot && !ghAuto && currentGhModel === meta.id;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = `slot-model-btn${selected ? ' active' : ''}`;
+      const textWrap = document.createElement('div');
+      textWrap.className = 'slot-opt-text';
+      const strong = document.createElement('strong');
+      strong.textContent = meta.title;
+      const small = document.createElement('small');
+      small.textContent = meta.subtitle;
+      textWrap.append(strong, small);
+      const check = document.createElement('span');
+      check.className = 'slot-opt-check';
+      check.textContent = selected ? '✓' : meta.badge;
+      item.append(textWrap, check);
+      item.onclick = () => selectSlot('github', meta.id, false);
+      ghList.appendChild(item);
+    }
+    if (!state.pro?.hasGithubToken) {
+      const setupBtn = document.createElement('button');
+      setupBtn.type = 'button';
+      setupBtn.className = 'slot-setup-btn';
+      setupBtn.textContent = 'Add GitHub PAT in Settings →';
+      setupBtn.onclick = () => { el<HTMLDialogElement>('model-picker-dialog').close(); openSettings(); };
+      ghList.appendChild(setupBtn);
+    }
+  }
+}
+
+function openModelPicker() {
+  vibe(8);
+  syncModelFromState();
+  renderModelUI();
+  const dlg = el<HTMLDialogElement>('model-picker-dialog');
+  if (!dlg.open) dlg.showModal();
+}
+
+function setChatOpen(open: boolean) {
+  chatOpen = open;
+  const sheet = el('chat-sheet');
+  sheet.classList.toggle('open', open);
+  sheet.setAttribute('aria-hidden', String(!open));
+  const toggleBtn = document.getElementById('chat-toggle-btn');
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('active', open);
+    toggleBtn.setAttribute('aria-pressed', String(open));
+  }
+  if (open) {
+    renderChatMessages(true);
+  }
+}
+
+function renderAttachments() {
+  const tray = document.getElementById('composer-attachments');
+  if (!tray) return;
+  tray.replaceChildren();
+  const hasImg = stagedImageFlag || !!stagedImageThumb;
+  const hasFile = !!stagedFile;
+  if (!hasImg && !hasFile) {
+    tray.hidden = true;
+    return;
+  }
+  tray.hidden = false;
+  if (hasImg) {
+    const chip = document.createElement('div');
+    chip.className = 'attach-chip';
+    if (stagedImageThumb) {
+      const img = document.createElement('img');
+      img.className = 'attach-thumb';
+      img.src = stagedImageThumb;
+      img.alt = 'Attached photo preview';
+      chip.appendChild(img);
+    } else {
+      const icon = document.createElement('span');
+      icon.className = 'attach-file-icon';
+      icon.textContent = '📷';
+      chip.appendChild(icon);
+    }
+    const lbl = document.createElement('span');
+    lbl.className = 'attach-chip-label';
+    lbl.textContent = 'Photo attached';
+    const rem = document.createElement('button');
+    rem.type = 'button';
+    rem.className = 'attach-chip-remove';
+    rem.setAttribute('aria-label', 'Remove attached photo');
+    rem.textContent = '×';
+    rem.onclick = () => {
+      stagedImageThumb = null;
+      stagedImageFlag = false;
+      bridge?.clearImage?.();
+      renderAttachments();
+    };
+    chip.append(lbl, rem);
+    tray.appendChild(chip);
+  }
+  if (stagedFile) {
+    const chip = document.createElement('div');
+    chip.className = 'attach-chip';
+    const icon = document.createElement('span');
+    icon.className = 'attach-file-icon';
+    icon.textContent = stagedFile.isPdf ? '📕' : '📄';
+    const lbl = document.createElement('span');
+    lbl.className = 'attach-chip-label';
+    lbl.textContent = `${stagedFile.name} · ${stagedFile.sizeLabel}`;
+    const rem = document.createElement('button');
+    rem.type = 'button';
+    rem.className = 'attach-chip-remove';
+    rem.setAttribute('aria-label', 'Remove attached file');
+    rem.textContent = '×';
+    rem.onclick = () => {
+      stagedFile = null;
+      bridge?.clearFile?.();
+      renderAttachments();
+    };
+    chip.append(icon, lbl, rem);
+    tray.appendChild(chip);
+  }
+}
+
+function renderChatMessages(scrollToBottom = false) {
+  const feed = document.getElementById('chat-messages');
+  if (!feed) return;
+  feed.replaceChildren();
+  const history = state.history || [];
+  const startIdx = Math.max(0, history.length - 40);
+
+  if (!history.length && !busy) {
+    const empty = document.createElement('div');
+    empty.className = 'chat-empty';
+    empty.innerHTML = '<strong>Type, snap a photo, or attach any file</strong><small>Switch between Google Gemini (Slot 1) and GitHub ChatGPT/DeepSeek (Slot 2) from the top bar anytime.</small>';
+    feed.appendChild(empty);
+    return;
+  }
+
+  for (let i = startIdx; i < history.length; i++) {
+    const turn = history[i];
+    const isUser = turn.role === 'user';
+    const bubble = document.createElement('div');
+    bubble.className = `chat-bubble ${isUser ? 'user' : 'model'}`;
+    if (!isUser) {
+      const badgeMeta = turnModelBadges.get(i);
+      if (badgeMeta) {
+        const badge = document.createElement('div');
+        badge.className = `chat-model-badge slot-${badgeMeta.slot}`;
+        badge.textContent = `${badgeMeta.slot === 'github' ? '⚡' : '✦'} ${badgeMeta.label}`;
+        bubble.appendChild(badge);
+      }
+    }
+    const text = document.createElement('div');
+    text.className = 'chat-bubble-text';
+    text.textContent = turn.text || '';
+    bubble.appendChild(text);
+
+    if (!isUser && turn.text) {
+      const actions = document.createElement('div');
+      actions.className = 'chat-bubble-actions';
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'chat-mini-action';
+      copyBtn.textContent = 'Copy';
+      copyBtn.onclick = () => { bridge?.copyText(turn.text); toast('Reply copied.', 1600); };
+      const speakBtn = document.createElement('button');
+      speakBtn.type = 'button';
+      speakBtn.className = 'chat-mini-action';
+      speakBtn.textContent = 'Speak';
+      speakBtn.onclick = () => { bridge?.speak(turn.text); };
+      actions.append(copyBtn, speakBtn);
+      bubble.appendChild(actions);
+    }
+    feed.appendChild(bubble);
+  }
+
+  if (busy) {
+    if (streamingUserPrompt) {
+      const lastHist = history[history.length - 1];
+      if (!lastHist || lastHist.role !== 'user' || lastHist.text !== streamingUserPrompt) {
+        const uBubble = document.createElement('div');
+        uBubble.className = 'chat-bubble user';
+        const uText = document.createElement('div');
+        uText.className = 'chat-bubble-text';
+        uText.textContent = streamingUserPrompt;
+        uBubble.appendChild(uText);
+        feed.appendChild(uBubble);
+      }
+    }
+    const mBubble = document.createElement('div');
+    mBubble.className = 'chat-bubble model streaming';
+    const activeBadge = document.createElement('div');
+    const slotNow = streamingSlot || liveModelInfo.slot;
+    const labelNow = streamingModelLabel || liveModelInfo.label;
+    activeBadge.className = `chat-model-badge slot-${slotNow}`;
+    activeBadge.textContent = `${slotNow === 'github' ? '⚡' : '✦'} ${labelNow} · live`;
+    const mText = document.createElement('div');
+    mText.className = 'chat-bubble-text';
+    mText.textContent = streamingText || 'Thinking…';
+    mBubble.append(activeBadge, mText);
+    feed.appendChild(mBubble);
+  }
+
+  if (scrollToBottom) {
+    feed.scrollTop = feed.scrollHeight;
+  }
+}
+
+function updateComposerButton() {
+  const sendBtn = document.getElementById('composer-send') as HTMLButtonElement | null;
+  if (!sendBtn) return;
+  sendBtn.innerHTML = busy ? STOP_ICON : SEND_ICON;
+  sendBtn.classList.toggle('stopping', busy);
+  sendBtn.setAttribute('aria-label', busy ? 'Stop response' : 'Send message');
+}
+
+function autoResizeComposer() {
+  const input = document.getElementById('chat-input') as HTMLTextAreaElement | null;
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(112, Math.max(40, input.scrollHeight))}px`;
+}
+
+function sendTypedMessage() {
+  if (busy) {
+    busy = false;
+    requestId = '';
+    streamingText = '';
+    streamingUserPrompt = '';
+    bridge?.cancel();
+    updateComposerButton();
+    setStageState('idle');
+    renderChatMessages(false);
+    return;
+  }
+  const input = el<HTMLTextAreaElement>('chat-input');
+  const text = input.value.trim();
+  const hasAttach = stagedImageFlag || !!stagedImageThumb || !!stagedFile;
+  if (!text && !hasAttach) return;
+
+  if (!bridge) {
+    const promptShown = text || (stagedFile ? `[File: ${stagedFile.name}]` : '[Photo attached]');
+    state.history = [...(state.history || []), { role: 'user', text: promptShown }, { role: 'model', text: `Preview mode (${liveModelInfo.label}): "${promptShown}" received.` }];
+    turnModelBadges.set(state.history.length - 1, { label: liveModelInfo.label, slot: liveModelInfo.slot });
+    input.value = '';
+    autoResizeComposer();
+    setChatOpen(true);
+    renderChatMessages(true);
+    return;
+  }
+  if (!state.keyConfigured && !state.pro?.hasGithubToken) {
+    toast('Add your Gemini API key or GitHub PAT in Settings first.', 2800);
+    openSettings();
+    return;
+  }
+
+  vibe(12);
+  if (nativeLiveActive || (liveSession && liveSession.getState() !== 'disconnected')) {
+    stopVoice();
+  }
+  const displayPrompt = text || (stagedImageFlag && stagedFile
+    ? `📷 Photo + 📄 ${stagedFile.name}`
+    : stagedFile ? `📄 ${stagedFile.name}` : '📷 Photo');
+  const id = crypto.randomUUID();
+  requestId = id;
+  busy = true;
+  streamingText = '';
+  streamingUserPrompt = displayPrompt;
+  streamingModelLabel = liveModelInfo.label;
+  streamingSlot = liveModelInfo.slot;
+
+  input.value = '';
+  autoResizeComposer();
+  stagedImageThumb = null;
+  stagedImageFlag = false;
+  stagedFile = null;
+  renderAttachments();
+  updateComposerButton();
+  setChatOpen(true);
+  setStageState('thinking');
+  renderModelUI();
+  renderChatMessages(true);
+  bridge.chat(text, id);
+}
+
 function renderMemory() {
   const facts = state.memory || [];
   const vault = state.vault || [];
@@ -803,6 +1358,13 @@ function refreshSettings() {
     ? `GitHub Models Brain #2 ✓ (${state.pro?.dualBrainModel || 'openai/gpt-4o'})${cloud3dReady ? ' · ' + cloud3dReady : ''}${hzNote}`
     : (cloud3dReady ? `3D Cloud Keys active: ${cloud3dReady}${hzNote}` : `Paste optional GitHub PAT or 3D Studio API keys (Sketchfab Search, PubChem 3D & Showrooms work free without keys!)${hzNote}`);
   el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · com.myraa.mobile`.trim();
+  syncModelFromState();
+  stagedImageFlag = state.pro?.imageAttached === true;
+  if (!stagedImageFlag) stagedImageThumb = null;
+  stagedFile = state.pro?.fileAttached || null;
+  renderModelUI();
+  renderAttachments();
+  renderChatMessages();
   refreshKeyStatus();
   renderMemory();
   renderWifiVault();
@@ -1270,6 +1832,52 @@ window.MyraaEvents = event => {
     }
     return;
   }
+  if (event.type === 'model-active') {
+    const slot = String(event.slot || event.provider || liveModelInfo.slot || 'gemini').toLowerCase();
+    const model = String(event.model || liveModelInfo.model || '');
+    const label = String(event.label || shortModelLabel(slot, model));
+    const auto = event.auto !== undefined ? !!event.auto : liveModelInfo.auto;
+    liveModelInfo = { slot, provider: String(event.provider || slot), model, label, auto };
+    if (busy) {
+      streamingModelLabel = label;
+      streamingSlot = slot;
+      renderChatMessages(false);
+    }
+    renderModelUI();
+    return;
+  }
+  if (event.type === 'gemini-models') {
+    if (event.state) state = event.state;
+    const syncBtn = document.getElementById('slot-gemini-refresh') as HTMLButtonElement | null;
+    if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = '↻ Sync'; }
+    syncModelFromState();
+    renderModelUI();
+    if (event.message) toast(String(event.message), 2800);
+    return;
+  }
+  if (event.type === 'image-attached') {
+    if (event.ok) {
+      stagedImageFlag = true;
+      if (typeof event.thumb === 'string' && event.thumb) stagedImageThumb = event.thumb;
+      renderAttachments();
+      el<HTMLTextAreaElement>('chat-input').focus();
+    }
+    if (event.message) toast(String(event.message), 2600);
+    return;
+  }
+  if (event.type === 'file-attached') {
+    if (event.ok && event.file) {
+      stagedFile = event.file;
+      renderAttachments();
+      el<HTMLTextAreaElement>('chat-input').focus();
+    }
+    if (event.message) toast(String(event.message), 2600);
+    return;
+  }
+  if (event.type === 'capability' && event.message) {
+    toast(String(event.message), 2600);
+    return;
+  }
   if (event.type === 'mcp-servers') {
     if (event.state) state = event.state;
     renderMcpServers();
@@ -1465,15 +2073,40 @@ window.MyraaEvents = event => {
   if (event.type === 'auto-voice') { autoVoice(); return; }
   if (event.type === 'clipboard') { if (event.message) toast(event.message, 1800); return; }
   if (event.type === 'state') { state = event.state; refreshSettings(); return; }
+  if (event.type === 'delta' && event.id === requestId) {
+    const chunk = String(event.text || '');
+    if (chunk) {
+      streamingText += chunk;
+      renderChatMessages(true);
+    }
+    return;
+  }
   if (event.type === 'queued') {
-    if (event.id === requestId) busy = false;
+    if (event.id === requestId) {
+      busy = false;
+      streamingText = '';
+      streamingUserPrompt = '';
+      updateComposerButton();
+    }
     state = bridge ? JSON.parse(bridge.getState()) : state;
+    refreshSettings();
     setStageState('idle');
     return;
   }
   if (event.type === 'reply' && event.id === requestId) {
+    const usedLabel = streamingModelLabel || liveModelInfo.label;
+    const usedSlot = streamingSlot || liveModelInfo.slot;
     busy = false;
+    streamingText = '';
+    streamingUserPrompt = '';
+    stagedImageThumb = null;
+    stagedImageFlag = false;
+    stagedFile = null;
     state = bridge ? JSON.parse(bridge.getState()) : state;
+    if (state.history?.length) {
+      turnModelBadges.set(state.history.length - 1, { label: usedLabel, slot: usedSlot });
+    }
+    updateComposerButton();
     refreshSettings();
     setStageState('idle');
     return;
@@ -1483,6 +2116,10 @@ window.MyraaEvents = event => {
     if (event.message) toast(event.message, 3600);
     if (event.service === 'text' || event.id === requestId) {
       busy = false;
+      streamingText = '';
+      streamingUserPrompt = '';
+      updateComposerButton();
+      renderChatMessages(false);
       setStageState('idle');
     }
     return;
@@ -1528,8 +2165,10 @@ function toggleVoiceMic() {
     return;
   }
   bridge.stopSpeech();
+  const activeSlot = (state.pro?.activeSlot || liveModelInfo.slot || 'gemini').toLowerCase();
   const activeProv = (state.provider || '').toLowerCase();
-  const isNonGemini = activeProv === 'grok' || activeProv === 'groq' || activeProv === 'github'
+  const isNonGemini = activeSlot === 'github'
+    || activeProv === 'grok' || activeProv === 'groq' || activeProv === 'github'
     || (!state.keyConfigured && !!state.pro?.hasGithubToken)
     || (state.model && !state.model.toLowerCase().startsWith('gemini'));
   if (isNonGemini) {
@@ -1587,6 +2226,45 @@ function toggleVoiceMic() {
 // ---------- Event Wiring ----------
 el('voice').onclick = toggleVoiceMic;
 el('menu-toggle').onclick = () => { vibe(8); setDrawerOpen(true); };
+el('model-switcher-btn').onclick = openModelPicker;
+el('slot-gemini-refresh').onclick = () => {
+  if (!bridge?.refreshGeminiModels) { toast('Model sync runs inside the Android app.'); return; }
+  const btn = el<HTMLButtonElement>('slot-gemini-refresh');
+  btn.disabled = true;
+  btn.textContent = 'Syncing…';
+  bridge.refreshGeminiModels();
+};
+el('chat-toggle-btn').onclick = () => { vibe(8); setChatOpen(!chatOpen); };
+el('chat-minimize-btn').onclick = () => { vibe(6); setChatOpen(false); };
+el('chat-clear-btn').onclick = () => {
+  if (confirm('Clear conversation history on this device?')) {
+    bridge?.clearHistory();
+    turnModelBadges.clear();
+    state = bridge ? JSON.parse(bridge.getState()) : { ...state, history: [] };
+    renderChatMessages(false);
+    renderSearchResults();
+    toast('History cleared.', 1800);
+  }
+};
+el('composer-camera').onclick = () => {
+  vibe(10);
+  if (!bridge?.openCamera) { toast('Camera capture runs inside the Android app.'); return; }
+  bridge.openCamera();
+};
+el('composer-attach').onclick = () => {
+  vibe(10);
+  if (!bridge?.pickFile) { toast('File & photo attachment runs inside the Android app.'); return; }
+  bridge.pickFile();
+};
+el('composer-send').onclick = sendTypedMessage;
+el<HTMLTextAreaElement>('chat-input').addEventListener('input', autoResizeComposer);
+el<HTMLTextAreaElement>('chat-input').addEventListener('keydown', event => {
+  const ke = event as KeyboardEvent;
+  if (ke.key === 'Enter' && !ke.shiftKey) {
+    ke.preventDefault();
+    sendTypedMessage();
+  }
+});
 el('drawer-close').onclick = () => setDrawerOpen(false);
 el('drawer-backdrop').onclick = () => setDrawerOpen(false);
 el('settings').onclick = openSettings;
@@ -1912,7 +2590,9 @@ el('search-clear').onclick = () => { el<HTMLInputElement>('search').value = ''; 
 el('clear-history').onclick = () => {
   if (confirm('Clear conversation history on this device?')) {
     bridge?.clearHistory();
-    state = bridge ? JSON.parse(bridge.getState()) : state;
+    turnModelBadges.clear();
+    state = bridge ? JSON.parse(bridge.getState()) : { ...state, history: [] };
+    renderChatMessages(false);
     renderSearchResults();
     toast('History cleared.');
   }
@@ -2058,7 +2738,7 @@ el<HTMLInputElement>('reduce-motion').addEventListener('change', () => {
   localStorage.setItem(MOTION_KEY, String(reduce));
 });
 
-for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dialog', 'mcp-dialog']) {
+for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dialog', 'mcp-dialog', 'model-picker-dialog']) {
   const dialog = el<HTMLDialogElement>(id);
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
 }

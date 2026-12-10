@@ -107,28 +107,36 @@ final class CodeArchitectEngine {
     if (key.isEmpty() && !hasGhBrain) {
       throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini, Grok, Groq API key or GitHub Models PAT in Settings.");
     }
+    String activeSlot = JarvisPrefs.activeSlot(app);
+    boolean preferGithubSlot = GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) && hasGhBrain;
     String model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim().replaceFirst("^models/", "");
     if ("gemini-3.5-flash".equalsIgnoreCase(model) || model.isEmpty()) {
       model = GeminiAccess.DEFAULT_GEMINI_MODEL;
       prefs.edit().putString("model", model).apply();
     }
     String provider = GeminiAccess.detectProvider(key, model);
-    if (!key.isEmpty() && !GeminiAccess.isProviderModelMatch(provider, model)) {
-      if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
-        model = GeminiAccess.DEFAULT_GEMINI_MODEL;
-      } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
-        model = JarvisPrefs.dualBrainModel(app);
-      } else {
-        try {
-          GeminiAccess.VerificationResult detected = new GeminiAccess(conn::open)
-            .verifyAndDetectModel(key, "", connSink::connection);
-          provider = detected.provider;
-          model = detected.model;
-        } catch (Exception ignored) {
-          model = GeminiAccess.pickBestOpenAiModel(provider, "", java.util.Collections.emptyList());
-        }
+    if (!preferGithubSlot && !key.isEmpty()) {
+      if (GeminiAccess.PROVIDER_GEMINI.equals(provider) && JarvisPrefs.geminiAutoSwitch(app)) {
+        String smart = GeminiAccess.pickSmartGeminiModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
+        if (!smart.isEmpty()) model = smart;
       }
-      prefs.edit().putString("model", model).putString("provider", provider).apply();
+      if (!GeminiAccess.isProviderModelMatch(provider, model)) {
+        if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
+          model = GeminiAccess.DEFAULT_GEMINI_MODEL;
+        } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
+          model = JarvisPrefs.dualBrainModel(app);
+        } else {
+          try {
+            GeminiAccess.VerificationResult detected = new GeminiAccess(conn::open)
+              .verifyAndDetectModel(key, "", connSink::connection);
+            provider = detected.provider;
+            model = detected.model;
+          } catch (Exception ignored) {
+            model = GeminiAccess.pickBestOpenAiModel(provider, "", java.util.Collections.emptyList());
+          }
+        }
+        prefs.edit().putString("model", model).putString("provider", provider).apply();
+      }
     }
 
     boolean isFix = "fix".equalsIgnoreCase(mode)
@@ -168,7 +176,21 @@ final class CodeArchitectEngine {
     boolean usedSecondaryAsPrimary = false;
     Exception lastFailure = null;
     int fastThinkingBudget = isFix ? 512 : 1024;
-    if (!key.isEmpty()) {
+    if (preferGithubSlot || key.isEmpty()) {
+      try {
+        raw = DualBrainRouter.callSecondaryBrainStream(app, systemPrompt, userMsg.toString(), 4096, conn, cancel, connSink, observer);
+        usedSecondaryAsPrimary = true;
+      } catch (Exception ghErr) {
+        if (ghErr instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw ghErr;
+        lastFailure = ghErr;
+        if (!key.isEmpty() && JarvisPrefs.dualBrainFailover(app)) {
+          if (observer != null) observer.onStatus("failover", "GitHub slot busy — switching to Gemini live stream…");
+          raw = generateRawStream(provider, key, model, systemPrompt, userMsg.toString(), fastThinkingBudget, conn, cancel, connSink, app, observer);
+        } else {
+          throw ghErr;
+        }
+      }
+    } else {
       try {
         raw = generateRawStream(provider, key, model, systemPrompt, userMsg.toString(), fastThinkingBudget, conn, cancel, connSink, app, observer);
         String probe = extractHtmlDocument(raw);
@@ -192,9 +214,6 @@ final class CodeArchitectEngine {
           throw primaryErr;
         }
       }
-    } else {
-      raw = DualBrainRouter.callSecondaryBrainStream(app, systemPrompt, userMsg.toString(), 4096, conn, cancel, connSink, observer);
-      usedSecondaryAsPrimary = true;
     }
 
     if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
@@ -380,6 +399,9 @@ final class CodeArchitectEngine {
                 if (observer != null) observer.onStatus("failover", "Auto-detecting live Gemini model for your API key…");
                 List<String> liveModels = new GeminiAccess(conn::open).listGeminiModels(
                   key, connSink == null ? null : connSink::connection);
+                if (app != null && !liveModels.isEmpty()) {
+                  JarvisPrefs.saveGeminiDiscoveredModels(app, liveModels);
+                }
                 String best = GeminiAccess.pickBestGeminiModel(liveModels);
                 if (!best.isEmpty() && !candidates.contains(best)) {
                   candidates.add(i + 1, best);

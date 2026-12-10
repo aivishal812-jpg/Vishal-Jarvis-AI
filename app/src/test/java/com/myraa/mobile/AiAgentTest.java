@@ -917,6 +917,47 @@ public class AiAgentTest {
     assertTrue("GitHub max_tokens must be capped at 4096", streamReqBody[0].contains("\"max_tokens\":4096"));
   }
 
+  @Test public void dualSlotAutoSwitchAndFileAttachmentStaging() {
+    // 1. Selective GitHub slot strictly curated to ChatGPT & DeepSeek
+    java.util.List<String> ghModels = java.util.Arrays.asList(GeminiAccess.PREFERRED_GITHUB_MODELS);
+    assertEquals(4, ghModels.size());
+    assertTrue(ghModels.contains("openai/gpt-4o"));
+    assertTrue(ghModels.contains("deepseek/DeepSeek-V3-0324"));
+    assertTrue(ghModels.contains("deepseek/DeepSeek-R1"));
+    assertTrue(ghModels.contains("openai/gpt-4o-mini"));
+
+    // 2. Smart GitHub auto-switch picks GPT-4o for vision, DeepSeek-R1 for math/reasoning, DeepSeek-V3 for code, GPT-4o-mini for quick chat
+    assertEquals("openai/gpt-4o", GeminiAccess.pickSmartGithubModel("describe this photo", false, false, true, false));
+    assertEquals("deepseek/DeepSeek-R1", GeminiAccess.pickSmartGithubModel("prove the quadratic formula step by step", false, true, false, false));
+    assertEquals("deepseek/DeepSeek-V3-0324", GeminiAccess.pickSmartGithubModel("write a Python script for quicksort", true, false, false, false));
+    assertEquals("openai/gpt-4o-mini", GeminiAccess.pickSmartGithubModel("hello", false, false, false, false));
+
+    // 3. Smart Gemini auto-switch picks from discovered API-key models by task
+    java.util.List<String> discovered = java.util.Arrays.asList("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite");
+    assertEquals("gemini-2.5-pro", GeminiAccess.pickSmartGeminiModel("architect a complex compiler", discovered, true, false, false));
+    assertEquals("gemini-2.5-flash", GeminiAccess.pickSmartGeminiModel("hi", discovered, false, false, false));
+    assertEquals("gemini-2.5-pro", GeminiAccess.pickSmartGeminiModel("analyze this attached picture and explain", discovered, false, false, true));
+    assertEquals("gemini-2.5-flash-lite", GeminiAccess.pickSmartGeminiModel("hi", java.util.Collections.singletonList("gemini-2.5-flash-lite"), false, false, false));
+
+    // 4. Short model labels for top real-time header
+    assertEquals("GPT-4o", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "openai/gpt-4o"));
+    assertEquals("GPT-4o Mini", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "openai/gpt-4o-mini"));
+    assertEquals("DeepSeek V3", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "deepseek/DeepSeek-V3-0324"));
+    assertEquals("DeepSeek R1", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "deepseek/DeepSeek-R1"));
+    assertEquals("Gemini 2.5 Flash", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GEMINI, "gemini-2.5-flash"));
+
+    // 5. FileAttachment MIME/extension support, size formatting & PDF text extraction
+    assertTrue(FileAttachment.isLikelyTextFile("text/plain", "notes.txt"));
+    assertTrue(FileAttachment.isLikelyTextFile("application/octet-stream", "main.py"));
+    assertTrue(FileAttachment.isLikelyTextFile("application/json", "data.json"));
+    assertFalse(FileAttachment.isLikelyTextFile("application/zip", "archive.zip"));
+    assertEquals("512 B", FileAttachment.formatSize(512));
+    assertEquals("2.0 KB", FileAttachment.formatSize(2048));
+    byte[] fakePdf = "%PDF-1.4 (Hello Vishal Jarvis Report 2026) Tj".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    String extracted = FileAttachment.extractReadableAsciiFromPdf(fakePdf, 500);
+    assertTrue(extracted.contains("Hello Vishal Jarvis Report 2026"));
+  }
+
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
     final java.util.Map<String, String> reqHeaders = new java.util.LinkedHashMap<>();
     final java.io.ByteArrayOutputStream reqOut = new java.io.ByteArrayOutputStream();

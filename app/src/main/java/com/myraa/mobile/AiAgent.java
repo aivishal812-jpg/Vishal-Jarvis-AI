@@ -151,34 +151,70 @@ final class AiAgent {
       listener.event(json("type", "delta", "id", taskId, "text", offlineAns));
       return offlineAns;
     }
-    if (key.isEmpty() && hasSecondaryBrain) {
+    String image = ImageAttachment.take(task.id);
+    FileAttachment.Payload filePayload = FileAttachment.take(task.id);
+    String effectivePrompt = filePayload != null ? (filePayload.buildPromptPrefix() + task.prompt) : task.prompt;
+    boolean research = needsResearch(task.prompt);
+    boolean coding = isCodingRequest(task.prompt);
+    boolean math = isMathRequest(task.prompt);
+    boolean writingOrCoding = isWritingOrCodingRequest(task.prompt);
+    boolean recovery = task.toolStarted;
+
+    String activeSlot = JarvisPrefs.activeSlot(app);
+    String model;
+    String provider;
+    boolean autoSwitchUsed = false;
+
+    if ((GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) || key.isEmpty()) && hasSecondaryBrain) {
       key = CredentialVault.readGithubToken(prefs);
-      prefs.edit().putString("model", JarvisPrefs.dualBrainModel(app)).putString("provider", GeminiAccess.PROVIDER_GITHUB).apply();
-    }
-    String model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim();
-    if ("gemini-3.5-flash".equalsIgnoreCase(model)) {
-      model = GeminiAccess.DEFAULT_GEMINI_MODEL;
-      prefs.edit().putString("model", model).apply();
-    }
-    String provider = GeminiAccess.detectProvider(key, model);
-    if (!GeminiAccess.isProviderModelMatch(provider, model)) {
-      if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
+      provider = GeminiAccess.PROVIDER_GITHUB;
+      autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app);
+      model = autoSwitchUsed
+        ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
+        : JarvisPrefs.dualBrainModel(app);
+    } else {
+      model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim();
+      if ("gemini-3.5-flash".equalsIgnoreCase(model)) {
         model = GeminiAccess.DEFAULT_GEMINI_MODEL;
-      } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
-        model = JarvisPrefs.dualBrainModel(app);
-      } else {
-        try {
-          GeminiAccess.VerificationResult detected = new GeminiAccess(connections::open)
-            .verifyAndDetectModel(key, "", listener::connection);
-          provider = detected.provider;
-          model = detected.model;
-        } catch (Exception ignored) {
-          model = GeminiAccess.pickBestOpenAiModel(provider, "", java.util.Collections.emptyList());
+        prefs.edit().putString("model", model).apply();
+      }
+      provider = GeminiAccess.detectProvider(key, model);
+      if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
+        autoSwitchUsed = JarvisPrefs.geminiAutoSwitch(app);
+        if (autoSwitchUsed) {
+          List<String> discovered = JarvisPrefs.geminiDiscoveredModels(app);
+          String smart = GeminiAccess.pickSmartGeminiModel(task.prompt, discovered, coding, math, image != null || filePayload != null);
+          if (!smart.isEmpty()) model = smart;
         }
       }
-      prefs.edit().putString("model", model).putString("provider", provider).apply();
+      if (!GeminiAccess.isProviderModelMatch(provider, model)) {
+        if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
+          model = GeminiAccess.DEFAULT_GEMINI_MODEL;
+        } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
+          model = JarvisPrefs.dualBrainModel(app);
+        } else {
+          try {
+            GeminiAccess.VerificationResult detected = new GeminiAccess(connections::open)
+              .verifyAndDetectModel(key, "", listener::connection);
+            provider = detected.provider;
+            model = detected.model;
+          } catch (Exception ignored) {
+            model = GeminiAccess.pickBestOpenAiModel(provider, "", java.util.Collections.emptyList());
+          }
+        }
+        prefs.edit().putString("model", model).putString("provider", provider).apply();
+      }
     }
     if (!model.matches("[A-Za-z0-9._/-]{1,120}")) throw new GeminiAccess.Failure("MODEL_FORMAT_INVALID", 0, "Enter a valid model identifier in Settings.");
+    listener.event(json(
+      "type", "model-active",
+      "id", taskId,
+      "slot", GeminiAccess.PROVIDER_GITHUB.equals(provider) ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
+      "provider", provider,
+      "model", model,
+      "label", GeminiAccess.shortModelLabel(provider, model),
+      "auto", autoSwitchUsed
+    ));
     String personality;
     try { personality = new String(readLimited(app.getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
     catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Bengali. Be honest about your capabilities."; }
@@ -196,18 +232,15 @@ final class AiAgent {
       if (turnText.isEmpty()) continue;
       contents.put(json("role", role, "parts", new JSONArray().put(json("text", turnText))));
     }
-    JSONArray userParts = new JSONArray().put(json("text", task.prompt));
-    String image = ImageAttachment.take(task.id);
+    JSONArray userParts = new JSONArray().put(json("text", effectivePrompt));
     if (image != null) userParts.put(json("inline_data", json("mime_type", "image/jpeg", "data", image)));
+    if (filePayload != null && filePayload.isPdf() && filePayload.base64Pdf != null && !filePayload.base64Pdf.isEmpty()) {
+      userParts.put(json("inline_data", json("mime_type", "application/pdf", "data", filePayload.base64Pdf)));
+    }
     contents.put(json("role", "user", "parts", userParts));
     String fallback = JarvisPrefs.fallbackModel(app);
     boolean fallbackUsed = fallback.isEmpty() || fallback.equals(model) || !GeminiAccess.isProviderModelMatch(provider, fallback);
-    boolean research = needsResearch(task.prompt);
-    boolean coding = isCodingRequest(task.prompt);
-    boolean math = isMathRequest(task.prompt);
-    boolean writingOrCoding = isWritingOrCodingRequest(task.prompt);
-    boolean recovery = task.toolStarted;
-    if (!recovery && image == null && CodeArchitectEngine.isInteractiveHtmlBuildRequest(task.prompt)) {
+    if (!recovery && image == null && filePayload == null && CodeArchitectEngine.isInteractiveHtmlBuildRequest(task.prompt)) {
       String derivedTitle = CodeArchitectEngine.deriveTitle(task.prompt, "");
       boolean hasBengali = task.prompt != null && task.prompt.matches("(?s).*[\u0980-\u09FF].*");
       CodingLauncher launcher = codingLauncher;
@@ -320,14 +353,14 @@ final class AiAgent {
       task.prompt, hasPrimaryKey, hasSecondaryBrain, JarvisPrefs.dualBrainMoa(app));
     try {
       String primaryAnswer = !GeminiAccess.PROVIDER_GEMINI.equals(provider)
-        ? runOpenAi(provider, key, model, prefs, instruction, history, task, image, recovery, writingOrCoding, coding, math)
-        : runGeminiLoop(key, model, fallback, fallbackUsed, prefs, instruction, contents, task, recovery, research, writingOrCoding, coding, math, inlineCalc);
+        ? runOpenAi(provider, key, model, prefs, instruction, history, task, effectivePrompt, image, recovery, writingOrCoding, coding, math)
+        : runGeminiLoop(key, model, fallback, fallbackUsed, prefs, instruction, contents, task, effectivePrompt, recovery, research, writingOrCoding, coding, math, inlineCalc);
       AiTaskStore.Task curTask = store.find(taskId);
       boolean toolAlreadyUsed = curTask != null && curTask.toolStarted;
       boolean deepPrompt = task.prompt != null && task.prompt.trim().length() >= 90;
       if (plannedRoute == DualBrainRouter.Route.DUAL_BRAIN_MOA && deepPrompt && !voice && !recovery && !toolAlreadyUsed
           && !GeminiAccess.PROVIDER_GITHUB.equals(provider) && primaryAnswer != null && primaryAnswer.length() >= 300) {
-        String refined = DualBrainRouter.moaRefineAnswer(app, task.prompt, primaryAnswer, connections, listener::connection);
+        String refined = DualBrainRouter.moaRefineAnswer(app, effectivePrompt, primaryAnswer, connections, listener::connection);
         if (refined != null && !refined.equals(primaryAnswer)) {
           listener.event(json("type", "capability", "tools", true, "message", "Dual-Brain MoA (GitHub Models) verified and refined this response."));
           return refined;
@@ -338,8 +371,14 @@ final class AiAgent {
       if (primaryError instanceof InterruptedException) throw primaryError;
       if (hasSecondaryBrain && JarvisPrefs.dualBrainFailover(app) && !GeminiAccess.PROVIDER_GITHUB.equals(provider) && !recovery) {
         try {
-          listener.event(json("type", "capability", "tools", true, "message", "Primary brain unavailable — Dual-Brain Router seamlessly switched to GitHub Models (" + JarvisPrefs.dualBrainModel(app) + ")."));
-          String secAnswer = DualBrainRouter.callSecondaryBrain(app, instruction, task.prompt, 4000, connections, listener::connection);
+          String ghModel = JarvisPrefs.githubAutoSwitch(app)
+            ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
+            : JarvisPrefs.dualBrainModel(app);
+          listener.event(json("type", "model-active", "id", taskId, "slot", GeminiAccess.PROVIDER_GITHUB,
+            "provider", GeminiAccess.PROVIDER_GITHUB, "model", ghModel,
+            "label", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, ghModel), "auto", true));
+          listener.event(json("type", "capability", "tools", true, "message", "Gemini unavailable — auto-switched to GitHub Models (" + GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, ghModel) + ")."));
+          String secAnswer = DualBrainRouter.callSecondaryBrain(app, instruction, effectivePrompt, 4000, connections, listener::connection);
           if (secAnswer != null && !secAnswer.trim().isEmpty()) {
             listener.event(json("type", "delta", "id", taskId, "text", secAnswer.trim()));
             return secAnswer.trim();
@@ -356,13 +395,21 @@ final class AiAgent {
   }
 
   private String runGeminiLoop(String key, String model, String fallback, boolean fallbackUsed, SharedPreferences prefs,
-      String instruction, JSONArray contents, AiTaskStore.Task task, boolean recovery, boolean research,
+      String instruction, JSONArray contents, AiTaskStore.Task task, String effectivePrompt, boolean recovery, boolean research,
       boolean writingOrCoding, boolean coding, boolean math, String inlineCalc) throws Exception {
     JSONArray functionTools = new JSONArray().put(json("functionDeclarations", MobileTools.declarations()));
     JSONArray searchTools = new JSONArray().put(json("google_search", new JSONObject()));
     StringBuilder visible = new StringBuilder();
     boolean suppressFunctions = recovery;
     boolean autoDetectTried = false;
+    List<String> geminiCandidates = new ArrayList<>();
+    for (String d : JarvisPrefs.geminiDiscoveredModels(app)) {
+      if (!d.equalsIgnoreCase(model) && !geminiCandidates.contains(d)) geminiCandidates.add(d);
+    }
+    for (String fb : GeminiAccess.geminiFallbackCandidates(model)) {
+      if (!geminiCandidates.contains(fb)) geminiCandidates.add(fb);
+    }
+    int geminiFbIdx = 0;
     int codeAuditRetries = 0;
     int thinkingBudget = coding ? 1024 : (math ? (inlineCalc.isEmpty() ? 1024 : 0) : 0);
     int maxOutTokens = coding ? 16384 : ((writingOrCoding || math) ? 6144 : (voice ? 1024 : 3072));
@@ -378,20 +425,41 @@ final class AiAgent {
           try {
             GeminiAccess.VerificationResult detected = new GeminiAccess(connections::open)
               .verifyAndDetectModel(key, "", listener::connection);
+            if (GeminiAccess.PROVIDER_GEMINI.equals(detected.provider) && detected.availableModels != null && !detected.availableModels.isEmpty()) {
+              JarvisPrefs.saveGeminiDiscoveredModels(app, detected.availableModels);
+              for (String dm : detected.availableModels) {
+                if (!dm.equalsIgnoreCase(model) && !geminiCandidates.contains(dm)) geminiCandidates.add(0, dm);
+              }
+            }
             if (!GeminiAccess.PROVIDER_GEMINI.equals(detected.provider)) {
               prefs.edit().putString("model", detected.model).putString("provider", detected.provider).apply();
-              return runOpenAi(detected.provider, key, detected.model, prefs, instruction, store.history(), task, null, recovery, writingOrCoding, coding, math);
+              return runOpenAi(detected.provider, key, detected.model, prefs, instruction, store.history(), task, effectivePrompt, null, recovery, writingOrCoding, coding, math);
             } else if (!detected.model.equals(model)) {
               model = detected.model;
               prefs.edit().putString("model", model).putString("provider", detected.provider).apply();
+              listener.event(json("type", "model-active", "id", taskId, "slot", GeminiAccess.PROVIDER_GEMINI,
+                "provider", GeminiAccess.PROVIDER_GEMINI, "model", model,
+                "label", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GEMINI, model), "auto", true));
               round--; continue;
             }
           } catch (Exception ignored) { }
         }
-        if (!fallbackUsed && visible.length() == 0 && (code == 404 || code == 429 || code == 500 || code == 503 || code == 504)) {
-          fallbackUsed = true; model = fallback;
-          listener.event(json("type", "capability", "tools", true, "message", "The main model is busy or unavailable, so Jarvis switched to the backup model " + fallback + "."));
-          round--; continue;
+        if (visible.length() == 0 && (code == 404 || code == 429 || code == 500 || code == 503 || code == 504)) {
+          String nextModel = "";
+          if (!fallbackUsed && !fallback.isEmpty() && !fallback.equalsIgnoreCase(model)) {
+            fallbackUsed = true;
+            nextModel = fallback;
+          } else if (geminiFbIdx < geminiCandidates.size()) {
+            nextModel = geminiCandidates.get(geminiFbIdx++);
+          }
+          if (!nextModel.isEmpty()) {
+            model = nextModel;
+            listener.event(json("type", "model-active", "id", taskId, "slot", GeminiAccess.PROVIDER_GEMINI,
+              "provider", GeminiAccess.PROVIDER_GEMINI, "model", model,
+              "label", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GEMINI, model), "auto", true));
+            listener.event(json("type", "capability", "tools", true, "message", "Auto-switched to " + GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GEMINI, model) + "."));
+            round--; continue;
+          }
         }
         if (research && failure.status == 400) throw new GeminiAccess.Failure("SEARCH_UNAVAILABLE", 400,
           "Google Search grounding is unavailable for this model or project. Choose a supported Gemini model in Settings and retry this research task.");
@@ -469,10 +537,11 @@ final class AiAgent {
   }
 
   private String runOpenAi(String provider, String key, String model, SharedPreferences prefs, String instruction,
-      JSONArray history, AiTaskStore.Task task, String image, boolean recovery, boolean writingOrCoding, boolean coding, boolean math) throws Exception {
+      JSONArray history, AiTaskStore.Task task, String effectivePrompt, String image, boolean recovery, boolean writingOrCoding, boolean coding, boolean math) throws Exception {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     boolean compactBudget = isGroq || isGithub;
+    String userTextForModel = isGithub ? DualBrainRouter.trimForGithubFreeTier(effectivePrompt, 12000) : effectivePrompt;
     JSONArray messages = new JSONArray();
     messages.put(json("role", "system", "content", instruction));
     int openAiHistoryCap = compactBudget ? (voice ? 4 : 8) : (voice ? 6 : MAX_HISTORY);
@@ -489,11 +558,11 @@ final class AiAgent {
     int userMsgIndex = messages.length();
     if (image != null) {
       JSONArray contentArr = new JSONArray()
-        .put(json("type", "text", "text", task.prompt))
+        .put(json("type", "text", "text", userTextForModel))
         .put(json("type", "image_url", "image_url", json("url", "data:image/jpeg;base64," + image)));
       messages.put(json("role", "user", "content", contentArr));
     } else {
-      messages.put(json("role", "user", "content", task.prompt));
+      messages.put(json("role", "user", "content", userTextForModel));
     }
     JSONArray openAiTools = compactBudget ? MobileTools.compactOpenAiTools() : MobileTools.openAiTools();
     List<String> groqFallbacks = new ArrayList<>();
@@ -572,7 +641,13 @@ final class AiAgent {
           if ((isGroq || isGithub) && groqFallbackIdx < groqFallbacks.size()
               && (code == 400 || code == 404 || code == 413 || code == 429 || code == 503)) {
             model = groqFallbacks.get(groqFallbackIdx++);
-            if (code == 404) prefs.edit().putString("model", model).apply();
+            if (isGithub) {
+              listener.event(json("type", "model-active", "id", taskId, "slot", GeminiAccess.PROVIDER_GITHUB,
+                "provider", GeminiAccess.PROVIDER_GITHUB, "model", model,
+                "label", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, model), "auto", true));
+            } else if (code == 404) {
+              prefs.edit().putString("model", model).apply();
+            }
             round--;
             continue;
           }

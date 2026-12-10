@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
   private static final int EXPORT_TRANSCRIPT_REQUEST = 93;
   private static final int PICK_IMAGE_REQUEST = 95;
   private static final int CAPTURE_IMAGE_REQUEST = 96;
+  private static final int PICK_FILE_REQUEST = 105;
   private static final int CAMERA_FOR_PHOTO_REQUEST = 97;
   private static final int EXPORT_HTML_REQUEST = 98;
   private static final int EXPORT_ZIP_REQUEST = 99;
@@ -328,6 +329,20 @@ public class MainActivity extends Activity {
     try { startActivityForResult(Intent.createChooser(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), "Choose a photo for Jarvis"), PICK_IMAGE_REQUEST); }
     catch (RuntimeException e) { emit(json("type", "image-attached", "ok", false, "message", "No gallery or file app is available.")); }
   }
+  private void launchFilePicker() {
+    try {
+      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+        .addCategory(Intent.CATEGORY_OPENABLE)
+        .setType("*/*")
+        .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+          "image/*", "application/pdf", "text/*", "application/json",
+          "application/xml", "application/javascript", "text/csv", "text/markdown"
+        });
+      startActivityForResult(intent, PICK_FILE_REQUEST);
+    } catch (RuntimeException e) {
+      emit(json("type", "file-attached", "ok", false, "message", "No file picker app is available on this device."));
+    }
+  }
   private void stageImage(Uri uri) {
     settingsNetwork.execute(() -> {
       try {
@@ -335,6 +350,24 @@ public class MainActivity extends Activity {
         emit(json("type", "image-attached", "ok", true, "thumb", thumb, "message", "Photo attached. Ask anything about it."));
       } catch (Exception e) {
         emit(json("type", "image-attached", "ok", false, "message", e instanceof IllegalArgumentException ? e.getMessage() : "That photo could not be read."));
+      }
+    });
+  }
+  private void stageFile(Uri uri) {
+    settingsNetwork.execute(() -> {
+      try {
+        String mime = getContentResolver().getType(uri);
+        if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("image/")) {
+          String thumb = ImageAttachment.stage(MainActivity.this, uri);
+          emit(json("type", "image-attached", "ok", true, "thumb", thumb, "message", "Photo attached. Ask anything about it."));
+          return;
+        }
+        JSONObject summary = FileAttachment.stage(MainActivity.this, uri);
+        emit(json("type", "file-attached", "ok", true, "file", summary,
+          "message", "Attached " + summary.optString("name") + " (" + summary.optString("sizeLabel") + ")"));
+      } catch (Exception e) {
+        emit(json("type", "file-attached", "ok", false,
+          "message", e instanceof IllegalArgumentException ? e.getMessage() : "That file could not be read."));
       }
     });
   }
@@ -834,6 +867,20 @@ public class MainActivity extends Activity {
       "wifiVault", WifiVaultStore.listMetadata(this),
       "mcpServers", McpClientManager.listSafeMetadata(this));
     try {
+      String slot = JarvisPrefs.activeSlot(this);
+      boolean hasGh = DualBrainRouter.hasSecondaryBrain(this);
+      if (GeminiAccess.PROVIDER_GITHUB.equals(slot) && !hasGh && prefs.contains("keyCipher")) slot = GeminiAccess.PROVIDER_GEMINI;
+      if (!prefs.contains("keyCipher") && hasGh) slot = GeminiAccess.PROVIDER_GITHUB;
+      List<String> discoveredGemini = JarvisPrefs.geminiDiscoveredModels(this);
+      JSONArray geminiArr = new JSONArray();
+      for (String gm : discoveredGemini) geminiArr.put(gm);
+      if (geminiArr.length() == 0) {
+        for (String gm : GeminiAccess.PREFERRED_GEMINI_MODELS) geminiArr.put(gm);
+      }
+      JSONArray githubArr = new JSONArray();
+      for (String ghm : GeminiAccess.PREFERRED_GITHUB_MODELS) githubArr.put(ghm);
+      String shownModel = GeminiAccess.PROVIDER_GITHUB.equals(slot) ? JarvisPrefs.dualBrainModel(this) : activeModel;
+      String shownLabel = GeminiAccess.shortModelLabel(slot, shownModel);
       value.put("pro", json("wakeWord", JarvisPrefs.wakeWord(this), "wakeStatus", WakeWordService.lastStatus,
         "busyMode", JarvisPrefs.busyMode(this), "busyAutoReply", JarvisPrefs.busyAutoReply(this),
         "proactiveMode", JarvisPrefs.proactiveMode(this),
@@ -842,7 +889,8 @@ public class MainActivity extends Activity {
         "fallbackModel", JarvisPrefs.fallbackModel(this), "reminders", ReminderStore.all(this).length(), "notes", NoteStore.all(this).length(),
         "vaultCount", KnowledgeVaultStore.all(this).length(),
         "imageAttached", ImageAttachment.hasStaged(),
-        "hasGithubToken", CredentialVault.hasGithubToken(prefs),
+        "fileAttached", FileAttachment.stagedSummary(),
+        "hasGithubToken", hasGh,
         "hasHfToken", CredentialVault.hasHfToken(prefs),
         "hasSketchfabToken", CredentialVault.has3dKey(prefs, "sketchfab"),
         "hasMeshyKey", CredentialVault.has3dKey(prefs, "meshy"),
@@ -854,6 +902,12 @@ public class MainActivity extends Activity {
         "dualBrainMoa", JarvisPrefs.dualBrainMoa(this),
         "dualBrainFailover", JarvisPrefs.dualBrainFailover(this),
         "dualBrainModel", JarvisPrefs.dualBrainModel(this),
+        "activeSlot", slot,
+        "geminiAutoSwitch", JarvisPrefs.geminiAutoSwitch(this),
+        "githubAutoSwitch", JarvisPrefs.githubAutoSwitch(this),
+        "geminiModels", geminiArr,
+        "githubModels", githubArr,
+        "activeModelLabel", shownLabel,
         "mem0ProfileCount", SemanticMemoryEngine.profileCount(this)));
     } catch (JSONException ignored) { }
 
@@ -968,6 +1022,13 @@ public class MainActivity extends Activity {
                   .remove("providerErrorCode");
               }
               if (!edit.commit()) throw new Exception("The settings could not be saved on this device.");
+            }
+            if (verifiedResult != null && GeminiAccess.PROVIDER_GEMINI.equals(verifiedResult.provider) && !effectiveKey.isEmpty()) {
+              List<String> discovered = provider.listGeminiModels(effectiveKey, null);
+              if (!discovered.isEmpty()) JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, discovered);
+              else if (verifiedResult.availableModels != null && !verifiedResult.availableModels.isEmpty()) {
+                JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, verifiedResult.availableModels);
+              }
             }
             String okMessage;
             if (verifiedResult != null) {
@@ -1560,7 +1621,64 @@ public class MainActivity extends Activity {
           } else launchGallery();
         }).setNegativeButton("Cancel", null).show());
     }
+    @JavascriptInterface public void openCamera() {
+      runOnUiThread(() -> {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchCamera();
+        else requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_FOR_PHOTO_REQUEST);
+      });
+    }
+    @JavascriptInterface public void pickFile() {
+      runOnUiThread(() -> launchFilePicker());
+    }
     @JavascriptInterface public void clearImage() { ImageAttachment.clear(); }
+    @JavascriptInterface public void clearFile() { FileAttachment.clear(); }
+    @JavascriptInterface public String selectAiSlot(String rawSlot, String rawModel, boolean autoSwitch) {
+      String slot = GeminiAccess.PROVIDER_GITHUB.equalsIgnoreCase(rawSlot) ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI;
+      String cleanModel = rawModel == null ? "" : rawModel.trim();
+      SharedPreferences.Editor edit = prefs.edit();
+      edit.putString(JarvisPrefs.ACTIVE_SLOT, slot);
+      if (GeminiAccess.PROVIDER_GITHUB.equals(slot)) {
+        edit.putBoolean(JarvisPrefs.GITHUB_AUTO_SWITCH, autoSwitch);
+        if (!cleanModel.isEmpty() && cleanModel.matches("[A-Za-z0-9._/-]{2,120}")) {
+          edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, cleanModel);
+        }
+      } else {
+        edit.putBoolean(JarvisPrefs.GEMINI_AUTO_SWITCH, autoSwitch);
+        if (!cleanModel.isEmpty() && cleanModel.matches("[A-Za-z0-9._-]{2,100}")) {
+          edit.putString("model", cleanModel);
+        }
+      }
+      edit.commit();
+      String effectiveModel = GeminiAccess.PROVIDER_GITHUB.equals(slot)
+        ? JarvisPrefs.dualBrainModel(MainActivity.this)
+        : prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
+      String label = GeminiAccess.shortModelLabel(slot, effectiveModel);
+      emit(json("type", "model-active", "slot", slot, "provider", slot, "model", effectiveModel, "label", label, "auto", autoSwitch));
+      emit(json("type", "state", "state", state()));
+      return json("ok", true, "slot", slot, "model", effectiveModel, "label", label, "auto", autoSwitch).toString();
+    }
+    @JavascriptInterface public void refreshGeminiModels() {
+      settingsNetwork.execute(() -> {
+        try {
+          String key = "";
+          try { key = readKey(); } catch (Exception ignored) { }
+          if (key.isEmpty() || !GeminiAccess.PROVIDER_GEMINI.equals(GeminiAccess.detectProvider(key, ""))) {
+            emit(json("type", "gemini-models", "ok", false, "message", "Save a Gemini API key in Settings first."));
+            return;
+          }
+          List<String> list = new GeminiAccess().listGeminiModels(key, null);
+          if (!list.isEmpty()) {
+            JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, list);
+            emit(json("type", "gemini-models", "ok", true, "count", list.size(), "state", state(),
+              "message", list.size() + " Gemini models synced from your API key."));
+          } else {
+            emit(json("type", "gemini-models", "ok", false, "message", "Could not fetch Gemini model list right now."));
+          }
+        } catch (Exception e) {
+          emit(json("type", "gemini-models", "ok", false, "message", "Could not reach Gemini API to refresh models."));
+        }
+      });
+    }
     @JavascriptInterface public void openProSettings() { runOnUiThread(() -> startActivity(new Intent(MainActivity.this, ProSettingsActivity.class))); }
     @JavascriptInterface public String takeLaunchAction() {
       if (!pendingAutoVoice) return "";
@@ -1627,13 +1745,20 @@ public class MainActivity extends Activity {
   }
 
   private void startChat(String input, String id) {
-    final String text = input == null ? "" : input.trim();
+    String rawText = input == null ? "" : input.trim();
+    if (rawText.isEmpty() && (ImageAttachment.hasStaged() || FileAttachment.hasStaged())) {
+      rawText = ImageAttachment.hasStaged()
+        ? "এই ছবিটা ভালো করে দেখে বিশ্লেষণ করো এবং সাহায্য করো।"
+        : "এই অ্যাটাচ করা ফাইলটা পড়ে বিশ্লেষণ করো এবং সাহায্য করো।";
+    }
+    final String text = rawText;
     if (text.isEmpty() || text.length() > 40000 || id == null || !id.matches("[A-Za-z0-9-]{1,80}")) {
       error("text", "Enter a message between 1 and 40000 characters.", id); return;
     }
     if (!prefs.contains("keyCipher") && !DualBrainRouter.hasSecondaryBrain(this)) { error("text", "Add your Gemini, Grok, Groq API key or GitHub Token in Settings.", id); return; }
     synchronized (chatLock) { if (busy) { error("text", "A reply is already running. Stop it or wait.", id); return; } busy = true; }
     ImageAttachment.claim(id);
+    FileAttachment.claim(id);
     AiTaskStore store = AiTaskStore.get(this);
     AiTaskStore.Task task;
     try {
@@ -2318,6 +2443,7 @@ public class MainActivity extends Activity {
   @Override protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
     if (request == PICK_IMAGE_REQUEST) { if (result == RESULT_OK && data != null && data.getData() != null) stageImage(data.getData()); return; }
+    if (request == PICK_FILE_REQUEST) { if (result == RESULT_OK && data != null && data.getData() != null) stageFile(data.getData()); return; }
     if (request == CAPTURE_IMAGE_REQUEST) {
       if (result == RESULT_OK && CaptureProvider.file(this).length() > 0) stageImage(Uri.fromFile(CaptureProvider.file(this)));
       else if (result == RESULT_OK && data != null && data.getData() != null) stageImage(data.getData());

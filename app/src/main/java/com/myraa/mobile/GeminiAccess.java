@@ -41,12 +41,11 @@ public final class GeminiAccess {
     "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite",
     "gemini-2.0-flash", "gemini-2.5-pro", "gemini-2.0-flash-lite"
   };
+  /** Curated selective GitHub Models lineup (ChatGPT GPT-4o / 4o-mini + DeepSeek V3 / R1). */
   public static final String[] PREFERRED_GITHUB_MODELS = {
     "openai/gpt-4o",
     "deepseek/DeepSeek-V3-0324",
     "openai/gpt-4o-mini",
-    "meta/Llama-3.3-70B-Instruct",
-    "microsoft/Phi-4",
     "deepseek/DeepSeek-R1"
   };
 
@@ -112,6 +111,76 @@ public final class GeminiAccess {
       }
     }
     return out;
+  }
+
+  /**
+   * Smart real-time Gemini task router across models available to the user's API key:
+   * picks Pro/strongest Flash for complex coding/math/reasoning, and fast Flash/Flash-Lite for quick chat.
+   */
+  public static String pickSmartGeminiModel(String prompt, List<String> discovered, boolean coding, boolean math, boolean hasMedia) {
+    List<String> pool = (discovered != null && !discovered.isEmpty()) ? discovered : Arrays.asList(PREFERRED_GEMINI_MODELS);
+    String p = prompt == null ? "" : prompt.trim();
+    boolean heavy = coding || math || hasMedia || p.length() >= 140;
+    String[] order = heavy
+      ? new String[] { "gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-flash-preview", "gemini-2.0-flash", "gemini-2.5-flash-lite" }
+      : new String[] { "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-2.0-flash", "gemini-2.5-pro" };
+    for (String pref : order) {
+      for (String avail : pool) {
+        if (avail.equalsIgnoreCase(pref)) return avail;
+      }
+    }
+    for (String pref : order) {
+      for (String avail : pool) {
+        if (avail.toLowerCase(Locale.ROOT).startsWith(pref.toLowerCase(Locale.ROOT))) return avail;
+      }
+    }
+    return pickBestGeminiModel(pool);
+  }
+
+  /**
+   * Smart real-time GitHub Models task router strictly across selective ChatGPT + DeepSeek models:
+   * - Vision/photo -> ChatGPT GPT-4o
+   * - Deep math/proof/reasoning (non-HTML) -> DeepSeek R1
+   * - Coding / complex analysis -> DeepSeek V3 (or GPT-4o for HTML builds)
+   * - Quick short chat -> ChatGPT GPT-4o Mini
+   */
+  public static String pickSmartGithubModel(String prompt, boolean coding, boolean math, boolean hasImage, boolean htmlBuild) {
+    if (hasImage) return "openai/gpt-4o";
+    if (htmlBuild) return "openai/gpt-4o";
+    String p = prompt == null ? "" : prompt.trim();
+    String low = p.toLowerCase(Locale.ROOT);
+    boolean deepReasoning = math
+      || low.contains("prove") || low.contains("derive") || low.contains("reason")
+      || low.contains("step by step") || low.contains("প্রমাণ") || low.contains("বিশ্লেষণ");
+    if (deepReasoning && !coding) return "deepseek/DeepSeek-R1";
+    if (coding) return "deepseek/DeepSeek-V3-0324";
+    if (p.length() > 0 && p.length() <= 55) return "openai/gpt-4o-mini";
+    return "openai/gpt-4o";
+  }
+
+  /** Concise human-friendly display badge for the active model (used in top bar & message badges). */
+  public static String shortModelLabel(String provider, String model) {
+    String m = model == null ? "" : model.trim();
+    String low = m.toLowerCase(Locale.ROOT);
+    if (low.equals("openai/gpt-4o")) return "GPT-4o";
+    if (low.equals("openai/gpt-4o-mini")) return "GPT-4o Mini";
+    if (low.contains("deepseek-v3")) return "DeepSeek V3";
+    if (low.contains("deepseek-r1")) return "DeepSeek R1";
+    if (low.startsWith("gemini-")) {
+      String pretty = m.replaceFirst("(?i)^gemini-", "Gemini ")
+        .replace("-preview", "")
+        .replace("-", " ");
+      String[] parts = pretty.split("\\s+");
+      StringBuilder sb = new StringBuilder();
+      for (String part : parts) {
+        if (part.isEmpty()) continue;
+        if (sb.length() > 0) sb.append(' ');
+        sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+      }
+      return sb.toString();
+    }
+    if (m.contains("/")) return m.substring(m.indexOf('/') + 1);
+    return m.isEmpty() ? (PROVIDER_GITHUB.equals(provider) ? "GPT-4o" : "Gemini 2.5 Flash") : m;
   }
 
   /** Detect provider ("gemini", "grok", "groq", or "github") from the API key prefix or model name. */
