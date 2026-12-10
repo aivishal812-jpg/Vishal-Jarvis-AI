@@ -45,19 +45,39 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: Restore signing key cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vishal-signing
+          key: vishal-jarvis-signing-v1
+
       - name: Prepare signing key
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          mkdir -p "$RUNNER_TEMP/vishal-signing"
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=vishaljarvis" >> "$GITHUB_ENV"
             echo "Using the repository signing key (updates install over older builds)."
+          elif [ -f "$RUNNER_TEMP/vishal-signing/release.keystore" ]; then
+            # No secret configured: reuse the keystore saved by the cache so
+            # every build keeps one stable certificate and installs as an update.
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/vishal-signing/release.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=vishaljarvis" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=vishaljarvis" >> "$GITHUB_ENV"
+            echo "Using the cached signing key (updates install over older builds)."
           else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret. A temporary key is used, so uninstall the old app before installing this build."
+            keytool -genkeypair -keystore "$RUNNER_TEMP/vishal-signing/release.keystore" \
+              -storepass vishaljarvis -keypass vishaljarvis -alias vishaljarvis \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Vishal Jarvis,O=Vishal,C=IN'
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/vishal-signing/release.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=vishaljarvis" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=vishaljarvis" >> "$GITHUB_ENV"
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret. Created a signing key and saved it to the actions cache so future builds reuse it. Set the two signing secrets (see README) for durable signing."
           fi
 
       - name: Build APK
@@ -80,7 +100,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ steps.version.outputs.name }}-build${{ github.run_number }}"
-          gh release create "$TAG" artifacts/android/*.apk \
-            --title "Vishal Jarvis ${{ steps.version.outputs.name }} (build ${{ github.run_number }})" \
-            --notes "Automatic APK build from commit ${GITHUB_SHA::7}. Download the .apk below and install it on your Android phone." \
-            --latest
+          # run_number resets whenever the workflow file changes, so a tag can
+          # already exist. Never fail the build over that: reuse a fresh suffix
+          # and an existing release instead of dying with "already exists".
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            TAG="${TAG}-${GITHUB_SHA::7}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/android/*.apk --clobber
+            gh release edit "$TAG" --latest
+            echo "Updated the existing release $TAG with the new APK."
+          else
+            gh release create "$TAG" artifacts/android/*.apk \
+              --title "Vishal Jarvis ${{ steps.version.outputs.name }} (build ${{ github.run_number }})" \
+              --notes "Automatic APK build from commit ${GITHUB_SHA::7}. Download the .apk below and install it on your Android phone." \
+              --latest
+          fi
+          echo "### APK ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename artifacts/android/*.apk)" >> "$GITHUB_STEP_SUMMARY"
