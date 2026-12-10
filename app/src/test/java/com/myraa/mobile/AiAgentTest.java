@@ -826,5 +826,109 @@ public class AiAgentTest {
     java.util.List<String> gh = java.util.Arrays.asList(GeminiAccess.PREFERRED_GITHUB_MODELS);
     assertTrue(gh.indexOf("openai/gpt-4o") < gh.indexOf("deepseek/DeepSeek-R1"));
     assertTrue(gh.indexOf("deepseek/DeepSeek-V3-0324") < gh.indexOf("deepseek/DeepSeek-R1"));
+
+    // 5. Gemini dynamic model picker & GitHub free-tier prompt trimmer
+    assertEquals("gemini-3-flash-preview",
+      GeminiAccess.pickBestGeminiModel(java.util.Arrays.asList("gemini-1.5-pro", "gemini-3-flash-preview")));
+    assertEquals("gemini-2.5-flash-preview-05-20",
+      GeminiAccess.pickBestGeminiModel(java.util.Arrays.asList("gemini-2.5-pro-exp", "gemini-2.5-flash-preview-05-20")));
+    String trimmed = DualBrainRouter.trimForGithubFreeTier("abcdefghij", 5);
+    assertTrue(trimmed.startsWith("abcde"));
+    assertTrue(trimmed.contains("trimmed"));
+  }
+
+  @Test public void githubModelsHeadersStreamingGzipAndFallbackContract() throws Exception {
+    final java.util.List<java.util.Map<String, String>> capturedHeaders = new java.util.ArrayList<>();
+    final java.util.List<String> capturedBodies = new java.util.ArrayList<>();
+    final int[] callIndex = { 0 };
+
+    // 1. verifyGitHubModels: first model returns 429, second model returns valid choices JSON -> auto-fallback succeeds!
+    GeminiAccess.VerificationResult ver = new GeminiAccess(url -> new StubHttpsConnection(url) {
+      @Override public int getResponseCode() {
+        capturedHeaders.add(new java.util.LinkedHashMap<>(reqHeaders));
+        capturedBodies.add(writtenBody());
+        return callIndex[0]++ == 0 ? 429 : 200;
+      }
+      @Override public java.io.InputStream getErrorStream() {
+        return new java.io.ByteArrayInputStream("{\"error\":{\"message\":\"rate limited\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      }
+      @Override public java.io.InputStream getInputStream() {
+        return new java.io.ByteArrayInputStream("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      }
+    }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
+    assertEquals(GeminiAccess.PROVIDER_GITHUB, ver.provider);
+    assertEquals("deepseek/DeepSeek-V3-0324", ver.model);
+    assertEquals("application/vnd.github+json", capturedHeaders.get(0).get("Accept"));
+    assertEquals("2022-11-28", capturedHeaders.get(0).get("X-GitHub-Api-Version"));
+    assertEquals("identity", capturedHeaders.get(0).get("Accept-Encoding"));
+
+    // 2. verifyGitHubModels rejects non-JSON 200 OK proxy body (no false-positive verification!)
+    try {
+      new GeminiAccess(url -> new StubHttpsConnection(url) {
+        @Override public int getResponseCode() { return 200; }
+        @Override public java.io.InputStream getInputStream() {
+          return new java.io.ByteArrayInputStream("OK\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+      }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
+      fail("Expected verifyGitHubModels to reject non-JSON plain text body");
+    } catch (GeminiAccess.Failure expected) {
+      assertEquals("GITHUB_INVALID_JSON", expected.code);
+    }
+
+    // 3. CodeArchitectEngine.callOpenAiStreamOnce: handles gzipped SSE with empty prompt_filter_results chunk + null delta content + HTML chunks
+    String ssePayload =
+      "data: {\"choices\":[],\"prompt_filter_results\":[]}\n\n" +
+      "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n" +
+      "data: {\"choices\":[{\"delta\":{\"content\":\"<!doctype html><html>\"}}]}\n\n" +
+      "data: {\"choices\":[{\"delta\":{\"content\":\"<body><h1>Turbo 3D</h1></body></html>\"}}]}\n\n" +
+      "data: [DONE]\n\n";
+    java.io.ByteArrayOutputStream gzOut = new java.io.ByteArrayOutputStream();
+    try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzOut)) {
+      gz.write(ssePayload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    final byte[] gzBytes = gzOut.toByteArray();
+    final java.util.Map<String, String> streamReqHeaders = new java.util.LinkedHashMap<>();
+    final String[] streamReqBody = { "" };
+    final int[] liveChunks = { 0 };
+    String streamed = CodeArchitectEngine.callOpenAiStreamOnce(
+      GeminiAccess.PROVIDER_GITHUB, "github_pat_1234567890abcdef1234567890", "deepseek/DeepSeek-R1",
+      "Return HTML", "Build car", 8000,
+      url -> new StubHttpsConnection(url) {
+        @Override public int getResponseCode() {
+          streamReqHeaders.putAll(reqHeaders);
+          streamReqBody[0] = writtenBody();
+          return 200;
+        }
+        @Override public String getContentEncoding() { return "gzip"; }
+        @Override public java.io.InputStream getInputStream() { return new java.io.ByteArrayInputStream(gzBytes); }
+      },
+      () -> false,
+      c -> {},
+      new CodeArchitectEngine.StreamObserver() {
+        @Override public void onStatus(String stage, String message) {}
+        @Override public void onChunk(String delta, String fullSoFar) { liveChunks[0]++; }
+      }
+    );
+    assertEquals("<!doctype html><html><body><h1>Turbo 3D</h1></body></html>", streamed);
+    assertTrue("Expected live observer chunks", liveChunks[0] > 0);
+    assertEquals("application/vnd.github+json", streamReqHeaders.get("Accept"));
+    assertEquals("2022-11-28", streamReqHeaders.get("X-GitHub-Api-Version"));
+    assertFalse("DeepSeek-R1 request must not send temperature", streamReqBody[0].contains("\"temperature\""));
+    assertTrue("GitHub max_tokens must be capped at 4096", streamReqBody[0].contains("\"max_tokens\":4096"));
+  }
+
+  private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
+    final java.util.Map<String, String> reqHeaders = new java.util.LinkedHashMap<>();
+    final java.io.ByteArrayOutputStream reqOut = new java.io.ByteArrayOutputStream();
+    StubHttpsConnection(java.net.URL u) { super(u); }
+    @Override public void setRequestProperty(String key, String value) { reqHeaders.put(key, value); }
+    @Override public java.io.OutputStream getOutputStream() { return reqOut; }
+    String writtenBody() { return new String(reqOut.toByteArray(), java.nio.charset.StandardCharsets.UTF_8); }
+    @Override public void disconnect() {}
+    @Override public boolean usingProxy() { return false; }
+    @Override public void connect() {}
+    @Override public String getCipherSuite() { return ""; }
+    @Override public java.security.cert.Certificate[] getLocalCertificates() { return null; }
+    @Override public java.security.cert.Certificate[] getServerCertificates() { return null; }
   }
 }

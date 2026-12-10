@@ -49,7 +49,9 @@ final class DualBrainRouter {
 
   static boolean hasSecondaryBrain(Context context) {
     if (context == null) return false;
-    return CredentialVault.hasGithubToken(JarvisPrefs.get(context));
+    SharedPreferences prefs = JarvisPrefs.get(context);
+    if (!CredentialVault.hasGithubToken(prefs)) return false;
+    return !CredentialVault.readGithubToken(prefs).isEmpty();
   }
 
   /** Calls the configured Secondary Brain (GitHub Models) with automatic model fallback. */
@@ -67,19 +69,28 @@ final class DualBrainRouter {
       if (!candidates.contains(m)) candidates.add(m);
     }
 
-    GeminiAccess.Failure lastErr = null;
+    Exception lastErr = null;
     for (String model : candidates) {
       try {
-        return callGitHubModelOnce(ghToken, model, systemPrompt, userPrompt, maxTokens, conn, connSink);
+        String out = callGitHubModelOnce(ghToken, model, systemPrompt, trimForGithubFreeTier(userPrompt, 14000), maxTokens, conn, connSink);
+        if (out != null && !out.trim().isEmpty()) return out;
+      } catch (InterruptedException ie) {
+        throw ie;
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
-        if (!(f.status == 400 || f.status == 404 || f.status == 413 || f.status == 429 || f.status >= 500)) {
-          throw f;
-        }
+        if (f.status == 401 || f.status == 403) throw f;
+      } catch (Exception e) {
+        lastErr = e;
       }
     }
     if (lastErr != null) throw lastErr;
     throw new GeminiAccess.Failure("GITHUB_EMPTY", 200, "GitHub Models returned an empty response.");
+  }
+
+  /** Trims oversized prompts cleanly so GitHub Models free tier (8K input token limit) never rejects with HTTP 413/400. */
+  static String trimForGithubFreeTier(String text, int maxChars) {
+    if (text == null || text.length() <= maxChars) return text == null ? "" : text;
+    return text.substring(0, maxChars) + "\n<!-- trimmed to fit GitHub Models free-tier token limit -->";
   }
 
   /** Streaming GitHub Models caller for live code visibility, 4096-token free-tier safety, and automatic non-streaming fallback. */
@@ -103,9 +114,11 @@ final class DualBrainRouter {
     if (preferred != null && !preferred.isEmpty() && !candidates.contains(preferred)) {
       candidates.add(preferred);
     }
-    // GitHub Models free tier enforces <= 4096 output tokens on gpt-4o / DeepSeek / Llama / Phi-4
+    // GitHub Models free tier enforces <= 8K total input and <= 4096 output tokens on gpt-4o / DeepSeek / Llama / Phi-4
     int safeMaxTokens = Math.max(512, Math.min(4096, maxTokens));
-    GeminiAccess.Failure lastErr = null;
+    String safeSys = trimForGithubFreeTier(systemPrompt, 4200);
+    String safeUser = trimForGithubFreeTier(userPrompt, 12000);
+    Exception lastErr = null;
     for (String model : candidates) {
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
       if (observer != null) {
@@ -113,26 +126,43 @@ final class DualBrainRouter {
       }
       try {
         String streamed = CodeArchitectEngine.callOpenAiStreamOnce(
-          GeminiAccess.PROVIDER_GITHUB, ghToken, model, systemPrompt, userPrompt,
+          GeminiAccess.PROVIDER_GITHUB, ghToken, model, safeSys, safeUser,
           safeMaxTokens, conn, cancel, connSink, observer);
         String cleaned = AiAgent.stripReasoningTags(streamed).trim();
         if (!cleaned.isEmpty() && cleaned.contains("<")) {
           return streamed;
         }
-        // Fallback: if SSE stream yielded empty/non-HTML (e.g. proxy or reasoning-only delta), retry once non-streaming
-        String nonStream = callGitHubModelOnce(ghToken, model, systemPrompt, userPrompt, safeMaxTokens, conn, connSink);
+        // Fallback: if SSE stream yielded empty/non-HTML, retry once non-streaming
+        String nonStream = callGitHubModelOnce(ghToken, model, safeSys, safeUser, safeMaxTokens, conn, connSink);
         String nonStreamClean = AiAgent.stripReasoningTags(nonStream).trim();
         if (!nonStreamClean.isEmpty() && nonStreamClean.contains("<")) {
           if (observer != null) observer.onChunk(nonStreamClean, nonStreamClean);
           return nonStreamClean;
         }
         lastErr = new GeminiAccess.Failure("GITHUB_EMPTY_HTML", 502, "GitHub model " + model + " returned empty code.");
+      } catch (InterruptedException ie) {
+        throw ie;
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
-        // If max_tokens or payload limit caused 400/413, try next candidate model immediately
         if (f.status == 401 || f.status == 403) {
           throw f;
         }
+        // If 413/400 (token limit) on large prompt, immediately retry this same model with a compact prompt + 3072 max_tokens
+        if ((f.status == 400 || f.status == 413) && safeUser.length() > 3500) {
+          try {
+            String compactUser = trimForGithubFreeTier(safeUser, 3000);
+            String compactOut = callGitHubModelOnce(ghToken, model, trimForGithubFreeTier(safeSys, 2400), compactUser, 3072, conn, connSink);
+            String compactClean = AiAgent.stripReasoningTags(compactOut).trim();
+            if (!compactClean.isEmpty() && compactClean.contains("<")) {
+              if (observer != null) observer.onChunk(compactClean, compactClean);
+              return compactClean;
+            }
+          } catch (Exception ignoredCompact) { }
+        }
+      } catch (Exception e) {
+        // Never abort the entire GitHub Models fallback loop on a single model's JSON/socket error
+        lastErr = new GeminiAccess.Failure("GITHUB_MODEL_ERROR", 502,
+          "GitHub Models (" + model + "): " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
       }
     }
     if (lastErr != null) throw lastErr;
@@ -225,7 +255,7 @@ final class DualBrainRouter {
       : "Cloud AI is currently unreachable. In offline local mode I can still run exact math, time, semantic memory recall, and offline Studio tools until connectivity returns.";
   }
 
-  private static String callGitHubModelOnce(String token, String model, String systemPrompt, String userPrompt,
+  static String callGitHubModelOnce(String token, String model, String systemPrompt, String userPrompt,
       int maxTokens, AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
     JSONArray messages = new JSONArray()
       .put(new JSONObject().put("role", "system").put("content", systemPrompt == null ? "" : systemPrompt))
@@ -235,8 +265,9 @@ final class DualBrainRouter {
       .put("messages", messages)
       .put("stream", false)
       .put("max_tokens", Math.max(256, Math.min(4096, maxTokens)));
-    // DeepSeek-R1 reasoning models ignore/dislike low temperature overrides; keep temperature on standard chat models
-    if (!model.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
+    // Reasoning models (DeepSeek-R1, o1/o3/o4) reject custom low temperature overrides
+    String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
+    if (!lowM.contains("deepseek-r1") && !lowM.contains("/o1") && !lowM.contains("/o3") && !lowM.contains("/o4")) {
       req.put("temperature", 0.35);
     }
 
@@ -251,7 +282,9 @@ final class DualBrainRouter {
       connection.setReadTimeout(95000);
       connection.setDoOutput(true);
       connection.setRequestProperty("Content-Type", "application/json");
-      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("Accept", "application/vnd.github+json");
+      connection.setRequestProperty("Accept-Encoding", "identity");
+      connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
       connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
       connection.setRequestProperty("Authorization", "Bearer " + token);
       try (OutputStream out = connection.getOutputStream()) {
@@ -259,10 +292,12 @@ final class DualBrainRouter {
       }
       int status = connection.getResponseCode();
       if (status < 200 || status >= 300) {
-        String errBody = connection.getErrorStream() == null ? "" : readString(connection.getErrorStream(), 65536);
+        InputStream errStream = GeminiAccess.openBodyStream(connection, true);
+        String errBody = errStream == null ? "" : readString(errStream, 65536);
         throw GeminiAccess.failure(GeminiAccess.PROVIDER_GITHUB, status, errBody);
       }
-      String body = readString(connection.getInputStream(), 512000);
+      InputStream okStream = GeminiAccess.openBodyStream(connection, false);
+      String body = okStream == null ? "" : readString(okStream, 512000);
       JSONObject parsed = new JSONObject(body);
       JSONArray choices = parsed.optJSONArray("choices");
       JSONObject choice = choices == null ? null : choices.optJSONObject(0);

@@ -101,13 +101,14 @@ final class CodeArchitectEngine {
       AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     Context app = context.getApplicationContext();
     SharedPreferences prefs = app.getSharedPreferences("myraa.mobile.v1", Context.MODE_PRIVATE);
-    String key = CredentialVault.read(prefs);
+    String key = "";
+    try { key = CredentialVault.read(prefs); } catch (Exception ignored) { key = ""; }
     boolean hasGhBrain = DualBrainRouter.hasSecondaryBrain(app);
     if (key.isEmpty() && !hasGhBrain) {
       throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini, Grok, Groq API key or GitHub Models PAT in Settings.");
     }
-    String model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim();
-    if ("gemini-3.5-flash".equalsIgnoreCase(model)) {
+    String model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim().replaceFirst("^models/", "");
+    if ("gemini-3.5-flash".equalsIgnoreCase(model) || model.isEmpty()) {
       model = GeminiAccess.DEFAULT_GEMINI_MODEL;
       prefs.edit().putString("model", model).apply();
     }
@@ -352,6 +353,7 @@ final class CodeArchitectEngine {
 
       GeminiAccess.Failure lastErr = null;
       boolean saw404 = false;
+      boolean discoveredFromApi = false;
       for (int i = 0; i < candidates.size(); i++) {
         if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
         String candidate = candidates.get(i);
@@ -369,27 +371,29 @@ final class CodeArchitectEngine {
           lastErr = new GeminiAccess.Failure("EMPTY_STREAM", 502, "Gemini model " + candidate + " returned empty code.");
         } catch (GeminiAccess.Failure f) {
           lastErr = f;
-          if (f.status == 404) saw404 = true;
+          if (f.status == 404) {
+            saw404 = true;
+            // Immediately query Google's /v1beta/models list on first 404 so we jump straight to a guaranteed live model for this key!
+            if (!discoveredFromApi && (cancel == null || !cancel.cancelled())) {
+              discoveredFromApi = true;
+              try {
+                if (observer != null) observer.onStatus("failover", "Auto-detecting live Gemini model for your API key…");
+                List<String> liveModels = new GeminiAccess(conn::open).listGeminiModels(
+                  key, connSink == null ? null : connSink::connection);
+                String best = GeminiAccess.pickBestGeminiModel(liveModels);
+                if (!best.isEmpty() && !candidates.contains(best)) {
+                  candidates.add(i + 1, best);
+                }
+                for (String lm : liveModels) {
+                  if (!candidates.contains(lm) && candidates.size() < 12) candidates.add(lm);
+                }
+              } catch (Exception ignoredDiscover) { }
+            }
+          }
           if (!(f.status == 400 || f.status == 404 || f.status == 429 || f.status >= 500)) {
             throw f;
           }
         }
-      }
-
-      // Dynamic model discovery if all known Gemini IDs returned 404 for this key
-      if (saw404 && (cancel == null || !cancel.cancelled())) {
-        try {
-          if (observer != null) observer.onStatus("failover", "Auto-detecting live Gemini model for your API key…");
-          GeminiAccess.VerificationResult detected = new GeminiAccess(conn::open)
-            .verifyAndDetectModel(key, "", connSink::connection);
-          if (detected != null && detected.model != null && !detected.model.isEmpty()
-              && !candidates.contains(detected.model)) {
-            if (app != null) {
-              JarvisPrefs.get(app).edit().putString("model", detected.model).putString("provider", detected.provider).apply();
-            }
-            return callGeminiStream(key, detected.model, systemPrompt, userPrompt, thinkingBudget, conn, cancel, connSink, observer);
-          }
-        } catch (Exception ignored) { }
       }
       if (lastErr != null) throw lastErr;
       throw new GeminiAccess.Failure("EMPTY_STREAM", 502, "Could not generate HTML from Gemini.");
@@ -405,7 +409,15 @@ final class CodeArchitectEngine {
       String out = callGeminiStreamOnce(key, model, systemPrompt, userPrompt, tryThinking ? thinkingBudget : -1, conn, cancel, connSink, observer);
       // If thinking tokens consumed the whole stream with no HTML, retry once without thinkingBudget!
       if (tryThinking && (out == null || !out.contains("<"))) {
-        return callGeminiStreamOnce(key, model, systemPrompt, userPrompt, 0, conn, cancel, connSink, observer);
+        out = callGeminiStreamOnce(key, model, systemPrompt, userPrompt, 0, conn, cancel, connSink, observer);
+      }
+      // Carrier/proxy safety: if SSE stream returned empty, retry once via standard non-streaming :generateContent JSON
+      if (out == null || !out.contains("<")) {
+        String nonStream = callGeminiNonStreamOnce(key, model, systemPrompt, userPrompt, conn, cancel, connSink);
+        if (nonStream != null && nonStream.contains("<")) {
+          if (observer != null) observer.onChunk(nonStream, nonStream);
+          return nonStream;
+        }
       }
       return out;
     } catch (GeminiAccess.Failure f) {
@@ -413,6 +425,46 @@ final class CodeArchitectEngine {
         return callGeminiStreamOnce(key, model, systemPrompt, userPrompt, -1, conn, cancel, connSink, observer);
       }
       throw f;
+    }
+  }
+
+  private static String callGeminiNonStreamOnce(String key, String model, String systemPrompt, String userPrompt,
+      AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink) throws Exception {
+    if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+    JSONObject genCfg = new JSONObject().put("maxOutputTokens", 16384).put("temperature", 0.3);
+    JSONObject request = new JSONObject()
+      .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", systemPrompt))))
+      .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", new JSONArray().put(new JSONObject().put("text", userPrompt)))))
+      .put("generationConfig", genCfg);
+    HttpsURLConnection connection = null;
+    try {
+      connection = conn.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"));
+      if (connSink != null) connSink.connection(connection);
+      connection.setInstanceFollowRedirects(false);
+      connection.setRequestMethod("POST");
+      connection.setConnectTimeout(15000);
+      connection.setReadTimeout(90000);
+      connection.setDoOutput(true);
+      connection.setRequestProperty("Content-Type", "application/json");
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("Accept-Encoding", "identity");
+      connection.setRequestProperty("x-goog-api-key", key);
+      try (OutputStream out = connection.getOutputStream()) {
+        out.write(request.toString().getBytes(StandardCharsets.UTF_8));
+      }
+      int status = connection.getResponseCode();
+      if (status < 200 || status >= 300) {
+        InputStream err = GeminiAccess.openBodyStream(connection, true);
+        throw GeminiAccess.failure(status, err == null ? "" : readString(err, 65536));
+      }
+      InputStream ok = GeminiAccess.openBodyStream(connection, false);
+      String body = ok == null ? "" : readString(ok, 512000);
+      JSONObject parsed = new JSONObject(body);
+      if (parsed.has("error")) throw GeminiAccess.failure(500, body);
+      return extractGeminiChunkText(parsed);
+    } finally {
+      if (connection != null) connection.disconnect();
+      if (connSink != null) connSink.connection(null);
     }
   }
 
@@ -478,13 +530,15 @@ final class CodeArchitectEngine {
       connection.setDoOutput(true);
       connection.setRequestProperty("Content-Type", "application/json");
       connection.setRequestProperty("Accept", "text/event-stream");
+      connection.setRequestProperty("Accept-Encoding", "identity");
       connection.setRequestProperty("x-goog-api-key", key);
       try (OutputStream out = connection.getOutputStream()) {
         out.write(request.toString().getBytes(StandardCharsets.UTF_8));
       }
       int status = connection.getResponseCode();
       if (status < 200 || status >= 300) {
-        String body = connection.getErrorStream() == null ? "" : readString(connection.getErrorStream(), 65536);
+        InputStream err = GeminiAccess.openBodyStream(connection, true);
+        String body = err == null ? "" : readString(err, 65536);
         throw GeminiAccess.failure(status, body);
       }
       StringBuilder acc = new StringBuilder(16384);
@@ -492,7 +546,8 @@ final class CodeArchitectEngine {
       StringBuilder nonSseBuf = new StringBuilder(1024);
       boolean sawSse = false;
       long lastEmitMs = System.currentTimeMillis();
-      try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8), 8192)) {
+      InputStream bodyIn = GeminiAccess.openBodyStream(connection, false);
+      try (BufferedReader reader = new BufferedReader(new InputStreamReader(bodyIn, StandardCharsets.UTF_8), 8192)) {
         String line;
         while ((line = reader.readLine()) != null) {
           if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
@@ -555,30 +610,57 @@ final class CodeArchitectEngine {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     List<String> candidates = new java.util.ArrayList<>();
-    if (model != null && !model.trim().isEmpty()) candidates.add(model.trim());
+    String reqModel = model == null ? "" : model.trim();
+    if (!reqModel.isEmpty() && (!isGithub || !reqModel.toLowerCase(Locale.ROOT).contains("deepseek-r1"))) {
+      candidates.add(reqModel);
+    }
     if (isGroq) {
-      for (String fb : GeminiAccess.groqFallbackCandidates(model)) {
+      for (String fb : GeminiAccess.groqFallbackCandidates(reqModel)) {
         if (!candidates.contains(fb)) candidates.add(fb);
       }
     } else if (isGithub) {
       for (String fb : GeminiAccess.PREFERRED_GITHUB_MODELS) {
         if (!candidates.contains(fb)) candidates.add(fb);
       }
+      if (!reqModel.isEmpty() && !candidates.contains(reqModel)) candidates.add(reqModel);
     }
     int maxTokens = isGithub ? 4096 : (isGroq ? 8000 : 12000);
+    String safeSys = isGithub ? DualBrainRouter.trimForGithubFreeTier(systemPrompt, 4200) : systemPrompt;
+    String safeUser = isGithub ? DualBrainRouter.trimForGithubFreeTier(userPrompt, 12000) : userPrompt;
     GeminiAccess.Failure lastErr = null;
     for (String candidateModel : candidates) {
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
       try {
-        String out = callOpenAiStreamOnce(provider, key, candidateModel, systemPrompt, userPrompt, maxTokens, conn, cancel, connSink, observer);
+        String out = callOpenAiStreamOnce(provider, key, candidateModel, safeSys, safeUser, maxTokens, conn, cancel, connSink, observer);
         String clean = AiAgent.stripReasoningTags(out).trim();
         if (!clean.isEmpty() && clean.contains("<")) return out;
+        // If SSE stream returned empty on GitHub Models, immediately retry non-streaming JSON
+        if (isGithub) {
+          String nonStream = DualBrainRouter.callGitHubModelOnce(key, candidateModel, safeSys, safeUser, maxTokens, conn, connSink);
+          String nonStreamClean = AiAgent.stripReasoningTags(nonStream).trim();
+          if (!nonStreamClean.isEmpty() && nonStreamClean.contains("<")) {
+            if (observer != null) observer.onChunk(nonStreamClean, nonStreamClean);
+            return nonStreamClean;
+          }
+        }
         lastErr = new GeminiAccess.Failure("EMPTY_HTML_STREAM", 502, "Model " + candidateModel + " returned empty HTML.");
         if (!isGroq && !isGithub) throw lastErr;
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
         if ((!isGroq && !isGithub) || f.status == 401 || f.status == 403) {
           throw f;
+        }
+        if (isGithub && (f.status == 400 || f.status == 413) && safeUser.length() > 3500) {
+          try {
+            String compact = DualBrainRouter.callGitHubModelOnce(
+              key, candidateModel, DualBrainRouter.trimForGithubFreeTier(safeSys, 2400),
+              DualBrainRouter.trimForGithubFreeTier(safeUser, 3000), 3072, conn, connSink);
+            String compactClean = AiAgent.stripReasoningTags(compact).trim();
+            if (!compactClean.isEmpty() && compactClean.contains("<")) {
+              if (observer != null) observer.onChunk(compactClean, compactClean);
+              return compactClean;
+            }
+          } catch (Exception ignoredCompact) { }
         }
       }
     }
@@ -589,7 +671,8 @@ final class CodeArchitectEngine {
   static String callOpenAiStreamOnce(String provider, String key, String model, String systemPrompt, String userPrompt,
       int maxTokens, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
-    int safeTokens = GeminiAccess.PROVIDER_GITHUB.equals(provider)
+    boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+    int safeTokens = isGithub
       ? Math.max(512, Math.min(4096, maxTokens))
       : Math.max(512, Math.min(12000, maxTokens));
     JSONArray messages = new JSONArray()
@@ -600,7 +683,8 @@ final class CodeArchitectEngine {
       .put("messages", messages)
       .put("stream", true)
       .put("max_tokens", safeTokens);
-    if (model == null || !model.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
+    String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
+    if (!lowM.contains("deepseek-r1") && !lowM.contains("/o1") && !lowM.contains("/o3") && !lowM.contains("/o4")) {
       request.put("temperature", 0.3);
     }
     HttpsURLConnection connection = null;
@@ -614,7 +698,11 @@ final class CodeArchitectEngine {
       connection.setReadTimeout(90000);
       connection.setDoOutput(true);
       connection.setRequestProperty("Content-Type", "application/json");
-      connection.setRequestProperty("Accept", "text/event-stream");
+      connection.setRequestProperty("Accept", isGithub ? "application/vnd.github+json" : "text/event-stream, application/json, */*");
+      connection.setRequestProperty("Accept-Encoding", "identity");
+      if (isGithub) {
+        connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+      }
       connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
       connection.setRequestProperty("Authorization", "Bearer " + key);
       try (OutputStream out = connection.getOutputStream()) {
@@ -622,7 +710,8 @@ final class CodeArchitectEngine {
       }
       int status = connection.getResponseCode();
       if (status < 200 || status >= 300) {
-        String body = connection.getErrorStream() == null ? "" : readString(connection.getErrorStream(), 65536);
+        InputStream err = GeminiAccess.openBodyStream(connection, true);
+        String body = err == null ? "" : readString(err, 65536);
         throw GeminiAccess.failure(provider, status, body);
       }
       StringBuilder acc = new StringBuilder(16384);
@@ -631,7 +720,8 @@ final class CodeArchitectEngine {
       boolean sawSse = false;
       long lastEmitMs = System.currentTimeMillis();
       boolean insideThink = false;
-      try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8), 8192)) {
+      InputStream bodyIn = GeminiAccess.openBodyStream(connection, false);
+      try (BufferedReader reader = new BufferedReader(new InputStreamReader(bodyIn, StandardCharsets.UTF_8), 8192)) {
         String line;
         while ((line = reader.readLine()) != null) {
           if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");

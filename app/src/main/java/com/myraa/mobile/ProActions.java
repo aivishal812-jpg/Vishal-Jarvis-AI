@@ -102,7 +102,8 @@ final class ProActions {
         || (!auditIssue.isEmpty() && (!specHint.isEmpty() || CodeValidator.isGamePrompt(rawText) || rawText.length() < 4200));
 
       if (needsArchitect) {
-        String key = CredentialVault.read(activity.getSharedPreferences("myraa.mobile.v1", android.content.Context.MODE_PRIVATE));
+        String key = "";
+        try { key = CredentialVault.read(activity.getSharedPreferences("myraa.mobile.v1", android.content.Context.MODE_PRIVATE)); } catch (Exception ignored) { key = ""; }
         if (!key.isEmpty() || DualBrainRouter.hasSecondaryBrain(activity)) {
           final String finalTitle = CodeArchitectEngine.deriveTitle(specHint.isEmpty() ? rawText : specHint, titleArg);
           final String finalSpec = !queryArg.isEmpty()

@@ -1808,9 +1808,16 @@ public class MainActivity extends Activity {
           "message", "Live coding stopped."));
       } catch (Throwable failure) {
         if (codingGeneration.get() != myToken) return;
-        String msg = failure instanceof Exception
-          ? AiAgent.safeMessage((Exception) failure)
-          : "Memory or runtime interruption while building code. Tap Retry.";
+        String msg;
+        if (failure instanceof GeminiAccess.Failure) {
+          msg = failure.getMessage();
+        } else if (failure instanceof Exception) {
+          String base = AiAgent.safeMessage((Exception) failure);
+          String kind = failure.getClass().getSimpleName();
+          msg = base.contains("could not be completed") ? (base + " (" + kind + ")") : base;
+        } else {
+          msg = "Memory or runtime interruption while building code. Tap Retry.";
+        }
         emit(json("type", "code-stream", "phase", "error", "jobId", jobId, "title", title, "message", msg));
       } finally {
         boolean finishedMine = false;

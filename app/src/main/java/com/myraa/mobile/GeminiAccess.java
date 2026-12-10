@@ -38,7 +38,8 @@ public final class GeminiAccess {
   };
   public static final String DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
   public static final String[] PREFERRED_GEMINI_MODELS = {
-    "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-pro", "gemini-2.0-flash-lite"
+    "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite",
+    "gemini-2.0-flash", "gemini-2.5-pro", "gemini-2.0-flash-lite"
   };
   public static final String[] PREFERRED_GITHUB_MODELS = {
     "openai/gpt-4o",
@@ -274,37 +275,73 @@ public final class GeminiAccess {
     if (token == null || !token.trim().matches("[A-Za-z0-9._-]{16,300}")) {
       throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a valid GitHub Personal Access Token (ghp_… or github_pat_…).");
     }
-    String chosen = pickBestOpenAiModel(PROVIDER_GITHUB, requestedModel, Arrays.asList(PREFERRED_GITHUB_MODELS));
-    HttpsURLConnection connection = null;
-    try {
-      connection = connections.open(new URL(endpointForProvider(PROVIDER_GITHUB) + "/chat/completions"));
-      if (observer != null) observer.opened(connection);
-      connection.setInstanceFollowRedirects(false);
-      connection.setRequestMethod("POST");
-      connection.setConnectTimeout(10000);
-      connection.setReadTimeout(15000);
-      connection.setDoOutput(true);
-      connection.setRequestProperty("Content-Type", "application/json");
-      connection.setRequestProperty("Accept", "application/json");
-      connection.setRequestProperty("User-Agent", USER_AGENT);
-      connection.setRequestProperty("Authorization", "Bearer " + token.trim());
-      JSONObject ping = new JSONObject()
-        .put("model", chosen)
-        .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "OK")))
-        .put("max_tokens", 4);
-      try (OutputStream out = connection.getOutputStream()) {
-        out.write(ping.toString().getBytes(StandardCharsets.UTF_8));
-      }
-      int status = connection.getResponseCode();
-      if (status < 200 || status >= 300) {
-        throw failure(PROVIDER_GITHUB, status, read(connection.getErrorStream(), 65536));
-      }
-      read(connection.getInputStream(), 16384);
-      return new VerificationResult(PROVIDER_GITHUB, chosen, requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen), Arrays.asList(PREFERRED_GITHUB_MODELS));
-    } finally {
-      if (connection != null) connection.disconnect();
-      if (observer != null) observer.opened(null);
+    String trimmedToken = token.trim();
+    String first = pickBestOpenAiModel(PROVIDER_GITHUB, requestedModel, Arrays.asList(PREFERRED_GITHUB_MODELS));
+    List<String> candidates = new ArrayList<>();
+    candidates.add(first);
+    for (String m : PREFERRED_GITHUB_MODELS) {
+      if (!candidates.contains(m)) candidates.add(m);
     }
+    Failure lastFailure = null;
+    for (String chosen : candidates) {
+      HttpsURLConnection connection = null;
+      try {
+        connection = connections.open(new URL(endpointForProvider(PROVIDER_GITHUB) + "/chat/completions"));
+        if (observer != null) observer.opened(connection);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestMethod("POST");
+        connection.setConnectTimeout(10000);
+        connection.setReadTimeout(20000);
+        connection.setDoOutput(true);
+        connection.setRequestProperty("Content-Type", "application/json");
+        connection.setRequestProperty("Accept", "application/vnd.github+json");
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+        connection.setRequestProperty("User-Agent", USER_AGENT);
+        connection.setRequestProperty("Authorization", "Bearer " + trimmedToken);
+        JSONObject ping = new JSONObject()
+          .put("model", chosen)
+          .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Reply OK")))
+          .put("stream", false)
+          .put("max_tokens", 16);
+        try (OutputStream out = connection.getOutputStream()) {
+          out.write(ping.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int status = connection.getResponseCode();
+        if (status < 200 || status >= 300) {
+          Failure err = failure(PROVIDER_GITHUB, status, read(openBodyStream(connection, true), 65536));
+          lastFailure = err;
+          if (status == 401 || status == 403) throw err;
+          continue;
+        }
+        String raw = read(openBodyStream(connection, false), 65536);
+        JSONObject parsed = new JSONObject(raw);
+        JSONArray choices = parsed.optJSONArray("choices");
+        if (choices == null || choices.length() == 0) {
+          lastFailure = new Failure("GITHUB_INVALID_RESPONSE", 502, "GitHub Models returned an unexpected response without choices.");
+          continue;
+        }
+        return new VerificationResult(PROVIDER_GITHUB, chosen, requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen), Arrays.asList(PREFERRED_GITHUB_MODELS));
+      } catch (JSONException badJson) {
+        lastFailure = new Failure("GITHUB_INVALID_JSON", 502, "GitHub Models returned a non-JSON response. Check your network or token permissions (models:read).");
+      } finally {
+        if (connection != null) connection.disconnect();
+        if (observer != null) observer.opened(null);
+      }
+    }
+    if (lastFailure != null) throw lastFailure;
+    throw new Failure("GITHUB_VERIFY_FAILED", 502, "Could not verify GitHub Models token.");
+  }
+
+  /** Opens response/error stream and transparently unzips gzip when servers compress responses. */
+  public static InputStream openBodyStream(HttpsURLConnection connection, boolean error) throws IOException {
+    InputStream raw = error ? connection.getErrorStream() : connection.getInputStream();
+    if (raw == null) return null;
+    String enc = connection.getContentEncoding();
+    if (enc != null && enc.toLowerCase(Locale.ROOT).contains("gzip")) {
+      return new java.util.zip.GZIPInputStream(raw);
+    }
+    return raw;
   }
 
   private VerificationResult verifyOpenAiCompatible(String provider, String key, String requestedModel, ConnectionObserver observer) throws Exception {
@@ -380,7 +417,7 @@ public final class GeminiAccess {
   }
 
   private VerificationResult verifyGemini(String key, String requestedModel, ConnectionObserver observer) throws Exception {
-    String candidateModel = requestedModel == null ? "" : requestedModel.trim();
+    String candidateModel = requestedModel == null ? "" : requestedModel.trim().replaceFirst("^models/", "");
     boolean autoSwitched = false;
     if (candidateModel.isEmpty() || !isProviderModelMatch(PROVIDER_GEMINI, candidateModel) || !candidateModel.matches("[A-Za-z0-9._-]{1,100}")) {
       candidateModel = DEFAULT_GEMINI_MODEL;
@@ -391,25 +428,39 @@ public final class GeminiAccess {
       return new VerificationResult(PROVIDER_GEMINI, candidateModel, autoSwitched, Collections.singletonList(candidateModel));
     } catch (Failure err) {
       if (err.status != 404 && !"MODEL_CHAT_UNSUPPORTED".equals(err.code)) throw err;
-      // Model not found for this Gemini key: auto-detect from Google's models list
+      // Model not found for this Gemini key: auto-detect from Google's full models list
       List<String> available = listGeminiModels(key, observer);
-      for (String pref : PREFERRED_GEMINI_MODELS) {
-        if (available.contains(pref)) {
-          return new VerificationResult(PROVIDER_GEMINI, pref, true, available);
-        }
-      }
-      if (!available.isEmpty()) {
-        return new VerificationResult(PROVIDER_GEMINI, available.get(0), true, available);
+      String picked = pickBestGeminiModel(available);
+      if (!picked.isEmpty()) {
+        return new VerificationResult(PROVIDER_GEMINI, picked, true, available);
       }
       throw err;
     }
+  }
+
+  public static String pickBestGeminiModel(List<String> available) {
+    if (available == null || available.isEmpty()) return "";
+    for (String pref : PREFERRED_GEMINI_MODELS) {
+      for (String avail : available) {
+        if (avail.equalsIgnoreCase(pref)) return avail;
+      }
+    }
+    for (String pref : PREFERRED_GEMINI_MODELS) {
+      for (String avail : available) {
+        if (avail.toLowerCase(Locale.ROOT).startsWith(pref.toLowerCase(Locale.ROOT))) return avail;
+      }
+    }
+    for (String avail : available) {
+      if (avail.toLowerCase(Locale.ROOT).contains("flash")) return avail;
+    }
+    return available.get(0);
   }
 
   private void checkSingleGeminiModel(String key, String model, ConnectionObserver observer) throws Exception {
     HttpsURLConnection connection = null;
     try {
       connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model));
-      observer.opened(connection);
+      if (observer != null) observer.opened(connection);
       connection.setInstanceFollowRedirects(false); connection.setRequestMethod("GET");
       connection.setConnectTimeout(10000); connection.setReadTimeout(12000);
       connection.setRequestProperty("Accept", "application/json");
@@ -421,21 +472,22 @@ public final class GeminiAccess {
       boolean supported = false;
       if (methods != null) for (int i = 0; i < methods.length(); i++) if ("generateContent".equals(methods.optString(i))) supported = true;
       if (!supported) throw new Failure("MODEL_CHAT_UNSUPPORTED", 200, "This model does not support this app's text chat API. Choose a Gemini text model with generateContent support.");
-    } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
+    } finally { if (connection != null) connection.disconnect(); if (observer != null) observer.opened(null); }
   }
 
-  private List<String> listGeminiModels(String key, ConnectionObserver observer) {
+  public List<String> listGeminiModels(String key, ConnectionObserver observer) {
     HttpsURLConnection connection = null;
     List<String> out = new ArrayList<>();
     try {
-      connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models"));
-      observer.opened(connection);
+      connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"));
+      if (observer != null) observer.opened(connection);
       connection.setInstanceFollowRedirects(false); connection.setRequestMethod("GET");
-      connection.setConnectTimeout(10000); connection.setReadTimeout(12000);
+      connection.setConnectTimeout(10000); connection.setReadTimeout(14000);
       connection.setRequestProperty("Accept", "application/json");
       connection.setRequestProperty("x-goog-api-key", key);
       if (connection.getResponseCode() != 200) return out;
-      JSONObject root = new JSONObject(read(connection.getInputStream(), 65536));
+      // Google's /v1beta/models response routinely exceeds 100 KB — allow up to 1 MB so discovery never silently truncates!
+      JSONObject root = new JSONObject(read(connection.getInputStream(), 1048576));
       JSONArray models = root.optJSONArray("models");
       if (models == null) return out;
       for (int i = 0; i < models.length(); i++) {
@@ -445,10 +497,14 @@ public final class GeminiAccess {
         boolean ok = false;
         if (methods != null) for (int j = 0; j < methods.length(); j++) if ("generateContent".equals(methods.optString(j))) ok = true;
         String name = m.optString("name", "").replaceFirst("^models/", "");
-        if (ok && name.startsWith("gemini-") && !name.contains("tts") && !name.contains("image")) out.add(name);
+        String low = name.toLowerCase(Locale.ROOT);
+        if (ok && low.startsWith("gemini-") && !low.contains("tts") && !low.contains("image")
+            && !low.contains("audio") && !low.contains("embed") && !low.contains("robotics") && !low.contains("computer-use")) {
+          out.add(name);
+        }
       }
     } catch (Exception ignored) {
-    } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
+    } finally { if (connection != null) connection.disconnect(); if (observer != null) observer.opened(null); }
     return out;
   }
 
