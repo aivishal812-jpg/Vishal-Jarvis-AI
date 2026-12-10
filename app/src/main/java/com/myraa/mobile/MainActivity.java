@@ -64,6 +64,9 @@ public class MainActivity extends Activity {
   private String currentLiveId;
   private AudioCaptureEngine audioCapture;
   private volatile boolean audioEmitBusy;
+  private final Object pendingAudioLock = new Object();
+  private final ArrayDeque<byte[]> pendingAudioQueue = new ArrayDeque<>();
+  private boolean pendingAudioSpeech;
   private static final int PERMISSION_REQUEST = 90;
   private static final int TASK_NOTIFICATION_REQUEST = 92;
   private static final int EXPORT_TRANSCRIPT_REQUEST = 93;
@@ -198,7 +201,7 @@ public class MainActivity extends Activity {
               if (ttsBargeInTriggered) return;
               mainHandler.postDelayed(() -> {
                 if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
-              }, 90);
+              }, 260);
             });
           }
         }
@@ -213,7 +216,7 @@ public class MainActivity extends Activity {
               if (ttsBargeInTriggered) return;
               mainHandler.postDelayed(() -> {
                 if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
-              }, 90);
+              }, 260);
             });
           } else {
             error("tts", "The installed speech engine could not speak. Text remains available.", null);
@@ -2222,15 +2225,61 @@ public class MainActivity extends Activity {
     return Math.sqrt(sum / samples);
   }
 
+  private void clearPendingAudioQueue() {
+    synchronized (pendingAudioLock) {
+      pendingAudioQueue.clear();
+      pendingAudioSpeech = false;
+      audioEmitBusy = false;
+    }
+  }
+
+  private void flushPendingNativeAudio() {
+    byte[] batch;
+    boolean speechFlag;
+    synchronized (pendingAudioLock) {
+      if (livePaused || web == null || isFinishing() || pendingAudioQueue.isEmpty()) {
+        audioEmitBusy = false;
+        return;
+      }
+      int totalBytes = 0;
+      for (byte[] chunk : pendingAudioQueue) totalBytes += chunk.length;
+      batch = new byte[totalBytes];
+      int pos = 0;
+      while (!pendingAudioQueue.isEmpty()) {
+        byte[] chunk = pendingAudioQueue.poll();
+        System.arraycopy(chunk, 0, batch, pos, chunk.length);
+        pos += chunk.length;
+      }
+      speechFlag = pendingAudioSpeech;
+      pendingAudioSpeech = false;
+      audioEmitBusy = true;
+    }
+    final String payload = Base64.encodeToString(batch, Base64.NO_WRAP);
+    runOnUiThread(() -> {
+      try {
+        if (web != null && !isFinishing() && !livePaused) {
+          web.evaluateJavascript(
+            "window.MyraaNativeAudio&&window.MyraaNativeAudio('" + payload + "'," + (speechFlag ? "true" : "false") + ")",
+            unused -> flushPendingNativeAudio()
+          );
+        } else {
+          clearPendingAudioQueue();
+        }
+      } catch (RuntimeException ignored) {
+        clearPendingAudioQueue();
+      }
+    });
+  }
+
   private void emitNativeAudio(byte[] pcm, boolean speech) {
     if (livePaused || web == null || isFinishing()) return;
     if (nativeLiveActive) {
       if (AiTaskEvents.speaking && !ttsBargeInTriggered && currentLiveId != null) {
         long elapsed = System.currentTimeMillis() - ttsBargeInStartedAt;
-        if (elapsed >= 260) {
-          if (speech && pcmRms(pcm) >= 0.026) {
+        if (elapsed >= 650) {
+          if (speech && pcmRms(pcm) >= 0.095) {
             int frames = ++ttsBargeInFrames;
-            if (frames >= 5) {
+            if (frames >= 10) {
               ttsBargeInTriggered = true;
               ttsBargeInFrames = 0;
               final String activeId = currentLiveId;
@@ -2243,7 +2292,11 @@ public class MainActivity extends Activity {
                 AiTaskEvents.speaking = false;
                 if (audioCapture != null) audioCapture.stop();
                 emit(json("type", "speech", "active", false));
-                listenNativeVoice(activeId, gen);
+                mainHandler.postDelayed(() -> {
+                  if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && liveGeneration.get() == gen) {
+                    listenNativeVoice(activeId, gen);
+                  }
+                }, 280);
               });
             }
           } else {
@@ -2253,19 +2306,22 @@ public class MainActivity extends Activity {
       }
       return;
     }
-    if (audioEmitBusy) return;
-    audioEmitBusy = true;
-    final String payload = Base64.encodeToString(pcm, Base64.NO_WRAP);
-    runOnUiThread(() -> {
-      try {
-        if (web != null && !isFinishing() && !livePaused) {
-          web.evaluateJavascript("window.MyraaNativeAudio&&window.MyraaNativeAudio('" + payload + "'," + (speech ? "true" : "false") + ")", unused -> audioEmitBusy = false);
-        } else audioEmitBusy = false;
-      } catch (RuntimeException ignored) { audioEmitBusy = false; }
-    });
+    boolean triggerFlush = false;
+    synchronized (pendingAudioLock) {
+      // Queue up to 10 frames (200 ms) so WebView UI work never drops live speech syllables.
+      while (pendingAudioQueue.size() >= 10) pendingAudioQueue.poll();
+      pendingAudioQueue.add(pcm);
+      if (speech) pendingAudioSpeech = true;
+      if (!audioEmitBusy) {
+        audioEmitBusy = true;
+        triggerFlush = true;
+      }
+    }
+    if (triggerFlush) flushPendingNativeAudio();
   }
   private void setLivePaused(boolean pause) {
     livePaused = pause;
+    if (pause) clearPendingAudioQueue();
     runOnUiThread(() -> {
       if (pause) {
         stopNativeRecognizer();
@@ -2287,6 +2343,7 @@ public class MainActivity extends Activity {
   }
   private void cancelLive() {
     pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false; livePaused = false;
+    clearPendingAudioQueue();
     liveGeneration.incrementAndGet(); allowBackgroundLive = false;
     runOnUiThread(() -> {
       syncLiveBackCallback(false);
@@ -2348,10 +2405,13 @@ public class MainActivity extends Activity {
     }
     liveNetwork.execute(() -> {
       try {
-        String key = readKey(); if (key.isEmpty()) throw new IOException("Missing key");
+        String key = readKey();
+        String activeSlot = JarvisPrefs.activeSlot(MainActivity.this);
+        boolean hasSecondary = DualBrainRouter.hasSecondaryBrain(MainActivity.this);
+        if (key.isEmpty() && !hasSecondary) throw new IOException("Missing key");
         String activeModel = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
-        String activeProvider = GeminiAccess.detectProvider(key, activeModel);
-        if (!GeminiAccess.PROVIDER_GEMINI.equals(activeProvider)) {
+        String activeProvider = key.isEmpty() ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.detectProvider(key, activeModel);
+        if (GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) || key.isEmpty() || !GeminiAccess.PROVIDER_GEMINI.equals(activeProvider)) {
           runOnUiThread(() -> startNativeVoiceSession(id, mine));
           return;
         }
@@ -2365,7 +2425,7 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, invoke mobile_action IMMEDIATELY for device tasks, and never invent a result. CRITICAL FOR GAMES, 3D MODELS, WEBSITES & WEB APPS: Whenever the user asks you to build or create ANY game (e.g., car racing, fighter jet, platformer, cricket, snake, puzzle), 3D model/showcase, website, dashboard, or music synth, NEVER write tiny broken HTML yourself in `text`! Instead, IMMEDIATELY call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification of the exact game/app, 3D/2D visuals, controls, obstacles, scoring, and features the user requested>) — Jarvis's dedicated full-power Code Architect Engine will automatically build a complete, playable 60 FPS high-graphics game/app with full controls and open it live in Jarvis Canvas! For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid flowcharts/mindmaps call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX LaTeX formulas call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D vector maps call open_map(destination=...), and for external MCP server tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE, self-audited text/code into `text` — NEVER shorten it! CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, and never invent a result. STRICT ACTION ACCURACY: ONLY call mobile_action when the user explicitly asked for that EXACT device action. For normal questions, knowledge, or conversation, reply by voice WITHOUT calling unrelated device actions. NEVER guess or fire a random action (never call/message/play music/open random apps/open_canvas) if the user's speech was unclear, cut off, or background noise — instead politely ask in Bengali: 'ঠিক পরিষ্কার শুনতে পাইনি, আর একবার বলবে?'. CRITICAL FOR GAMES, 3D MODELS, WEBSITES & WEB APPS: ONLY when the user explicitly asks to build/create a game, 3D model, website, dashboard, or synth, NEVER write tiny broken HTML yourself in `text`! Instead call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification>). For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid diagrams call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX math call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D maps call open_map(destination=...), and for external MCP tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE text/code into `text`. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
@@ -2456,10 +2516,12 @@ public class MainActivity extends Activity {
     Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
+      .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
       .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try {
       BeepMuter.mute(this);
@@ -2472,7 +2534,14 @@ public class MainActivity extends Activity {
 
   private static String bestSpeechResult(Bundle bundle) {
     ArrayList<String> list = bundle == null ? null : bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-    return list == null || list.isEmpty() || list.get(0) == null ? "" : list.get(0).trim();
+    if (list == null || list.isEmpty()) return "";
+    float[] scores = bundle.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
+    String top = list.get(0) == null ? "" : list.get(0).trim();
+    if (top.isEmpty()) return "";
+    if (scores != null && scores.length > 0 && scores[0] >= 0f && scores[0] < 0.35f && top.length() <= 3) {
+      return "";
+    }
+    return top;
   }
 
   private void handleNativeVoiceTurn(String id, int mine, String rawSpeech) {

@@ -34,7 +34,7 @@ final class CodeArchitectEngine {
   }
 
   private static final Pattern NON_HTML_CODING = Pattern.compile(
-    "(?iu)(\\b(python|pyodide|java\\b|kotlin|c\\+\\+|cpp|csharp|sql|mermaid|flowchart|sequence\\s*diagram|katex|latex|whatsapp|telegram|sms|email|gmail|send\\s+(?:it|this|code)|explain\\s+(?:how|what)|what\\s+is)\\b|পাইথন|ডায়াগ্রাম|ডায়াগ্রাম|ফ্লোচার্ট|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|মেসেজ|পাঠাও|বোঝাও)");
+    "(?iu)(\\b(python|pyodide|java\\b|kotlin|c\\+\\+|cpp|csharp|sql|mermaid|flowchart|sequence\\s*diagram|katex|latex|whatsapp|telegram|sms|email|gmail|send\\s+(?:it|this|code)|explain\\s+(?:how|what)|what\\s+is|who\\s+is|when\\s+is|where\\s+is|how\\s+much|how\\s+many|score|live\\s+score|match|news|headline|open|launch|install|download|uninstall|play\\s+on|call|dial|message|search)\\b|পাইথন|ডায়াগ্রাম|ডায়াগ্রাম|ফ্লোচার্ট|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|মেসেজ|পাঠাও|বোঝাও|খোলো|খুলে\\s*দাও|ওপেন\\s*করো|ইনস্টল|ইন্সটল|ডাউনলোড|স্কোর|ম্যাচ|খবর|লাইভ|কত|কী|কি\\s*হয়েছে|কে\\s*জিতেছে|বাজাও|চালাও|কল\\s*করো|ফোন\\s*করো)");
   private static final Pattern HTML_BUILD_INTENT = Pattern.compile(
     "(?iu)(\\b(game|racing|racer|car\\s+game|bike\\s+game|fighter\\s+jet|mario|platformer|runner|shooter|snake|cricket|football|chess|ludo|tetris|flappy|arcade|website|web\\s*app|webpage|landing\\s*page|portfolio|dashboard|tracker|planner|calculator\\s+app|todo\\s+app|notes\\s+app|synth|synthesizer|beat\\s*maker|3d\\s+model|360\\s*(?:deg|°)?\\s*(?:studio|viewer|inspect)|inspection\\s+studio|hypercar|sports\\s*car|modify\\s+my\\s+existing\\s+canvas|fix\\s+the\\s+runtime\\s+javascript\\s+error|principal\\s+full-stack\\s+software\\s+architect)\\b|গেম|রেসিং|গাড়ির\\s*গেম|কার\\s*গেম|ওয়েবসাইট|ওয়েবসাইট|ওয়েব\\s*অ্যাপ|ওয়েব\\s*অ্যাপ|ড্যাশবোর্ড|ট্র্যাকার|প্ল্যানার|থ্রিডি\\s*মডেল|৩ডি\\s*মডেল|থ্রিডি\\s*গেম|৩ডি\\s*গেম|সিন্থ|বিট\\s*মেকার|गेम|वेबसाइट|डैशबोर्ड)");
   private static final Pattern MAKE_VERB = Pattern.compile(
@@ -53,8 +53,7 @@ final class CodeArchitectEngine {
     }
     if (p.contains("[CENTRAL NODE] PROJECT SPECIFICATION")) return true;
     if (NON_HTML_CODING.matcher(p).find()) return false;
-    return HTML_BUILD_INTENT.matcher(p).find()
-      && (MAKE_VERB.matcher(p).find() || CodeValidator.isGamePrompt(p) || AiAgent.is3dModelStudioRequest(p));
+    return HTML_BUILD_INTENT.matcher(p).find() && MAKE_VERB.matcher(p).find();
   }
 
   /** Derives a concise, clean Canvas title from the user's request. */

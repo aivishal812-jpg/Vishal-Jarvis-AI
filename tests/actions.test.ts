@@ -113,7 +113,18 @@ for (const [input, expected] of [
   const parsed = parseMobileAction(input) as { action?: string } | null;
   if (parsed?.action !== expected) { failed++; console.error(`FAIL ${input} -> ${parsed?.action}`); }
 }
-for (const prose of ['আজ আবহাওয়া কেমন?', 'how are you', 'tell me a joke about my phone', 'what is 2 + 2']) {
+for (const prose of [
+  'আজ আবহাওয়া কেমন?',
+  'how are you',
+  'tell me a joke about my phone',
+  'what is 2 + 2',
+  'আমাকে একটা গল্প শোনাও',
+  'খবর দেখাও',
+  'ছবি দেখাও',
+  'হটস্পট চালু করো',
+  'আলো চালু করো',
+  'amar phone',
+]) {
   if (parseMobileAction(prose) !== null) {
     failed++;
     console.error(`FAIL prose became an action: ${prose}`);

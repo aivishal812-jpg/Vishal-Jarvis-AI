@@ -43,7 +43,7 @@ final class AiAgent {
   private static final Pattern WRITING_REQUEST = Pattern.compile(
     "(?iu)(\\b(essay|article|paragraph|letter|application|email|gmail|mail|speech|story|biography|bio|report|detailed|compose|draft|write\\s+(?:a|an|me|about|on|for)|summary|summarize)\\b|রচনা|প্রবন্ধ|অনুচ্ছেদ|চিঠি|আবেদন|ইমেইল|ইমেল|জিমেইল|মেল|বিস্তারিত|ডিটেইলস|লিখে\\s+(?:দাও|পাঠাও|পাঠিয়ে|দিন)|লিখে\\s+দে|লেখো|লিখুন|নিবন্ধ|বক্তৃতা|গল্প|জীবনী|निबंध|पत्र|ईमेल|विस्तार|लिखो|लिखकर)");
   private static final Pattern THINK_BLOCK = Pattern.compile("(?is)<think>.*?</think>");
-  private static final Pattern FAILED_FN_CALL = Pattern.compile("(?is)<function=([A-Za-z0-9_]+)\\s*(?:\\(\\s*(\\{.*?\\})\\s*\\)\\s*>|>?\\s*(\\{.*?\\}))\\s*</function>");
+  private static final Pattern FAILED_FN_CALL = Pattern.compile("(?is)<function=([A-Za-z0-9_]+)\\s*(?:\\(\\s*(\\{.*?\\})\\s*\\)\\s*>?|>?\\s*(\\{.*?\\}))\\s*</function>");
   private final Context app;
   private final AiTaskStore store;
   private final Listener listener;
@@ -633,7 +633,7 @@ final class AiAgent {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     boolean compactBudget = isGroq || isGithub;
-    String systemTextForOpenAi = compactBudget ? DualBrainRouter.trimForGithubFreeTier(instruction, 2800) : instruction;
+    String systemTextForOpenAi = compactBudget ? DualBrainRouter.trimForGithubFreeTier(instruction, 3600) : instruction;
     String userTextForModel = compactBudget ? DualBrainRouter.trimForGithubFreeTier(effectivePrompt, 5000) : effectivePrompt;
     JSONArray messages = new JSONArray();
     messages.put(json("role", "system", "content", systemTextForOpenAi));

@@ -176,10 +176,12 @@ const PLAY_APPS: Record<string, string> = {
 };
 const APP_NAMES = Object.keys(PLAY_APPS).sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
 const PLAY_VERBS_ONLY = /^(?:play|chalao|chala\s*do|bajao|play\s*koro|চালাও|বাজাও|বাজিয়ে\s*দাও|শোনাও|দেখাও|চালিয়ে\s*দাও|চালু\s*করো)$/iu;
-const NOT_MEDIA = /^(?:on|in|from|via|for|a|an|the|some|my|me|গান|ভিডিও|সঙ্গীত|মিউজিক|music|song|songs|video|something|anything|it|that|this|এটা|ওটা|চালাও|বাজাও|বাজিয়ে\s*দাও|শোনাও|দেখাও|chalao|bajao|play\s*koro)$/iu;
-const DEVICE_THING = /(flashlight|torch|ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|wifi|wi-?fi|ওয়াই.?ফাই|bluetooth|ব্লুটুথ|camera|ক্যামেরা|settings|সেটিংস|alarm|অ্যালার্ম|আলার্ম|timer|টাইমার|volume|ভলিউম|airplane|ডাটা)/iu;
+const NOT_MEDIA = /^(?:on|in|from|via|for|a|an|the|some|my|me|গান|ভিডিও|সঙ্গীত|মিউজিক|music|song|songs|video|something|anything|it|that|this|এটা|ওটা|চালাও|বাজাও|বাজিয়ে\s*দাও|শোনাও|দেখাও|chalao|bajao|play\s*koro|গল্প|খবর|ছবি|ফটো|নিউজ|আবহাওয়া|আবহাওয়া|সময়|সময়|কৌতুক|জোক|joke|story|news|photo|picture|time|weather)$/iu;
+const DEVICE_THING = /(flashlight|torch|ফ্ল্যাশ\s*লাইট|ফ্ল্যাশলাইট|টর্চ|wifi|wi-?fi|ওয়াই.?ফাই|ওয়াই.?ফাই|bluetooth|ব্লুটুথ|camera|ক্যামেরা|settings|সেটিংস|alarm|অ্যালার্ম|আলার্ম|timer|টাইমার|volume|ভলিউম|airplane|ডাটা|হটস্পট|hotspot|আলো|লাইট|নেট|ইন্টারনেট)/iu;
 const MEDIA_NOUN = /(?:\s*(?:-?(?:এর|ের)|er))?\s*(?:গান|ভিডিও|সঙ্গীত|video|song|music|gaan)?\s*(?:টি|টা|ta|ti)?$/iu;
-const PLAY_VERB = /^(.*?)\s*(?:টি|টা)?\s*(?:চালাও|চালিয়ে\s*দাও|চালু\s*করো|বাজাও|বাজিয়ে\s*দাও|শোনাও|দেখাও|শুনতে\s*চাই|দেখতে\s*চাই|play\s*koro|play\s*kar(?:o|do)?|chalao|chala\s*do|bajao|baja\s*do)$/iu;
+const HAS_MEDIA_HINT = /(?:গান|ভিডিও|সঙ্গীত|মিউজিক|video|song|music|gaan|track|playlist)/iu;
+const PLAY_VERB = /^(.*?)\s*(?:টি|টা)?\s*(?:চালাও|চালিয়ে\s*দাও|বাজাও|বাজিয়ে\s*দাও|শুনতে\s*চাই|দেখতে\s*চাই|play\s*koro|play\s*kar(?:o|do)?|chalao|chala\s*do|bajao|baja\s*do)$/iu;
+const SOFT_PLAY_VERB = /^(.*?)\s*(?:টি|টা)?\s*(?:শোনাও|দেখাও|চালু\s*করো)$/iu;
 
 function usablePlayQuery(value: string): string {
   let query = value.trim();
@@ -215,9 +217,11 @@ export function parsePlayMedia(input: string): MobileAction | null {
     const query = usablePlayQuery(wish[1]);
     if (query) return { action: 'play_media', query };
   }
-  const verb = PLAY_VERB.exec(text);
+  const verb = PLAY_VERB.exec(text) || SOFT_PLAY_VERB.exec(text);
   if (verb) {
-    let rest = verb[1].trim();
+    const isSoftVerb = !PLAY_VERB.test(text);
+    const rawRest = verb[1].trim();
+    let rest = rawRest;
     let app: string | undefined;
     const tail = new RegExp(`^(.*?)\\s+(?:on|in|from|theke|থেকে)\\s+(${APP_NAMES})$`, 'iu').exec(rest);
     if (tail) { rest = tail[1].trim(); app = PLAY_APPS[tail[2].trim().toLowerCase()]; }
@@ -225,6 +229,8 @@ export function parsePlayMedia(input: string): MobileAction | null {
     if (prefix) { rest = prefix[2].trim(); app = PLAY_APPS[prefix[1].trim().toLowerCase()]; }
     const around = new RegExp(`^(.+?)\\s+(${APP_NAMES})(?:\\s*-?(?:এ|ে|তে)|\\s+(?:থেকে|theke|te|e|on|in|from))$`, 'iu').exec(rest);
     if (around) { rest = around[1].trim(); app = PLAY_APPS[around[2].trim().toLowerCase()]; }
+    // Generic verbs like দেখাও / শোনাও / চালু করো only trigger play_media when a music app or media noun is explicitly present.
+    if (isSoftVerb && !app && !HAS_MEDIA_HINT.test(rawRest)) return null;
     const query = usablePlayQuery(rest);
     if (query) return { action: 'play_media', query, ...(app ? { app } : {}) };
   }
@@ -275,7 +281,7 @@ export function parseMobileAction(input: string): MobileAction | null {
     || /^(?:কল|ফোন)\s*(?:করো|কর|দাও)\s+(.+?)(?:\s*কে)?$/iu.exec(text)
     || /^([\p{L}.']+)(?:কে|কে|রে)\s*(?:কল|ফোন)\s*(?:করো|কর|দাও)?$/u.exec(text)
     || /^([\p{L}.']+(?:\s+[\p{L}.']+){0,2})\s+(?:ke|ko)\s+(?:call|phone|dial)(?:\s+(?:karo|koro|please))?$/iu.exec(text)
-    || /^(?!(?:my|the|a|this|that|about)(?:\s|$))([\p{L}.']+(?:\s+[\p{L}.']+){0,2})\s+(?:call|phone)(?:\s+(?:karo|koro|please))?$/iu.exec(text)
+    || /^(?!(?:my|your|our|the|a|an|this|that|about|amar|tomar|lock|unlock|find|ring|mute|open|close|stop|start|আমার|তোমার)(?:\s|$))([\p{L}.']+(?:\s+[\p{L}.']+){0,2})\s+(?:call|phone)(?:\s+(?:karo|koro|please))?$/iu.exec(text)
     || /^call\s+(.+)$/i.exec(text);
   if (contactCall && contactCall[1].trim() && !/^[+0-9][0-9 ()+-]*$/.test(contactCall[1].trim())) return { action: 'call', recipient: contactCall[1].trim().replace(/\s+নামে$/, '').replace(/(?:কে|কে)$/u, '') };
   call = /^(?:কল\s*(?:করো|কর|দাও)|ফোন\s*করো|call|dial)$/iu.exec(text);
@@ -334,7 +340,7 @@ export function parseMobileAction(input: string): MobileAction | null {
     || /^([\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._-]{0,39})\s*(?:খোলো|খুলে\s*দাও|ওপেন\s*করো|চালু\s*করো)$/u.exec(openText);
   if (match) {
     const app = normalizeAppName(match[1]);
-    if (app && !/^(?:it|that|this|এটা|ওটা|app|the\s+app)$/iu.test(app)) return { action: 'open_app', app };
+    if (app && !/^(?:it|that|this|এটা|ওটা|app|the\s+app|আলো|লাইট|হটস্পট|hotspot|মোবাইল\s*ডাটা|ডাটা|ইন্টারনেট|নেট|ব্লুটুথ|bluetooth|ফ্লাইট\s*মোড|গল্প|খবর|গান|ভিডিও)$/iu.test(app)) return { action: 'open_app', app };
   }
   return null;
 }

@@ -98,9 +98,9 @@ public final class VoiceCommandActivity extends Activity {
     bargeInCapture = new AudioCaptureEngine(this, new AudioCaptureEngine.Listener() {
       @Override public void onAudio(byte[] pcm, boolean speech) {
         if (closed || !AiTaskEvents.speaking || bargeInTriggered) return;
-        if (System.currentTimeMillis() - bargeInStartedAt < 260) return;
-        if (speech && pcmRms(pcm) >= 0.026) {
-          if (++bargeInFrames >= 5) {
+        if (System.currentTimeMillis() - bargeInStartedAt < 650) return;
+        if (speech && pcmRms(pcm) >= 0.095) {
+          if (++bargeInFrames >= 10) {
             bargeInTriggered = true;
             bargeInFrames = 0;
             ui.post(() -> {
@@ -109,7 +109,7 @@ public final class VoiceCommandActivity extends Activity {
               AiTaskEvents.speaking = false;
               if (bargeInCapture != null) bargeInCapture.stop();
               followUps++;
-              listen();
+              ui.postDelayed(() -> { if (!closed) listen(); }, 280);
             });
           }
         } else {
@@ -151,8 +151,8 @@ public final class VoiceCommandActivity extends Activity {
   @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); if (!working) { followUps = 0; start(intent); } }
 
   private void start(Intent intent) {
-    if (!JarvisPrefs.get(this).contains("keyCipher")) {
-      say("আগে Jarvis অ্যাপের Settings-এ আপনার API key দিন।", "Add your Gemini, Grok or Groq API key in the Jarvis app first.");
+    if (!JarvisPrefs.get(this).contains("keyCipher") && !DualBrainRouter.hasSecondaryBrain(this)) {
+      say("আগে Jarvis অ্যাপের Settings-এ আপনার API key দিন।", "Add your Gemini, Grok, Groq or GitHub API key in the Jarvis app first.");
       return;
     }
     String command = intent == null ? "" : intent.getStringExtra(EXTRA_COMMAND);
@@ -224,16 +224,25 @@ public final class VoiceCommandActivity extends Activity {
     Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
+      .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
       .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try { BeepMuter.mute(this); recognizer.startListening(intent); } catch (RuntimeException e) { say("মাইক্রোফোন চালু হলো না।", "The microphone could not start."); }
   }
 
   private static String best(Bundle bundle) {
     ArrayList<String> list = bundle == null ? null : bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-    return list == null || list.isEmpty() || list.get(0) == null ? "" : list.get(0).trim();
+    if (list == null || list.isEmpty()) return "";
+    float[] scores = bundle.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
+    String top = list.get(0) == null ? "" : list.get(0).trim();
+    if (top.isEmpty()) return "";
+    if (scores != null && scores.length > 0 && scores[0] >= 0f && scores[0] < 0.35f && top.length() <= 3) {
+      return "";
+    }
+    return top;
   }
 
   private void releaseRecognizer() {

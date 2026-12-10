@@ -161,6 +161,7 @@ public final class AudioCaptureEngine {
     hardwareNs = enableNs(sessionId);
     hardwareAec = enableAec(sessionId);
     hardwareAgc = enableAgc(sessionId);
+    enhancer.reset();
     enhancer.setLightMode(hardwareNs);
     running.set(true);
     publishDiagnostics(true);

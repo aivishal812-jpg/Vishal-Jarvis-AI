@@ -9,13 +9,16 @@ package com.myraa.mobile;
  */
 public final class SpeechEnhancer {
   public static final int SAMPLE_RATE = 16000;
-  public static final int HOP = 160;          // 10 ms
+  public static final int HOP = 160;          // 10 ms legacy constant
+  private static final int STFT_HOP = 128;    // 8 ms exact 75% COLA overlap (FFT / STFT_HOP = 4)
+  private static final float COLA_NORM = 2f / 3f; // exact inverse of sum(hann^2) = 1.5 for 75% overlap
   public static final int FFT = 512;          // 32 ms analysis window
-  public static final int FRAME = HOP * 2;    // 20 ms public I/O
+  public static final int FRAME = HOP * 2;    // 20 ms public I/O (320 samples)
 
   private final float[] hann = new float[FFT];
   private final float[] inFifo = new float[FFT];
   private final float[] outFifo = new float[FFT];
+  private final float[] outQueue = new float[1024];
   private final float[] re = new float[FFT];
   private final float[] im = new float[FFT];
   private final float[] windowed = new float[FFT];
@@ -24,13 +27,13 @@ public final class SpeechEnhancer {
   private final float[] lastGain = new float[FFT / 2 + 1];
   private final float[] prevHigh = new float[2];
   private int fifoFill;
-  private int outRead;
+  private int outQueueLen = STFT_HOP; // 8 ms lookahead keeps every 320-sample frame continuous
   private int processedHops;
   private boolean calibrated;
   private float noiseRms = 0.02f;
   private float speechRms = 0.08f;
   private float agcGain = 1f;
-  private float envelope;
+  private float envelope = 0.08f;
   private int speechHold;
   private int noiseHold;
   private boolean speaking;
@@ -44,14 +47,46 @@ public final class SpeechEnhancer {
   private float speechBandSnr = 1f;
   private boolean outdoorBoost;
   private static final float TARGET_RMS = 0.13f;
-  private static final float GMIN_STRONG = 0.07f;
-  private static final float GMIN_LIGHT = 0.18f;
+  private static final float GMIN_STRONG = 0.09f;
+  private static final float GMIN_LIGHT = 0.22f;
 
   public SpeechEnhancer() {
     for (int i = 0; i < FFT; i++) {
-      hann[i] = 0.5f * (1f - (float) Math.cos(2.0 * Math.PI * i / (FFT - 1)));
+      // Periodic Hann window satisfies exact Constant Overlap-Add (COLA) at 75% overlap.
+      hann[i] = 0.5f * (1f - (float) Math.cos(2.0 * Math.PI * i / FFT));
     }
     for (int i = 0; i < lastGain.length; i++) lastGain[i] = 1f;
+  }
+
+  /** Resets stateful DSP buffers and adaptive estimates for a fresh capture session. */
+  public void reset() {
+    java.util.Arrays.fill(inFifo, 0f);
+    java.util.Arrays.fill(outFifo, 0f);
+    java.util.Arrays.fill(outQueue, 0f);
+    java.util.Arrays.fill(noisePsd, 0f);
+    java.util.Arrays.fill(smoothPsd, 0f);
+    java.util.Arrays.fill(lastGain, 1f);
+    prevHigh[0] = 0f;
+    prevHigh[1] = 0f;
+    fifoFill = 0;
+    outQueueLen = STFT_HOP;
+    processedHops = 0;
+    calibrated = false;
+    noiseRms = 0.02f;
+    speechRms = 0.08f;
+    agcGain = 1f;
+    envelope = 0.08f;
+    speechHold = 0;
+    noiseHold = 0;
+    speaking = false;
+    nsStrength = 1f;
+    clipCount = 0;
+    sampleCount = 0;
+    peak = 0f;
+    lastRms = 0f;
+    dc = 0f;
+    speechBandSnr = 1f;
+    outdoorBoost = false;
   }
 
   /** Light software NS when the device already runs a hardware suppressor. */
@@ -65,7 +100,7 @@ public final class SpeechEnhancer {
   public float peak() { return peak; }
   public boolean clipping() { return sampleCount > 0 && clipCount * 100 > sampleCount; }
   public float nsStrength() { return nsStrength; }
-  public int latencyMs() { return 1000 * HOP / SAMPLE_RATE + 20; }
+  public int latencyMs() { return 1000 * STFT_HOP / SAMPLE_RATE + 20; }
 
   public void resetDiagnosticsWindow() { clipCount = 0; sampleCount = 0; peak = 0; }
 
@@ -94,24 +129,31 @@ public final class SpeechEnhancer {
     lastRms = (float) Math.sqrt(energy / Math.max(1, samples));
     boolean vad = observeVad(input, lastRms);
 
-    int produced = 0;
-    float[] output = new float[samples];
     int cursor = 0;
     while (cursor < samples) {
-      int take = Math.min(HOP - fifoFill, samples - cursor);
-      System.arraycopy(input, cursor, inFifo, FFT - HOP + fifoFill, take);
+      int take = Math.min(STFT_HOP - fifoFill, samples - cursor);
+      System.arraycopy(input, cursor, inFifo, FFT - STFT_HOP + fifoFill, take);
       fifoFill += take;
       cursor += take;
-      if (fifoFill < HOP) break;
+      if (fifoFill < STFT_HOP) break;
       float[] hop = enhanceHop(vad);
       fifoFill = 0;
-      System.arraycopy(inFifo, HOP, inFifo, 0, FFT - HOP);
-      int copy = Math.min(HOP, samples - produced);
-      System.arraycopy(hop, 0, output, produced, copy);
-      produced += copy;
+      System.arraycopy(inFifo, STFT_HOP, inFifo, 0, FFT - STFT_HOP);
+      if (outQueueLen + STFT_HOP <= outQueue.length) {
+        System.arraycopy(hop, 0, outQueue, outQueueLen, STFT_HOP);
+        outQueueLen += STFT_HOP;
+      }
     }
-    if (produced < samples) {
-      for (int i = produced; i < samples; i++) output[i] = input[i] * 0.2f;
+    float[] output = new float[samples];
+    int available = Math.min(samples, outQueueLen);
+    if (available > 0) {
+      System.arraycopy(outQueue, 0, output, 0, available);
+      int rem = outQueueLen - available;
+      if (rem > 0) System.arraycopy(outQueue, available, outQueue, 0, rem);
+      outQueueLen = rem;
+    }
+    if (available < samples) {
+      for (int i = available; i < samples; i++) output[i] = input[i];
     }
     applyAgc(output, vad);
     for (int i = 0; i < samples; i++) {
@@ -243,13 +285,15 @@ public final class SpeechEnhancer {
       speechBandSnr = 0.65f * speechBandSnr + 0.35f * Math.min(20f, instSnr);
     }
     fft(re, im, true);
-    float[] hop = new float[HOP];
+    float[] hop = new float[STFT_HOP];
     for (int i = 0; i < FFT; i++) {
       outFifo[i] += re[i] * hann[i];
     }
-    System.arraycopy(outFifo, 0, hop, 0, HOP);
-    System.arraycopy(outFifo, HOP, outFifo, 0, FFT - HOP);
-    for (int i = FFT - HOP; i < FFT; i++) outFifo[i] = 0;
+    for (int i = 0; i < STFT_HOP; i++) {
+      hop[i] = outFifo[i] * COLA_NORM;
+    }
+    System.arraycopy(outFifo, STFT_HOP, outFifo, 0, FFT - STFT_HOP);
+    for (int i = FFT - STFT_HOP; i < FFT; i++) outFifo[i] = 0;
     return hop;
   }
 
@@ -257,14 +301,19 @@ public final class SpeechEnhancer {
     float energy = 0;
     for (int i = 0; i < output.length; i++) energy += output[i] * output[i];
     float rms = (float) Math.sqrt(energy / Math.max(1, output.length));
-    envelope = 0.86f * envelope + 0.14f * rms;
-    float target = lightMode ? TARGET_RMS * 0.9f : (outdoorBoost ? TARGET_RMS * 1.15f : TARGET_RMS);
-    float desired = envelope > 1e-4f ? target / envelope : 1f;
-    if (desired > 8f) desired = 8f;
-    if (desired < 0.35f) desired = 0.35f;
-    float speed = vad ? 0.10f : 0.03f;
-    agcGain += speed * (desired - agcGain);
-    for (int i = 0; i < output.length; i++) output[i] *= agcGain;
+    if (vad && rms > 0.004f) {
+      envelope = 0.88f * envelope + 0.12f * rms;
+      float target = lightMode ? TARGET_RMS * 0.9f : (outdoorBoost ? TARGET_RMS * 1.1f : TARGET_RMS);
+      float desired = envelope > 1e-4f ? target / envelope : 1f;
+      if (desired > 3.0f) desired = 3.0f;
+      if (desired < 0.45f) desired = 0.45f;
+      agcGain += 0.08f * (desired - agcGain);
+    } else {
+      // Never pump gain up during silence/room noise — gently return toward unity and soften background floor.
+      agcGain += 0.03f * (1f - agcGain);
+    }
+    float frameGain = (!vad && calibrated && !speaking) ? Math.min(agcGain, 1f) * 0.45f : agcGain;
+    for (int i = 0; i < output.length; i++) output[i] *= frameGain;
   }
 
   static void fft(float[] re, float[] im, boolean inverse) {

@@ -1132,6 +1132,56 @@ public class AiAgentTest {
     assertEquals("llama-3.3-70b-versatile", groqSent.getString("model"));
   }
 
+  @Test public void voiceAudioClarityAndActionAccuracyRegressionTests() throws Exception {
+    // 1. SpeechEnhancer must NOT amplify quiet room noise 8x during silence
+    SpeechEnhancer enhancer = new SpeechEnhancer();
+    byte[] frame = new byte[SpeechEnhancer.FRAME * 2];
+    double maxSilenceRms = 0.0;
+    for (int f = 0; f < 40; f++) {
+      for (int i = 0; i < SpeechEnhancer.FRAME; i++) {
+        double t = (f * SpeechEnhancer.FRAME + i) / 16000.0;
+        double roomNoise = 0.004 * Math.sin(2.0 * Math.PI * 500.0 * t);
+        int sample = (int) Math.round(roomNoise * 32767.0);
+        frame[i * 2] = (byte) (sample & 0xFF);
+        frame[i * 2 + 1] = (byte) ((sample >> 8) & 0xFF);
+      }
+      enhancer.process(frame, 0, frame.length);
+      if (f >= 25) {
+        double energy = 0.0;
+        for (int i = 0; i < SpeechEnhancer.FRAME; i++) {
+          short s = (short) ((frame[i * 2] & 0xFF) | (frame[i * 2 + 1] << 8));
+          double norm = s / 32768.0;
+          energy += norm * norm;
+        }
+        double rms = Math.sqrt(energy / SpeechEnhancer.FRAME);
+        if (rms > maxSilenceRms) maxSilenceRms = rms;
+      }
+    }
+    assertTrue("Silence noise must NOT be boosted by AGC (was " + maxSilenceRms + ")", maxSilenceRms < 0.012);
+
+    // 2. CodeArchitectEngine must NOT hijack app opens, installs, scores, or news
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("আজকের ক্রিকেট ম্যাচের স্কোর কত?"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("লুডো কিং খোলো"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("ফুটবল খবর বলো"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("ফ্রি ফায়ার ইনস্টল করো"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("what is the live cricket score"));
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("একটা 3D কার রেসিং গেম বানিয়ে দাও"));
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("build a cricket game"));
+
+    // 3. Compact system prompt fits cleanly within the 3600-char OpenAI budget without mid-sentence truncation
+    String compact = MobileTools.compactSystemPrompt("", new org.json.JSONArray());
+    assertTrue("Compact prompt must include STRICT ACTION ACCURACY guardrail", compact.contains("STRICT ACTION ACCURACY"));
+    assertTrue("Compact prompt should stay <= 3200 chars, got " + compact.length(), compact.length() <= 3200);
+
+    // 4. Groq failed_generation XML tool call salvage handles missing '>' after function name
+    org.json.JSONArray salvaged = AiAgent.parseFailedGenerationToolCalls(
+      "<function=mobile_action {\"action\":\"open_app\",\"app\":\"youtube\"}</function>"
+    );
+    assertEquals(1, salvaged.length());
+    assertEquals("mobile_action", salvaged.getJSONObject(0).getString("name"));
+    assertEquals("open_app", salvaged.getJSONObject(0).getJSONObject("args").getString("action"));
+  }
+
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
     final java.util.Map<String, String> reqHeaders = new java.util.LinkedHashMap<>();
     final java.io.ByteArrayOutputStream reqOut = new java.io.ByteArrayOutputStream();
