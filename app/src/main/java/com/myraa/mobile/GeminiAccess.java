@@ -16,10 +16,10 @@ public final class GeminiAccess {
 
   public static final String USER_AGENT = "VishalJarvis/2.1 (Android)";
 
-  private static final String[] PREFERRED_GROK_MODELS = {
+  public static final String[] PREFERRED_GROK_MODELS = {
     "grok-3-mini", "grok-3-fast", "grok-3", "grok-2-latest", "grok-2-1212", "grok-2", "grok-beta"
   };
-  private static final String[] PREFERRED_GROQ_MODELS = {
+  public static final String[] PREFERRED_GROQ_MODELS = {
     "llama-3.3-70b-versatile",
     "meta-llama/llama-4-scout-17b-16e-instruct",
     "meta-llama/llama-4-maverick-17b-128e-instruct",
@@ -158,6 +158,91 @@ public final class GeminiAccess {
     return "openai/gpt-4o";
   }
 
+  /**
+   * Smart real-time Groq Cloud LPU task router across models available to the user's Groq API key:
+   * - Vision/photo -> Llama 4 Scout / Maverick (multimodal)
+   * - Coding / math / deep analysis -> Llama 3.3 70B Versatile / Qwen 3 32B / Llama 4 Maverick
+   * - Fast everyday chat -> Llama 3.3 70B Versatile / Llama 4 Scout / Llama 3.1 8B Instant
+   */
+  public static String pickSmartGroqModel(String prompt, List<String> discovered, boolean coding, boolean math, boolean hasMedia) {
+    List<String> pool = new ArrayList<>();
+    if (discovered != null) {
+      for (String d : discovered) {
+        if (isProviderModelMatch(PROVIDER_GROQ, d)) pool.add(d);
+      }
+    }
+    if (pool.isEmpty()) {
+      pool.addAll(Arrays.asList(PREFERRED_GROQ_MODELS));
+    }
+    String p = prompt == null ? "" : prompt.trim();
+    boolean heavy = coding || math || p.length() >= 110;
+    String[] order;
+    if (hasMedia) {
+      order = new String[] {
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "llama-3.3-70b-versatile"
+      };
+    } else if (heavy) {
+      order = new String[] {
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "qwen/qwen3-32b",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "openai/gpt-oss-120b",
+        "llama-3.1-8b-instant"
+      };
+    } else {
+      order = new String[] {
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "llama-3.1-8b-instant",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "qwen/qwen3-32b"
+      };
+    }
+    for (String pref : order) {
+      for (String avail : pool) {
+        if (avail.equalsIgnoreCase(pref)) return avail;
+      }
+    }
+    return pickBestOpenAiModel(PROVIDER_GROQ, "", pool);
+  }
+
+  /**
+   * Extracts a clean API key/token even if the user pasted an .env assignment (`GROQ_API_KEY=gsk_...`,
+   * `API KEY = ...`, `Bearer gsk_...`), surrounding quotes, or invisible whitespace.
+   */
+  public static String sanitizeKey(String rawKey) {
+    if (rawKey == null) return "";
+    String s = rawKey.replaceAll("[\\u200B-\\u200D\\uFEFF]", "").trim();
+    if (s.isEmpty()) return "";
+    // Strip leading environment variable or label prefix such as "GROQ_API_KEY = " or "API_KEY:"
+    int eq = s.indexOf('=');
+    if (eq > 0 && eq < 40) {
+      String lhs = s.substring(0, eq).trim();
+      if (lhs.matches("(?i)[A-Z0-9_\\s-]{2,38}")) {
+        s = s.substring(eq + 1).trim();
+      }
+    } else if (s.regionMatches(true, 0, "Bearer ", 0, 7)) {
+      s = s.substring(7).trim();
+    }
+    // Strip surrounding quotes or backticks
+    while (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\""))
+        || (s.startsWith("'") && s.endsWith("'"))
+        || (s.startsWith("`") && s.endsWith("`")))) {
+      s = s.substring(1, s.length() - 1).trim();
+    }
+    // If there are still spaces around a known prefix token, extract the token directly
+    java.util.regex.Matcher m = java.util.regex.Pattern
+      .compile("(gsk_[A-Za-z0-9._-]{16,260}|github_pat_[A-Za-z0-9._-]{16,260}|gh[po]_[A-Za-z0-9._-]{16,260}|xai-[A-Za-z0-9._-]{16,260}|AIza[A-Za-z0-9._-]{20,200})")
+      .matcher(s);
+    if (m.find()) {
+      return m.group(1);
+    }
+    return s.replaceAll("\\s+", "");
+  }
+
   /** Concise human-friendly display badge for the active model (used in top bar & message badges). */
   public static String shortModelLabel(String provider, String model) {
     String m = model == null ? "" : model.trim();
@@ -166,6 +251,16 @@ public final class GeminiAccess {
     if (low.equals("openai/gpt-4o-mini")) return "GPT-4o Mini";
     if (low.contains("deepseek-v3")) return "DeepSeek V3";
     if (low.contains("deepseek-r1")) return "DeepSeek R1";
+    if (low.equals("llama-3.3-70b-versatile")) return "Llama 3.3 70B";
+    if (low.equals("llama-3.1-8b-instant")) return "Llama 3.1 8B";
+    if (low.contains("llama-4-scout")) return "Llama 4 Scout";
+    if (low.contains("llama-4-maverick")) return "Llama 4 Maverick";
+    if (low.contains("qwen3-32b") || low.contains("qwen-qwq")) return "Qwen 3 32B";
+    if (low.contains("gpt-oss-120b")) return "GPT-OSS 120B";
+    if (low.contains("gpt-oss-20b")) return "GPT-OSS 20B";
+    if (low.startsWith("grok-")) {
+      return m.replaceFirst("(?i)^grok-", "Grok ").replace("-", " ");
+    }
     if (low.startsWith("gemini-")) {
       String pretty = m.replaceFirst("(?i)^gemini-", "Gemini ")
         .replace("-preview", "")
@@ -180,12 +275,18 @@ public final class GeminiAccess {
       return sb.toString();
     }
     if (m.contains("/")) return m.substring(m.indexOf('/') + 1);
-    return m.isEmpty() ? (PROVIDER_GITHUB.equals(provider) ? "GPT-4o" : "Gemini 2.5 Flash") : m;
+    if (m.isEmpty()) {
+      if (PROVIDER_GITHUB.equals(provider)) return "GPT-4o";
+      if (PROVIDER_GROQ.equals(provider)) return "Llama 3.3 70B";
+      if (PROVIDER_GROK.equals(provider)) return "Grok 3 Mini";
+      return "Gemini 2.5 Flash";
+    }
+    return m;
   }
 
   /** Detect provider ("gemini", "grok", "groq", or "github") from the API key prefix or model name. */
   public static String detectProvider(String key, String model) {
-    String k = key == null ? "" : key.trim();
+    String k = sanitizeKey(key);
     if (k.startsWith("xai-")) return PROVIDER_GROK;
     if (k.startsWith("gsk_")) return PROVIDER_GROQ;
     if (k.startsWith("ghp_") || k.startsWith("github_pat_") || k.startsWith("gho_")) return PROVIDER_GITHUB;
@@ -445,8 +546,9 @@ public final class GeminiAccess {
    * Verifies the API key (Gemini, xAI Grok, or Groq) and automatically detects the best working model
    * for the key whenever the model field is blank, belongs to another provider, or is unavailable.
    */
-  public VerificationResult verifyAndDetectModel(String key, String requestedModel, ConnectionObserver observer) throws Exception {
-    if (key == null || !key.matches("[A-Za-z0-9._-]{16,300}")) {
+  public VerificationResult verifyAndDetectModel(String rawKey, String requestedModel, ConnectionObserver observer) throws Exception {
+    String key = sanitizeKey(rawKey);
+    if (key.isEmpty() || !key.matches("[A-Za-z0-9._-]{16,300}")) {
       throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini, Grok (xai-…), Groq (gsk_…) or GitHub Models (ghp_…/github_pat_…) token without spaces.");
     }
     String reqModel = requestedModel == null ? "" : requestedModel.trim();
@@ -465,19 +567,28 @@ public final class GeminiAccess {
       return verifyGemini(key, reqModel, observer);
     } catch (Failure geminiErr) {
       if (!knownPrefix && (geminiErr.status == 400 || geminiErr.status == 401 || geminiErr.status == 403)) {
-        try { return verifyOpenAiCompatible(PROVIDER_GROK, key, reqModel, observer); } catch (Exception ignored) {}
         try { return verifyOpenAiCompatible(PROVIDER_GROQ, key, reqModel, observer); } catch (Exception ignored) {}
+        try { return verifyOpenAiCompatible(PROVIDER_GROK, key, reqModel, observer); } catch (Exception ignored) {}
       }
       throw geminiErr;
     }
   }
 
-  /** Verifies an official GitHub Personal Access Token against GitHub Models inference API (with automatic Azure inference endpoint fallback). */
+  /** Verifies an official GitHub Personal Access Token (or Groq/Grok/Gemini key entered in Dual-Brain) against its provider API. */
   public VerificationResult verifyGitHubModels(String token, String requestedModel, ConnectionObserver observer) throws Exception {
-    if (token == null || !token.trim().matches("[A-Za-z0-9._-]{16,300}")) {
-      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a valid GitHub Personal Access Token (ghp_… or github_pat_…).");
+    String trimmedToken = sanitizeKey(token);
+    if (trimmedToken.isEmpty() || !trimmedToken.matches("[A-Za-z0-9._-]{16,300}")) {
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a valid GitHub Personal Access Token (ghp_… or github_pat_…) or Groq API key (gsk_…).");
     }
-    String trimmedToken = token.trim();
+    String tokenProv = detectProvider(trimmedToken, "");
+    if (PROVIDER_GROQ.equals(tokenProv) || PROVIDER_GROK.equals(tokenProv)) {
+      String req = isProviderModelMatch(tokenProv, requestedModel) ? requestedModel : "";
+      return verifyOpenAiCompatible(tokenProv, trimmedToken, req, observer);
+    }
+    if (PROVIDER_GEMINI.equals(tokenProv) && (trimmedToken.startsWith("AIza") || trimmedToken.startsWith("AQ"))) {
+      String req = isProviderModelMatch(PROVIDER_GEMINI, requestedModel) ? requestedModel : "";
+      return verifyGemini(trimmedToken, req, observer);
+    }
     String first = pickBestOpenAiModel(PROVIDER_GITHUB, requestedModel, Arrays.asList(PREFERRED_GITHUB_MODELS));
     List<String> candidates = new ArrayList<>();
     candidates.add(first);
@@ -586,31 +697,38 @@ public final class GeminiAccess {
     return buffered;
   }
 
-  private VerificationResult verifyOpenAiCompatible(String provider, String key, String requestedModel, ConnectionObserver observer) throws Exception {
+  private VerificationResult verifyOpenAiCompatible(String provider, String rawKey, String requestedModel, ConnectionObserver observer) throws Exception {
+    String key = sanitizeKey(rawKey);
     String baseUrl = endpointForProvider(provider);
     HttpsURLConnection connection = null;
     List<String> models = new ArrayList<>();
     try {
       connection = connections.open(new URL(baseUrl + "/models"));
-      observer.opened(connection);
+      if (observer != null) observer.opened(connection);
       connection.setInstanceFollowRedirects(false);
       connection.setRequestMethod("GET");
       connection.setConnectTimeout(10000);
-      connection.setReadTimeout(12000);
+      connection.setReadTimeout(14000);
       connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("Accept-Encoding", "identity");
       connection.setRequestProperty("User-Agent", USER_AGENT);
       connection.setRequestProperty("Authorization", "Bearer " + key);
       int status = connection.getResponseCode();
       if (status < 200 || status >= 300) {
-        throw failure(provider, status, read(connection.getErrorStream(), 65536));
+        throw failure(provider, status, read(openBodyStream(connection, true), 65536));
       }
-      JSONObject payload = new JSONObject(read(connection.getInputStream(), 65536));
+      String rawBody = read(openBodyStream(connection, false), 524288);
+      JSONObject payload = parseOpenAiOrSseJson(rawBody);
       models = parseOpenAiModels(payload);
     } finally {
       if (connection != null) connection.disconnect();
-      observer.opened(null);
+      if (observer != null) observer.opened(null);
     }
 
+    if (models.isEmpty()) {
+      String[] defaults = PROVIDER_GROK.equals(provider) ? PREFERRED_GROK_MODELS : PREFERRED_GROQ_MODELS;
+      models = new ArrayList<>(Arrays.asList(defaults));
+    }
     String chosen = pickBestOpenAiModel(provider, requestedModel, models);
     boolean autoDetected = requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen);
     return new VerificationResult(provider, chosen, autoDetected, models);

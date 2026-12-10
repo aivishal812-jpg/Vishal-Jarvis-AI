@@ -143,13 +143,26 @@ final class AiAgent {
     // Auto-learn durable personal facts + Mem0 structured profile slots from user turns
     MemoryStore.autoLearnFromTurn(app, task.prompt);
     SemanticMemoryEngine.learnFromTurn(app, task.prompt);
-    String key = "";
-    try { key = CredentialVault.read(prefs); } catch (Exception ignored) { key = ""; }
+    String primaryKey = "";
+    try { primaryKey = GeminiAccess.sanitizeKey(CredentialVault.read(prefs)); } catch (Exception ignored) { primaryKey = ""; }
+    String secondaryKey = "";
+    try { secondaryKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs)); } catch (Exception ignored) { secondaryKey = ""; }
+    String key = !primaryKey.isEmpty() ? primaryKey : secondaryKey;
     boolean hasSecondaryBrain = DualBrainRouter.hasSecondaryBrain(app);
     if (key.isEmpty() && !hasSecondaryBrain) {
-      String offlineAns = DualBrainRouter.offlineLocalFallback(app, task.prompt);
-      listener.event(json("type", "delta", "id", taskId, "text", offlineAns));
-      return offlineAns;
+      String netStatus = NetworkDiagnostics.status(app);
+      String quickMath = KnowledgeClient.evaluateMathOrConversion(task.prompt);
+      if ("offline".equals(netStatus) || !quickMath.isEmpty()) {
+        String offlineAns = DualBrainRouter.offlineLocalFallback(app, task.prompt);
+        listener.event(json("type", "delta", "id", taskId, "text", offlineAns));
+        return offlineAns;
+      }
+      boolean bn = task.prompt != null && task.prompt.matches("(?s).*[\\u0980-\\u09FF].*");
+      String missingKeyMsg = bn
+        ? "কোনো অ্যাক্টিভ API Key বা GitHub Token সেভ করা নেই। উপরে Settings (⚙️) খুলে তোমার Groq API Key (gsk_…), Gemini API Key অথবা GitHub Token (ghp_… / github_pat_…) পেস্ট করে Save চাপো।"
+        : "No active API key or GitHub token is saved. Open Settings (⚙️) and paste your Groq API key (gsk_…), Gemini API key, or GitHub Personal Access Token (ghp_… / github_pat_…), then tap Save.";
+      listener.event(json("type", "delta", "id", taskId, "text", missingKeyMsg));
+      return missingKeyMsg;
     }
     String image = ImageAttachment.take(task.id);
     FileAttachment.Payload filePayload = FileAttachment.take(task.id);
@@ -165,14 +178,31 @@ final class AiAgent {
     String provider;
     boolean autoSwitchUsed = false;
 
-    if ((GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) || key.isEmpty()) && hasSecondaryBrain) {
-      key = CredentialVault.readGithubToken(prefs);
-      provider = GeminiAccess.PROVIDER_GITHUB;
-      autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app);
-      model = autoSwitchUsed
-        ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
-        : JarvisPrefs.dualBrainModel(app);
+    boolean useSecondarySlot = (GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) || primaryKey.isEmpty()) && !secondaryKey.isEmpty();
+    if (useSecondarySlot) {
+      key = secondaryKey;
+      provider = GeminiAccess.detectProvider(key, "");
+      if (GeminiAccess.PROVIDER_GROQ.equals(provider)) {
+        autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app) || JarvisPrefs.geminiAutoSwitch(app);
+        String savedSecModel = JarvisPrefs.dualBrainModel(app);
+        model = (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, savedSecModel))
+          ? GeminiAccess.pickSmartGroqModel(task.prompt, JarvisPrefs.geminiDiscoveredModels(app), coding, math, image != null)
+          : savedSecModel;
+      } else if (GeminiAccess.PROVIDER_GROK.equals(provider)) {
+        String savedSecModel = JarvisPrefs.dualBrainModel(app);
+        model = GeminiAccess.isProviderModelMatch(provider, savedSecModel)
+          ? savedSecModel
+          : GeminiAccess.pickBestOpenAiModel(provider, "", java.util.Collections.emptyList());
+      } else {
+        provider = GeminiAccess.PROVIDER_GITHUB;
+        autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app);
+        String savedSecModel = JarvisPrefs.dualBrainModel(app);
+        model = (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, savedSecModel))
+          ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
+          : savedSecModel;
+      }
     } else {
+      key = primaryKey;
       model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim();
       if ("gemini-3.5-flash".equalsIgnoreCase(model)) {
         model = GeminiAccess.DEFAULT_GEMINI_MODEL;
@@ -186,6 +216,12 @@ final class AiAgent {
           String smart = GeminiAccess.pickSmartGeminiModel(task.prompt, discovered, coding, math, image != null || filePayload != null);
           if (!smart.isEmpty()) model = smart;
         }
+      } else if (GeminiAccess.PROVIDER_GROQ.equals(provider)) {
+        autoSwitchUsed = JarvisPrefs.geminiAutoSwitch(app);
+        if (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, model)) {
+          List<String> discovered = JarvisPrefs.geminiDiscoveredModels(app);
+          model = GeminiAccess.pickSmartGroqModel(task.prompt, discovered, coding, math, image != null);
+        }
       } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
         autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app);
         model = autoSwitchUsed
@@ -195,8 +231,12 @@ final class AiAgent {
       if (!GeminiAccess.isProviderModelMatch(provider, model)) {
         if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
           model = GeminiAccess.DEFAULT_GEMINI_MODEL;
+        } else if (GeminiAccess.PROVIDER_GROQ.equals(provider)) {
+          model = GeminiAccess.pickSmartGroqModel(task.prompt, JarvisPrefs.geminiDiscoveredModels(app), coding, math, image != null);
         } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
-          model = JarvisPrefs.dualBrainModel(app);
+          model = GeminiAccess.isProviderModelMatch(provider, JarvisPrefs.dualBrainModel(app))
+            ? JarvisPrefs.dualBrainModel(app)
+            : "openai/gpt-4o";
         } else {
           try {
             GeminiAccess.VerificationResult detected = new GeminiAccess(connections::open)
@@ -214,7 +254,7 @@ final class AiAgent {
     listener.event(json(
       "type", "model-active",
       "id", taskId,
-      "slot", GeminiAccess.PROVIDER_GITHUB.equals(provider) ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
+      "slot", useSecondarySlot ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
       "provider", provider,
       "model", model,
       "label", GeminiAccess.shortModelLabel(provider, model),
@@ -284,14 +324,16 @@ final class AiAgent {
       listener.event(json("type", "delta", "id", taskId, "text", reply));
       return reply;
     }
-    String instruction = GeminiAccess.PROVIDER_GROQ.equals(provider)
+    boolean isGithubProvider = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+    boolean compactProvider = GeminiAccess.PROVIDER_GROQ.equals(provider) || isGithubProvider;
+    String instruction = compactProvider
       ? MobileTools.compactSystemPrompt(personality, memory)
       : MobileTools.systemPrompt(personality, memory);
-    String vaultSnippet = KnowledgeVaultStore.promptSnippet(app, GeminiAccess.PROVIDER_GROQ.equals(provider) ? 6 : 12);
+    String vaultSnippet = KnowledgeVaultStore.promptSnippet(app, isGithubProvider ? 4 : (compactProvider ? 6 : 12));
     if (!vaultSnippet.isEmpty()) {
       instruction += "\n## Super-Memory Knowledge Vault (Latest)\n" + vaultSnippet;
     }
-    String semanticSnippet = SemanticMemoryEngine.promptContextSnippet(app, task.prompt, 4);
+    String semanticSnippet = SemanticMemoryEngine.promptContextSnippet(app, task.prompt, isGithubProvider ? 2 : 4);
     if (!semanticSnippet.isEmpty()) {
       instruction += "\n## On-Device Semantic Vector Memory & Mem0 Profile\n" + semanticSnippet;
     }
@@ -307,32 +349,36 @@ final class AiAgent {
       }
     }
     if (coding) {
-      instruction += "\n## Principal Full-Stack Software Architect, Systems Engineer & UI/UX Craftsperson Mode (7-Branch Engineering Mind Map)\n"
-        + "For EVERY app, website, dashboard, tool, game, or script, strictly execute ALL 7 branches with ZERO shortcuts:\n"
-        + "- BRANCH 1 (Architecture & Blueprint): Define a single source of truth `STATE` with explicit State Machine phases (`IDLE`, `LOADING`, `READY`, `ERROR`), a top-level `CONFIG` object for all constants/limits/defaults, and strict 5-layer modular separation: Layer A (Constants & Config), Layer B (Pure Logic/Math/Data helpers, zero DOM coupling), Layer C (State & Safe Persistence), Layer D (UI Rendering), Layer E (Event Controllers & `init()`). Apply 80/20 depth to core features.\n"
-        + "- BRANCH 2 (Clean Code & Craftsmanship): Intent-revealing names, single-responsibility `async/await` functions, STRICT ZERO-PLACEHOLDER RULE (NEVER output `// TODO`, `// add logic here`, `// rest of code...`, or dummy buttons — every visible control/shortcut must be 100% wired), native APIs first + offline pre-bundled assets or pinned CDN URLs.\n"
-        + "- BRANCH 3 (Defensive Coding & Edge-Case Shield): Sanitize/validate all inputs, empty strings, extreme numbers & malformed JSON; cover all 4 UI states (Normal, Helpful Empty State, Loading spinner/skeleton, Graceful Error + Retry); wrap async/storage/JSON in `try/catch/finally` with double-click guards, `AbortController` where relevant, and auto-recovering safe `localStorage` + WebGL/Audio/Clipboard fallbacks.\n"
-        + "- BRANCH 4 (Premium UI/UX & Design System): Define `:root` CSS Design Tokens (surface, elevated card, accent, danger/success, text primary/muted, typography, spacing, radii, shadows), WCAG AA+ contrast, crisp 150–250ms transitions, non-intrusive toast notifications, safe inline destructive confirmation (never `alert()` spam), fluid responsive layout (`dvh`, Mobile/Tablet/Desktop), 44x44px+ touch targets, proper `touch-action`, keyboard shortcuts (`Enter`, `Escape`, `Ctrl/Cmd+K`), and `aria-label` on icon buttons.\n"
-        + "- BRANCH 5 (Performance & Resource Optimization): Smooth 60fps `requestAnimationFrame` with clamped delta-time (`dt`), GPU-composited `transform`/`opacity` animations, Event Delegation for dynamic lists, debounced search/resize & throttled high-frequency input, and full cleanup of timers, intervals, `URL.revokeObjectURL`, listeners, and GPU buffers on reset.\n"
-        + "- BRANCH 6 (Security & Privacy Hygiene): STRICT XSS PREVENTION — NEVER inject untrusted or user-typed strings into `innerHTML`; build DOM nodes with `createElement`/`textContent` or strict HTML escaping. NEVER hardcode private API keys (use a masked local settings input if needed).\n"
-        + "- BRANCH 7 (Mandatory Pre-Output Self-Audit): Mentally trace load -> primary action -> edge cases -> reload persistence; audit every HTML `id`/selector against JS `getElementById`/`querySelector`; verify zero syntax/bracket/tag/import errors and clean `resize` handling; deliver complete runnable code plus a concise 2–3 line usage summary.\n"
-        + "## Jarvis Studio Execution Engines\n"
-        + "1. WEBSITES, WEB APPS, DASHBOARDS, 2D/3D GAMES & MUSIC SYNTHS -> ALWAYS call mobile_action(action='open_canvas', kind='html', title=<App/Game Name>, text=<complete single-file HTML5 document>) so it runs LIVE in Jarvis Canvas Studio!\n"
-        + "2. REALISTIC 60 FPS HIGH-GRAPHICS 3D + PHYSICS GAMES (Offline Three.js r180 AAA + Rapier3D!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` (pre-bundles `window.THREE`, `THREE.OrbitControls`, `THREE.GLTFLoader`, `THREE.DRACOLoader`, `THREE.RGBELoader`, `THREE.RoomEnvironment`, `THREE.Sky`, `THREE.Water`, `THREE.EffectComposer`, `THREE.RenderPass`, `THREE.UnrealBloomPass`, `THREE.OutputPass`) and `<script src=\"https://appassets.androidplatform.net/assets/canvas-rapier.js\"></script>` (`await window.RAPIER.init()`). Use `ACESFilmicToneMapping`, `PMREMGenerator` + `RoomEnvironment`, `THREE.Sky`, sculpted multi-part PBR meshes, `InstancedMesh`, `EffectComposer` + `UnrealBloomPass` (with 60FPS toggle), clamped pixelRatio, touch controls, live FPS HUD, and `window.Tone` procedural SFX.\n"
-        + "3. 2D RIGID-BODY PHYSICS GAMES (Offline `window.JarvisPhysics`!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-physics.js\"></script>`.\n"
-        + "4. INTERACTIVE MUSIC SYNTH & BEAT MAKERS (Offline Tone.js!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-tone.js\"></script>` (`window.Tone`, `await Tone.start()` on first user tap).\n"
-        + "5. LIVE PYTHON (Pyodide WebAssembly): Call open_canvas(kind='python', title=..., text=<complete Python 3 code>).\n"
-        + "6. FLOWCHARTS & ARCHITECTURE DIAGRAMS (Mermaid.js): Call open_canvas(kind='diagram', title=..., text=<valid Mermaid syntax>).\n"
-        + "7. TYPESET MATH FORMULAS (KaTeX): Call open_canvas(kind='math', title=..., text=<LaTeX with $$...$$ and $...$>).";
-      if (is3dModelStudioRequest(task.prompt)) {
-        instruction += "\n## Principal WebGL/Three.js Graphics Engineer & Industrial 3D Pro 360° Inspection Studio Mode\n"
-          + "Architect the requested 3D subject as a photorealistic, hyper-detailed, single-file Interactive 3D Model & Pro 360° Inspection Studio using offline `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` (zero external image URLs!):\n"
-          + "- AUTO-DETAIL EXPANSION: Break the subject into realistic macro-assemblies & micro-details (beveled ExtrudeGeometry body panels, LatheGeometry radial/turned rims/lenses/barrels, TubeGeometry+CatmullRomCurve3 contours/pipes, vents, glass layers, interior mechanics, fasteners, emissive LEDs/displays) in named `THREE.Group` hierarchies with `userData` (`partName`, `materialDesc`, `explodeDir`, `originalPos`) resting flush at `minY = 0` on a `ShadowMaterial` shadow-catcher + toggleable scale grid.\n"
-          + "- RENDERER & POST-PROCESSING: `WebGLRenderer({ antialias:true, powerPreference:'high-performance', preserveDrawingBuffer:true })`, `setPixelRatio(Math.min(devicePixelRatio, 2))`, `ACESFilmicToneMapping` (exposure 1.15 + slider), `SRGBColorSpace`, `PCFSoftShadowMap` 2048x2048 tuned bias/normalBias, `localClippingEnabled=true`, `EffectComposer` + `RenderPass` + `UnrealBloomPass(threshold 0.88, strength 0.25)` + `OutputPass` + Bloom toggle.\n"
-          + "- PROCEDURAL CANVAS PBR `TextureFactory`: Generate real offscreen `<canvas>` `CanvasTexture` sets (Brushed Metal, 2x2 Carbon Fiber Twill, Micro-Grain Leather/Polymer, Machined Knurling, Optical Glass `transmission:0.92`, and Crisp Vector Emissive Gauges/Markings) with `RepeatWrapping`, `maxAnisotropy`, and `SRGBColorSpace`.\n"
-          + "- STUDIO IBL & ROTATABLE 3-POINT LIGHTING: `PMREMGenerator` + `RoomEnvironment` IBL + rotatable `lightRig` (Key 2048 shadow, Fill, Rim, Hemisphere) + 4 presets (`Clean Studio`, `Dramatic Night`, `Warm Golden Sunset`, `Technical Blueprint`) + 0°–360° Light Rotation slider.\n"
-          + "- BLENDER `.GLB`/`.GLTF` + DRACO LOADER: Wire `GLTFLoader` + `DRACOLoader` (`https://www.gstatic.com/draco/versioned/decoders/1.5.7/`) with file picker + drag-and-drop, auto-Box3 scale/center/ground, `AnimationMixer`, GPU disposal & Return button.\n"
-          + "- 360° CAMERA & 4-TAB COLLAPSIBLE GLASSMORPHIC HUD (`Inspect`, `Style`, `Lights`, `Stats/IO`): Smooth cubic-eased presets (`Hero 3/4`, `Front`, `Rear`, `Side`, `Top`, `Macro`, `Reset`), Auto-Rotate + Spin Speed, Keyboard (`R`, `Space`, `1-6`, `H`), Exploded View (0–100%), Cross-Section Slicer (X/Y/Z clipping plane), 5 Diagnostic Modes (`PBR`, `Wireframe Overlay`, `Clay/Matte`, `Normals`, `X-Ray Ghost`), Live Color Swatches + Finish (`Gloss Metallic`, `Satin Matte`, `Raw Chrome`) + Emissive Toggle, Raycaster Part Inspector card (`partName`, material specs, triangle count + Focus button), Scale Grid & 3D Bounding Box `W×H×D`, Live Telemetry (FPS, Triangles, Meshes, Draw Calls), and 1-Click HD PNG Screenshot (`window.parent.postMessage({type:'jarvis-canvas-screenshot', dataUrl, filename}, '*')`).";
+      if (compactProvider) {
+        instruction += "\n## Senior Software Architect Mode\nWrite complete, runnable, production-quality code with zero placeholders or TODOs. For interactive HTML/3D/Python/diagrams, call mobile_action(action='open_canvas', kind='html'|'python'|'diagram'|'math', title=..., text=<complete code>).";
+      } else {
+        instruction += "\n## Principal Full-Stack Software Architect, Systems Engineer & UI/UX Craftsperson Mode (7-Branch Engineering Mind Map)\n"
+          + "For EVERY app, website, dashboard, tool, game, or script, strictly execute ALL 7 branches with ZERO shortcuts:\n"
+          + "- BRANCH 1 (Architecture & Blueprint): Define a single source of truth `STATE` with explicit State Machine phases (`IDLE`, `LOADING`, `READY`, `ERROR`), a top-level `CONFIG` object for all constants/limits/defaults, and strict 5-layer modular separation: Layer A (Constants & Config), Layer B (Pure Logic/Math/Data helpers, zero DOM coupling), Layer C (State & Safe Persistence), Layer D (UI Rendering), Layer E (Event Controllers & `init()`). Apply 80/20 depth to core features.\n"
+          + "- BRANCH 2 (Clean Code & Craftsmanship): Intent-revealing names, single-responsibility `async/await` functions, STRICT ZERO-PLACEHOLDER RULE (NEVER output `// TODO`, `// add logic here`, `// rest of code...`, or dummy buttons — every visible control/shortcut must be 100% wired), native APIs first + offline pre-bundled assets or pinned CDN URLs.\n"
+          + "- BRANCH 3 (Defensive Coding & Edge-Case Shield): Sanitize/validate all inputs, empty strings, extreme numbers & malformed JSON; cover all 4 UI states (Normal, Helpful Empty State, Loading spinner/skeleton, Graceful Error + Retry); wrap async/storage/JSON in `try/catch/finally` with double-click guards, `AbortController` where relevant, and auto-recovering safe `localStorage` + WebGL/Audio/Clipboard fallbacks.\n"
+          + "- BRANCH 4 (Premium UI/UX & Design System): Define `:root` CSS Design Tokens (surface, elevated card, accent, danger/success, text primary/muted, typography, spacing, radii, shadows), WCAG AA+ contrast, crisp 150–250ms transitions, non-intrusive toast notifications, safe inline destructive confirmation (never `alert()` spam), fluid responsive layout (`dvh`, Mobile/Tablet/Desktop), 44x44px+ touch targets, proper `touch-action`, keyboard shortcuts (`Enter`, `Escape`, `Ctrl/Cmd+K`), and `aria-label` on icon buttons.\n"
+          + "- BRANCH 5 (Performance & Resource Optimization): Smooth 60fps `requestAnimationFrame` with clamped delta-time (`dt`), GPU-composited `transform`/`opacity` animations, Event Delegation for dynamic lists, debounced search/resize & throttled high-frequency input, and full cleanup of timers, intervals, `URL.revokeObjectURL`, listeners, and GPU buffers on reset.\n"
+          + "- BRANCH 6 (Security & Privacy Hygiene): STRICT XSS PREVENTION — NEVER inject untrusted or user-typed strings into `innerHTML`; build DOM nodes with `createElement`/`textContent` or strict HTML escaping. NEVER hardcode private API keys (use a masked local settings input if needed).\n"
+          + "- BRANCH 7 (Mandatory Pre-Output Self-Audit): Mentally trace load -> primary action -> edge cases -> reload persistence; audit every HTML `id`/selector against JS `getElementById`/`querySelector`; verify zero syntax/bracket/tag/import errors and clean `resize` handling; deliver complete runnable code plus a concise 2–3 line usage summary.\n"
+          + "## Jarvis Studio Execution Engines\n"
+          + "1. WEBSITES, WEB APPS, DASHBOARDS, 2D/3D GAMES & MUSIC SYNTHS -> ALWAYS call mobile_action(action='open_canvas', kind='html', title=<App/Game Name>, text=<complete single-file HTML5 document>) so it runs LIVE in Jarvis Canvas Studio!\n"
+          + "2. REALISTIC 60 FPS HIGH-GRAPHICS 3D + PHYSICS GAMES (Offline Three.js r180 AAA + Rapier3D!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` (pre-bundles `window.THREE`, `THREE.OrbitControls`, `THREE.GLTFLoader`, `THREE.DRACOLoader`, `THREE.RGBELoader`, `THREE.RoomEnvironment`, `THREE.Sky`, `THREE.Water`, `THREE.EffectComposer`, `THREE.RenderPass`, `THREE.UnrealBloomPass`, `THREE.OutputPass`) and `<script src=\"https://appassets.androidplatform.net/assets/canvas-rapier.js\"></script>` (`await window.RAPIER.init()`). Use `ACESFilmicToneMapping`, `PMREMGenerator` + `RoomEnvironment`, `THREE.Sky`, sculpted multi-part PBR meshes, `InstancedMesh`, `EffectComposer` + `UnrealBloomPass` (with 60FPS toggle), clamped pixelRatio, touch controls, live FPS HUD, and `window.Tone` procedural SFX.\n"
+          + "3. 2D RIGID-BODY PHYSICS GAMES (Offline `window.JarvisPhysics`!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-physics.js\"></script>`.\n"
+          + "4. INTERACTIVE MUSIC SYNTH & BEAT MAKERS (Offline Tone.js!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-tone.js\"></script>` (`window.Tone`, `await Tone.start()` on first user tap).\n"
+          + "5. LIVE PYTHON (Pyodide WebAssembly): Call open_canvas(kind='python', title=..., text=<complete Python 3 code>).\n"
+          + "6. FLOWCHARTS & ARCHITECTURE DIAGRAMS (Mermaid.js): Call open_canvas(kind='diagram', title=..., text=<valid Mermaid syntax>).\n"
+          + "7. TYPESET MATH FORMULAS (KaTeX): Call open_canvas(kind='math', title=..., text=<LaTeX with $$...$$ and $...$>).";
+        if (is3dModelStudioRequest(task.prompt)) {
+          instruction += "\n## Principal WebGL/Three.js Graphics Engineer & Industrial 3D Pro 360° Inspection Studio Mode\n"
+            + "Architect the requested 3D subject as a photorealistic, hyper-detailed, single-file Interactive 3D Model & Pro 360° Inspection Studio using offline `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` (zero external image URLs!):\n"
+            + "- AUTO-DETAIL EXPANSION: Break the subject into realistic macro-assemblies & micro-details (beveled ExtrudeGeometry body panels, LatheGeometry radial/turned rims/lenses/barrels, TubeGeometry+CatmullRomCurve3 contours/pipes, vents, glass layers, interior mechanics, fasteners, emissive LEDs/displays) in named `THREE.Group` hierarchies with `userData` (`partName`, `materialDesc`, `explodeDir`, `originalPos`) resting flush at `minY = 0` on a `ShadowMaterial` shadow-catcher + toggleable scale grid.\n"
+            + "- RENDERER & POST-PROCESSING: `WebGLRenderer({ antialias:true, powerPreference:'high-performance', preserveDrawingBuffer:true })`, `setPixelRatio(Math.min(devicePixelRatio, 2))`, `ACESFilmicToneMapping` (exposure 1.15 + slider), `SRGBColorSpace`, `PCFSoftShadowMap` 2048x2048 tuned bias/normalBias, `localClippingEnabled=true`, `EffectComposer` + `RenderPass` + `UnrealBloomPass(threshold 0.88, strength 0.25)` + `OutputPass` + Bloom toggle.\n"
+            + "- PROCEDURAL CANVAS PBR `TextureFactory`: Generate real offscreen `<canvas>` `CanvasTexture` sets (Brushed Metal, 2x2 Carbon Fiber Twill, Micro-Grain Leather/Polymer, Machined Knurling, Optical Glass `transmission:0.92`, and Crisp Vector Emissive Gauges/Markings) with `RepeatWrapping`, `maxAnisotropy`, and `SRGBColorSpace`.\n"
+            + "- STUDIO IBL & ROTATABLE 3-POINT LIGHTING: `PMREMGenerator` + `RoomEnvironment` IBL + rotatable `lightRig` (Key 2048 shadow, Fill, Rim, Hemisphere) + 4 presets (`Clean Studio`, `Dramatic Night`, `Warm Golden Sunset`, `Technical Blueprint`) + 0°–360° Light Rotation slider.\n"
+            + "- BLENDER `.GLB`/`.GLTF` + DRACO LOADER: Wire `GLTFLoader` + `DRACOLoader` (`https://www.gstatic.com/draco/versioned/decoders/1.5.7/`) with file picker + drag-and-drop, auto-Box3 scale/center/ground, `AnimationMixer`, GPU disposal & Return button.\n"
+            + "- 360° CAMERA & 4-TAB COLLAPSIBLE GLASSMORPHIC HUD (`Inspect`, `Style`, `Lights`, `Stats/IO`): Smooth cubic-eased presets (`Hero 3/4`, `Front`, `Rear`, `Side`, `Top`, `Macro`, `Reset`), Auto-Rotate + Spin Speed, Keyboard (`R`, `Space`, `1-6`, `H`), Exploded View (0–100%), Cross-Section Slicer (X/Y/Z clipping plane), 5 Diagnostic Modes (`PBR`, `Wireframe Overlay`, `Clay/Matte`, `Normals`, `X-Ray Ghost`), Live Color Swatches + Finish (`Gloss Metallic`, `Satin Matte`, `Raw Chrome`) + Emissive Toggle, Raycaster Part Inspector card (`partName`, material specs, triangle count + Focus button), Scale Grid & 3D Bounding Box `W×H×D`, Live Telemetry (FPS, Triangles, Meshes, Draw Calls), and 1-Click HD PNG Screenshot (`window.parent.postMessage({type:'jarvis-canvas-screenshot', dataUrl, filename}, '*')`).";
+        }
       }
     } else if (writingOrCoding) {
       instruction += "\n## Master Long-Form Writing & Formal Email Mode\nWrite a comprehensive, richly detailed, well-structured piece (250–600 words unless user requested a different length) with clear Title/Subject, organized paragraphs, accurate facts, and proper closing/sign-off. Put the ENTIRE complete written text into send_message's `text` parameter if sending via WhatsApp/SMS — NEVER truncate it to 1–2 lines!";
@@ -374,26 +420,67 @@ final class AiAgent {
       return primaryAnswer;
     } catch (Exception primaryError) {
       if (primaryError instanceof InterruptedException) throw primaryError;
-      if (hasSecondaryBrain && JarvisPrefs.dualBrainFailover(app) && !GeminiAccess.PROVIDER_GITHUB.equals(provider) && !recovery) {
+      int errStatus = (primaryError instanceof GeminiAccess.Failure) ? ((GeminiAccess.Failure) primaryError).status : 0;
+      boolean isHardAuthError = compactProvider && (errStatus == 401 || errStatus == 403);
+      if (hasSecondaryBrain && (JarvisPrefs.dualBrainFailover(app) || compactProvider) && !isHardAuthError && !recovery) {
         try {
-          String ghModel = JarvisPrefs.githubAutoSwitch(app)
-            ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
-            : JarvisPrefs.dualBrainModel(app);
-          listener.event(json("type", "model-active", "id", taskId, "slot", GeminiAccess.PROVIDER_GITHUB,
-            "provider", GeminiAccess.PROVIDER_GITHUB, "model", ghModel,
-            "label", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, ghModel), "auto", true));
-          listener.event(json("type", "capability", "tools", true, "message", "Gemini unavailable — auto-switched to GitHub Models (" + GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, ghModel) + ")."));
-          String secAnswer = DualBrainRouter.callSecondaryBrain(app, instruction, effectivePrompt, 4000, connections, listener::connection);
+          String ghModel = GeminiAccess.PROVIDER_GROQ.equals(provider)
+            ? GeminiAccess.pickSmartGroqModel(task.prompt, JarvisPrefs.geminiDiscoveredModels(app), coding, math, image != null)
+            : (JarvisPrefs.githubAutoSwitch(app)
+              ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
+              : JarvisPrefs.dualBrainModel(app));
+          String fbProvider = GeminiAccess.PROVIDER_GROQ.equals(provider) ? GeminiAccess.PROVIDER_GROQ : GeminiAccess.PROVIDER_GITHUB;
+          listener.event(json("type", "model-active", "id", taskId, "slot", useSecondarySlot ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
+            "provider", fbProvider, "model", ghModel,
+            "label", GeminiAccess.shortModelLabel(fbProvider, ghModel), "auto", true));
+          if (!compactProvider) {
+            listener.event(json("type", "capability", "tools", true, "message", "Primary AI unavailable — auto-switched to Secondary Brain (" + GeminiAccess.shortModelLabel(fbProvider, ghModel) + ")."));
+          }
+          String secAnswer = DualBrainRouter.callSecondaryBrain(
+            app,
+            DualBrainRouter.buildCompactChatSystemPrompt(instruction),
+            effectivePrompt,
+            coding || writingOrCoding || math ? 2048 : 1536,
+            connections,
+            listener::connection
+          );
           if (secAnswer != null && !secAnswer.trim().isEmpty()) {
             listener.event(json("type", "delta", "id", taskId, "text", secAnswer.trim()));
             return secAnswer.trim();
           }
-        } catch (Exception ignoredSecondary) { }
+        } catch (Exception secondaryErr) {
+          if (compactProvider && secondaryErr instanceof GeminiAccess.Failure) {
+            primaryError = secondaryErr;
+            errStatus = ((GeminiAccess.Failure) secondaryErr).status;
+          }
+        }
       }
-      if (retryable(primaryError) && !recovery) {
+      String netStatus = NetworkDiagnostics.status(app);
+      String localMath = KnowledgeClient.evaluateMathOrConversion(task.prompt);
+      if (("offline".equals(netStatus) || !localMath.isEmpty()) && retryable(primaryError) && !recovery) {
         String offlineReply = DualBrainRouter.offlineLocalFallback(app, task.prompt);
         listener.event(json("type", "delta", "id", taskId, "text", offlineReply));
         return offlineReply;
+      }
+      boolean bn = task.prompt != null && task.prompt.matches("(?s).*[\\u0980-\\u09FF].*");
+      if (errStatus == 401 || errStatus == 403) {
+        String authReply = isGithubProvider
+          ? (bn
+            ? "তোমার আগে সেভ করা GitHub টোকেনটি ডিলিট, মেয়াদোত্তীর্ণ বা বাতিল হয়ে গেছে (HTTP " + errStatus + ")। GitHub থেকে নতুন একটি Personal Access Token (`models:read` পারমিশনসহ `ghp_…` বা `github_pat_…`) জেনারেট করে Settings (⚙️)-এ পেস্ট করে Save চাপো।"
+            : "Your previously saved GitHub token was deleted, expired, or lacks `models:read` permission (HTTP " + errStatus + "). Generate a new GitHub Personal Access Token (`ghp_…` or `github_pat_…`) and save it in Settings (⚙️).")
+          : (bn
+            ? "তোমার API Key-টি কাজ করছে না বা বাতিল হয়ে গেছে (HTTP " + errStatus + ")। Settings (⚙️)-এ গিয়ে নতুন API Key বা GitHub Token পেস্ট করে Save চাপো।"
+            : "Your API key was rejected or revoked (HTTP " + errStatus + "). Open Settings (⚙️), paste a valid API key or GitHub token, and tap Save.");
+        listener.event(json("type", "delta", "id", taskId, "text", authReply));
+        return authReply;
+      }
+      if (!"offline".equals(netStatus) && !recovery) {
+        String detail = safeMessage(primaryError);
+        String onlineErrReply = bn
+          ? "এআই মডেলের সাথে সংযোগে সমস্যা হয়েছে (" + detail + ")। টোকেন বা মডেলটি Settings (⚙️)-এ একবার চেক করে আবার চেষ্টা করো।"
+          : "Could not complete the AI request (" + detail + "). Check your active token or switch models in the top bar and try again.";
+        listener.event(json("type", "delta", "id", taskId, "text", onlineErrReply));
+        return onlineErrReply;
       }
       throw primaryError;
     }
@@ -546,11 +633,12 @@ final class AiAgent {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     boolean compactBudget = isGroq || isGithub;
-    String userTextForModel = isGithub ? DualBrainRouter.trimForGithubFreeTier(effectivePrompt, 12000) : effectivePrompt;
+    String systemTextForOpenAi = compactBudget ? DualBrainRouter.trimForGithubFreeTier(instruction, 2800) : instruction;
+    String userTextForModel = compactBudget ? DualBrainRouter.trimForGithubFreeTier(effectivePrompt, 5000) : effectivePrompt;
     JSONArray messages = new JSONArray();
-    messages.put(json("role", "system", "content", instruction));
-    int openAiHistoryCap = compactBudget ? (voice ? 4 : 8) : (voice ? 6 : MAX_HISTORY);
-    int openAiCharCap = compactBudget ? 600 : (voice ? 380 : 1200);
+    messages.put(json("role", "system", "content", systemTextForOpenAi));
+    int openAiHistoryCap = compactBudget ? (voice ? 3 : 4) : (voice ? 6 : MAX_HISTORY);
+    int openAiCharCap = compactBudget ? 380 : (voice ? 380 : 1200);
     for (int i = Math.max(0, history.length() - openAiHistoryCap); i < history.length(); i++) {
       JSONObject turn = history.optJSONObject(i);
       if (turn == null || task.id.equals(turn.optString("taskId"))) continue;
@@ -585,8 +673,8 @@ final class AiAgent {
     boolean historyTrimmed = false;
     boolean imageStripped = image == null;
     int codeAuditRetries = 0;
-    int openAiMaxTokens = isGithub
-      ? (coding || writingOrCoding || math ? 4096 : (voice ? 1024 : 2048))
+    int openAiMaxTokens = compactBudget
+      ? (coding || writingOrCoding || math ? 2048 : (voice ? 768 : 1536))
       : (coding ? 8192 : ((writingOrCoding || math) ? 4096 : (voice ? 1024 : 2048)));
     for (int round = 0; round <= MAX_ROUNDS; round++) {
       check();
@@ -612,25 +700,37 @@ final class AiAgent {
           }
         }
         if (received == null) {
-          // 2. Strip image attachment if the selected Groq/Grok model is text-only.
-          if (!imageStripped && round == 0 && visible.length() == 0 && (code == 400 || code == 422)) {
+          // 2. Strip image attachment if the selected Groq/Grok/GitHub model is text-only.
+          if (!imageStripped && round == 0 && visible.length() == 0 && (code == 400 || code == 413 || code == 422)) {
             imageStripped = true;
-            messages.put(userMsgIndex, json("role", "user", "content", task.prompt));
+            messages.put(userMsgIndex, json("role", "user", "content", userTextForModel));
             round--;
             continue;
           }
-          // 3. Trim prior history if Groq hit 413 (payload too large) or 429 (TPM limit).
-          if ((code == 413 || code == 429) && !historyTrimmed && userMsgIndex > 1) {
+          // 3. On Groq or GitHub Models, if tools caused 400/413/422/5xx, retry current model without tools & with compact system prompt BEFORE rotating models.
+          if (compactBudget && !suppressFunctions && (code == 400 || code == 413 || code == 422 || code >= 500)) {
+            suppressFunctions = true;
+            messages.put(0, json("role", "system", "content", DualBrainRouter.buildCompactChatSystemPrompt(instruction)));
+            openAiMaxTokens = Math.min(openAiMaxTokens, 1536);
+            round--;
+            continue;
+          }
+          // 4. Trim prior history & compact system prompt if model hit 400/413/429 token limit.
+          if ((code == 400 || code == 413 || code == 429) && !historyTrimmed && (userMsgIndex > 1 || compactBudget)) {
             historyTrimmed = true;
             JSONArray trimmed = new JSONArray();
-            trimmed.put(messages.opt(0)); // system
+            trimmed.put(json("role", "system", "content", DualBrainRouter.buildCompactChatSystemPrompt(instruction)));
             for (int m = userMsgIndex; m < messages.length(); m++) trimmed.put(messages.opt(m));
             messages = trimmed;
             userMsgIndex = 1;
+            if (compactBudget) {
+              suppressFunctions = true;
+              openAiMaxTokens = Math.min(openAiMaxTokens, 1280);
+            }
             round--;
             continue;
           }
-          // 4. Auto-detect working model from /models on 404 or first model error.
+          // 5. Auto-detect working model from /models on 404 or first model error.
           if (!autoDetectTried && visible.length() == 0 && (code == 404 || code == 400)) {
             autoDetectTried = true;
             try {
@@ -645,22 +745,22 @@ final class AiAgent {
               }
             } catch (Exception ignored) { }
           }
-          // 5. Rotate across active Groq or GitHub Models fallback candidates on 400/404/413/429/5xx.
+          // 6. Rotate across active Groq or GitHub Models fallback candidates on 400/404/413/422/429/5xx.
           if ((isGroq || isGithub) && groqFallbackIdx < groqFallbacks.size()
-              && (code == 400 || code == 404 || code == 413 || code == 429 || code >= 500)) {
+              && (code == 400 || code == 404 || code == 413 || code == 422 || code == 429 || code >= 500)) {
             model = groqFallbacks.get(groqFallbackIdx++);
-            if (isGithub) {
-              listener.event(json("type", "model-active", "id", taskId, "slot", GeminiAccess.PROVIDER_GITHUB,
-                "provider", GeminiAccess.PROVIDER_GITHUB, "model", model,
-                "label", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, model), "auto", true));
-            } else if (code == 404) {
+            listener.event(json("type", "model-active", "id", taskId,
+              "slot", isGithub ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
+              "provider", provider, "model", model,
+              "label", GeminiAccess.shortModelLabel(provider, model), "auto", true));
+            if (isGroq && code == 404) {
               prefs.edit().putString("model", model).apply();
             }
             round--;
             continue;
           }
-          // 6. Final graceful fallback: retry without tools on ANY round if 400 tool error persisted.
-          if (!suppressFunctions && code == 400) {
+          // 7. Final graceful fallback: retry without tools on ANY round if 400/422 tool error persisted.
+          if (!suppressFunctions && (code == 400 || code == 422)) {
             suppressFunctions = true;
             received = streamOpenAi(provider, key, model, messages, null, !isGroq && !isGithub, coding || writingOrCoding || math, openAiMaxTokens);
           } else {
@@ -774,18 +874,20 @@ final class AiAgent {
 
   private Round streamOpenAiAtEndpoint(String provider, String baseEndpoint, boolean azureEndpoint, String key, String model, JSONArray messages, JSONArray tools, boolean useStream, boolean highPrecision, int maxTokens) throws Exception {
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+    String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
+    boolean isReasoning = lowM.contains("deepseek-r1") || lowM.contains("/o1") || lowM.contains("/o3") || lowM.contains("/o4");
+    boolean isDeepSeek = lowM.contains("deepseek");
+    int effectiveMaxTokens = (isGithub && isReasoning) ? Math.min(1536, maxTokens) : maxTokens;
     JSONObject request = json(
       "model", model,
       "messages", messages,
       "stream", useStream,
-      "max_tokens", maxTokens
+      "max_tokens", effectiveMaxTokens
     );
-    String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
-    boolean isReasoning = lowM.contains("deepseek-r1") || lowM.contains("/o1") || lowM.contains("/o3") || lowM.contains("/o4");
     if (!isReasoning) {
       request.put("temperature", highPrecision ? 0.3 : 0.25);
     }
-    if (!isReasoning && tools != null && tools.length() > 0) {
+    if (!isReasoning && !(isGithub && isDeepSeek) && tools != null && tools.length() > 0) {
       request.put("tools", tools);
       request.put("tool_choice", "auto");
     }

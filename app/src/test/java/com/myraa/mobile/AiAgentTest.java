@@ -1032,6 +1032,106 @@ public class AiAgentTest {
     assertEquals("Solved via Azure GitHub Models!", answer);
   }
 
+  @Test public void githubModelsCompactSystemPromptAndFreeTierTokenBudget() throws Exception {
+    // 1. Huge 24,000-char Gemini systemPrompt + math context is compacted below 2,300 chars while keeping math result
+    String hugeGeminiSystemPrompt = MobileTools.systemPrompt("You are Vishal Jarvis.", new org.json.JSONArray())
+      + "\n## Verified Exact Math Engine Result\nExact deterministic answer: 1500 + 270 = 1770\n"
+      + "\n## Internal Live Web Research Context\nKolkata weather is 28°C today.";
+    assertTrue("Full Gemini system prompt is > 15,000 chars", hugeGeminiSystemPrompt.length() > 15000);
+
+    String compacted = DualBrainRouter.buildCompactChatSystemPrompt(hugeGeminiSystemPrompt);
+    assertTrue("Compacted GitHub Models system prompt must fit inside free-tier token budget (<= 2300 chars)",
+      compacted.length() <= 2300);
+    assertTrue("Compacted prompt must preserve Verified Exact Math Engine Result",
+      compacted.contains("1500 + 270 = 1770"));
+    assertTrue("Compacted prompt must preserve Internal Live Web Research Context",
+      compacted.contains("Kolkata weather is 28°C today"));
+
+    // 2. HTML blueprints containing <!doctype html> are preserved up to 3600 chars
+    String htmlBlueprint = CodeArchitectEngine.buildSystemBlueprint("build 3D car");
+    String compactBlueprint = DualBrainRouter.buildCompactChatSystemPrompt(htmlBlueprint);
+    assertTrue(compactBlueprint.toLowerCase(java.util.Locale.ROOT).contains("<!doctype html>"));
+
+    // 3. callGitHubModelOnce enforces strict 4K budget on DeepSeek-R1 (max_tokens <= 1536, compact system prompt)
+    final java.util.List<String> capturedPayloads = new java.util.ArrayList<>();
+    String r1Reply = DualBrainRouter.callGitHubModelOnce(
+      "github_pat_1234567890abcdef1234567890",
+      "deepseek/DeepSeek-R1",
+      hugeGeminiSystemPrompt,
+      "1500 টাকার 18% GST কত?",
+      4096,
+      url -> new StubHttpsConnection(url) {
+        @Override public int getResponseCode() {
+          capturedPayloads.add(writtenBody());
+          return 200;
+        }
+        @Override public java.io.InputStream getInputStream() {
+          return new java.io.ByteArrayInputStream(
+            "{\"choices\":[{\"message\":{\"content\":\"মোট ১৭৭০ টাকা।\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+          );
+        }
+      },
+      c -> {}
+    );
+    assertEquals("মোট ১৭৭০ টাকা।", r1Reply);
+    org.json.JSONObject sentJson = new org.json.JSONObject(capturedPayloads.get(0));
+    assertTrue("DeepSeek-R1 max_tokens must be capped at 1536 to stay inside 4000-token limit",
+      sentJson.getInt("max_tokens") <= 1536);
+    String sentSys = sentJson.getJSONArray("messages").getJSONObject(0).getString("content");
+    assertTrue("DeepSeek-R1 system prompt must be compacted (<= 1700 chars)",
+      sentSys.length() <= 1700);
+  }
+
+  @Test public void groqApiKeySanitizationAndSmartRouting() throws Exception {
+    // 1. GeminiAccess.sanitizeKey strips GROQ_API_KEY=, quotes, Bearer, and invisible spaces
+    String sampleGroq = "gsk_" + "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+    assertEquals(sampleGroq, GeminiAccess.sanitizeKey("GROQ_API_KEY=" + sampleGroq));
+    assertEquals(sampleGroq, GeminiAccess.sanitizeKey("GROQ_API_KEY = \"" + sampleGroq + "\""));
+    assertEquals(sampleGroq, GeminiAccess.sanitizeKey("Bearer '" + sampleGroq + "'"));
+    assertEquals(GeminiAccess.PROVIDER_GROQ, GeminiAccess.detectProvider("GROQ_API_KEY=" + sampleGroq, ""));
+
+    // 2. pickSmartGroqModel & shortModelLabel return real Groq LPU models
+    java.util.List<String> discovered = java.util.Arrays.asList(GeminiAccess.PREFERRED_GROQ_MODELS);
+    assertEquals("llama-3.3-70b-versatile",
+      GeminiAccess.pickSmartGroqModel("build a 3D racing game", discovered, true, false, false));
+    assertEquals("meta-llama/llama-4-scout-17b-16e-instruct",
+      GeminiAccess.pickSmartGroqModel("দেখো এই ছবিতে কী আছে", discovered, false, false, true));
+    assertEquals("Llama 3.3 70B",
+      GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GROQ, "llama-3.3-70b-versatile"));
+    assertEquals("Llama 4 Scout",
+      GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GROQ, "meta-llama/llama-4-scout-17b-16e-instruct"));
+
+    // 3. If a Groq key (gsk_...) is used in DualBrainRouter.callGitHubModelOnce, it routes to api.groq.com with a Groq model
+    final java.util.List<String> urls = new java.util.ArrayList<>();
+    final java.util.List<String> payloads = new java.util.ArrayList<>();
+    String groqReply = DualBrainRouter.callGitHubModelOnce(
+      "GROQ_API_KEY=" + sampleGroq,
+      "openai/gpt-4o",
+      "You are Vishal Jarvis.",
+      "হ্যালো জারভিস, কেমন আছো?",
+      1024,
+      url -> new StubHttpsConnection(url) {
+        @Override public int getResponseCode() {
+          urls.add(url.toString());
+          payloads.add(writtenBody());
+          return 200;
+        }
+        @Override public java.io.InputStream getInputStream() {
+          return new java.io.ByteArrayInputStream(
+            "{\"choices\":[{\"message\":{\"content\":\"আমি ভালো আছি! Groq LPU থেকে বলছি।\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+          );
+        }
+      },
+      c -> {}
+    );
+    assertEquals("আমি ভালো আছি! Groq LPU থেকে বলছি।", groqReply);
+    assertFalse(urls.isEmpty());
+    assertTrue("Groq key must route to api.groq.com, got: " + urls.get(0),
+      urls.get(0).startsWith("https://api.groq.com/openai/v1/chat/completions"));
+    org.json.JSONObject groqSent = new org.json.JSONObject(payloads.get(0));
+    assertEquals("llama-3.3-70b-versatile", groqSent.getString("model"));
+  }
+
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
     final java.util.Map<String, String> reqHeaders = new java.util.LinkedHashMap<>();
     final java.io.ByteArrayOutputStream reqOut = new java.io.ByteArrayOutputStream();

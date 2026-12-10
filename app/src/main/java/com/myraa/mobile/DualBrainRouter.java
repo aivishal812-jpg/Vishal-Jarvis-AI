@@ -50,29 +50,101 @@ final class DualBrainRouter {
   static boolean hasSecondaryBrain(Context context) {
     if (context == null) return false;
     SharedPreferences prefs = JarvisPrefs.get(context);
-    if (!CredentialVault.hasGithubToken(prefs)) return false;
-    return !CredentialVault.readGithubToken(prefs).isEmpty();
+    if (CredentialVault.hasGithubToken(prefs) && !GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs)).isEmpty()) {
+      return true;
+    }
+    try {
+      String primary = GeminiAccess.sanitizeKey(CredentialVault.read(prefs));
+      String pProv = GeminiAccess.detectProvider(primary, "");
+      return !primary.isEmpty() && (GeminiAccess.PROVIDER_GITHUB.equals(pProv)
+        || GeminiAccess.PROVIDER_GROQ.equals(pProv)
+        || GeminiAccess.PROVIDER_GROK.equals(pProv));
+    } catch (Exception ignored) {
+      return false;
+    }
   }
 
-  /** Calls the configured Secondary Brain (GitHub Models) with automatic model fallback. */
+  /**
+   * Builds a compact, high-signal system prompt (<= 2,200 chars / ~550 tokens) for GitHub Models chat
+   * and failover so the 24,000-character Gemini tool manual never exceeds GitHub Models' 8K / 4K free-tier cap.
+   * Preserves verified math, live research, vault, and semantic memory sections while keeping HTML blueprints intact.
+   */
+  static String buildCompactChatSystemPrompt(String rawInstruction) {
+    if (rawInstruction == null || rawInstruction.trim().isEmpty()) {
+      return "You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Bengali unless the user writes in another language. Answer clearly, accurately, and concisely.";
+    }
+    String trimmed = rawInstruction.trim();
+    // If this is a CodeArchitectEngine HTML blueprint, keep up to 3,600 chars directly
+    if (trimmed.toLowerCase(Locale.ROOT).contains("<!doctype html>")) {
+      return trimForGithubFreeTier(trimmed, 3600);
+    }
+    if (trimmed.length() <= 2200) {
+      return trimmed;
+    }
+    StringBuilder compact = new StringBuilder();
+    compact.append("You are Vishal Jarvis, an intelligent AI assistant created by Vishal. ")
+      .append("Default to natural West Bengal Bengali (বাংলা) when the user writes in Bengali, or match the user's language. ")
+      .append("Give direct, accurate, complete, and helpful answers.");
+    String[] keepHeaders = new String[] {
+      "## Verified Exact Math Engine Result",
+      "## Internal Live Web Research Context",
+      "## Super-Memory Knowledge Vault",
+      "## On-Device Semantic Vector Memory",
+      "## Live Background Coding Status"
+    };
+    for (String header : keepHeaders) {
+      int idx = trimmed.indexOf(header);
+      if (idx >= 0) {
+        int nextHeader = trimmed.indexOf("\n## ", idx + header.length());
+        String section = nextHeader > idx
+          ? trimmed.substring(idx, Math.min(nextHeader, idx + 700))
+          : trimmed.substring(idx, Math.min(trimmed.length(), idx + 700));
+        compact.append('\n').append(section.trim());
+      }
+    }
+    return trimForGithubFreeTier(compact.toString(), 2200);
+  }
+
+  /** Calls the configured Secondary Brain (GitHub Models or Groq LPU) with automatic model fallback and free-tier token safety. */
   static String callSecondaryBrain(Context context, String systemPrompt, String userPrompt, int maxTokens,
       AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
     SharedPreferences prefs = JarvisPrefs.get(context);
-    String ghToken = CredentialVault.readGithubToken(prefs);
+    String ghToken = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
     if (ghToken.isEmpty()) {
-      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token in Settings → Dual-Brain Pipeline.");
+      try {
+        String primaryKey = GeminiAccess.sanitizeKey(CredentialVault.read(prefs));
+        String pProv = GeminiAccess.detectProvider(primaryKey, "");
+        if (GeminiAccess.PROVIDER_GITHUB.equals(pProv)
+            || GeminiAccess.PROVIDER_GROQ.equals(pProv)
+            || GeminiAccess.PROVIDER_GROK.equals(pProv)) {
+          ghToken = primaryKey;
+        }
+      } catch (Exception ignored) { }
     }
+    if (ghToken.isEmpty()) {
+      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token or Groq API key in Settings.");
+    }
+    String secProvider = GeminiAccess.detectProvider(ghToken, "");
     String preferred = JarvisPrefs.dualBrainModel(context);
     List<String> candidates = new ArrayList<>();
-    candidates.add(preferred);
-    for (String m : GeminiAccess.PREFERRED_GITHUB_MODELS) {
+    if (preferred != null && !preferred.isEmpty() && GeminiAccess.isProviderModelMatch(secProvider, preferred)) {
+      candidates.add(preferred);
+    }
+    String[] fallbackPool = GeminiAccess.PROVIDER_GROQ.equals(secProvider) ? GeminiAccess.PREFERRED_GROQ_MODELS
+      : GeminiAccess.PROVIDER_GROK.equals(secProvider) ? GeminiAccess.PREFERRED_GROK_MODELS
+      : GeminiAccess.PREFERRED_GITHUB_MODELS;
+    for (String m : fallbackPool) {
       if (!candidates.contains(m)) candidates.add(m);
     }
+
+    String safeSys = buildCompactChatSystemPrompt(systemPrompt);
+    String safeUser = trimForGithubFreeTier(userPrompt, 5000);
+    int safeMaxTokens = Math.max(256, Math.min(2048, maxTokens));
 
     Exception lastErr = null;
     for (String model : candidates) {
       try {
-        String out = callGitHubModelOnce(ghToken, model, systemPrompt, trimForGithubFreeTier(userPrompt, 14000), maxTokens, conn, connSink);
+        String out = callGitHubModelOnce(ghToken, model, safeSys, safeUser, safeMaxTokens, conn, connSink);
         if (out != null && !out.trim().isEmpty()) return out;
       } catch (InterruptedException ie) {
         throw ie;
@@ -84,37 +156,54 @@ final class DualBrainRouter {
       }
     }
     if (lastErr != null) throw lastErr;
-    throw new GeminiAccess.Failure("GITHUB_EMPTY", 200, "GitHub Models returned an empty response.");
+    throw new GeminiAccess.Failure("GITHUB_EMPTY", 200, "Secondary AI Brain returned an empty response.");
   }
 
-  /** Trims oversized prompts cleanly so GitHub Models free tier (8K input token limit) never rejects with HTTP 413/400. */
+  /** Trims oversized prompts cleanly so GitHub Models / Groq free tier (8K input token limit) never rejects with HTTP 413/400. */
   static String trimForGithubFreeTier(String text, int maxChars) {
     if (text == null || text.length() <= maxChars) return text == null ? "" : text;
     return text.substring(0, maxChars) + "\n<!-- trimmed to fit GitHub Models free-tier token limit -->";
   }
 
-  /** Streaming GitHub Models caller for live code visibility, 4096-token free-tier safety, and automatic non-streaming fallback. */
+  /** Streaming Secondary Brain caller (GitHub Models or Groq LPU) for live code visibility, 4096-token free-tier safety, and automatic non-streaming fallback. */
   static String callSecondaryBrainStream(Context context, String systemPrompt, String userPrompt, int maxTokens,
       AiAgent.Connections conn, CodeArchitectEngine.CancelCheck cancel, CodeArchitectEngine.ConnSink connSink,
       CodeArchitectEngine.StreamObserver observer) throws Exception {
     SharedPreferences prefs = JarvisPrefs.get(context);
-    String ghToken = CredentialVault.readGithubToken(prefs);
+    String ghToken = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
     if (ghToken.isEmpty()) {
-      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token in Settings → Dual-Brain Pipeline.");
+      try {
+        String primaryKey = GeminiAccess.sanitizeKey(CredentialVault.read(prefs));
+        String pProv = GeminiAccess.detectProvider(primaryKey, "");
+        if (GeminiAccess.PROVIDER_GITHUB.equals(pProv)
+            || GeminiAccess.PROVIDER_GROQ.equals(pProv)
+            || GeminiAccess.PROVIDER_GROK.equals(pProv)) {
+          ghToken = primaryKey;
+        }
+      } catch (Exception ignored) { }
     }
+    if (ghToken.isEmpty()) {
+      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token or Groq API key in Settings.");
+    }
+    String secProvider = GeminiAccess.detectProvider(ghToken, "");
     String preferred = JarvisPrefs.dualBrainModel(context);
     List<String> candidates = new ArrayList<>();
-    // Prefer fast non-reasoning coding models before DeepSeek-R1 when building HTML so thinking never exhausts the 4096-token cap
-    if (preferred != null && !preferred.isEmpty() && !preferred.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
+    if (preferred != null && !preferred.isEmpty()
+        && GeminiAccess.isProviderModelMatch(secProvider, preferred)
+        && !preferred.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
       candidates.add(preferred);
     }
-    for (String m : GeminiAccess.PREFERRED_GITHUB_MODELS) {
+    String[] fallbackPool = GeminiAccess.PROVIDER_GROQ.equals(secProvider) ? GeminiAccess.PREFERRED_GROQ_MODELS
+      : GeminiAccess.PROVIDER_GROK.equals(secProvider) ? GeminiAccess.PREFERRED_GROK_MODELS
+      : GeminiAccess.PREFERRED_GITHUB_MODELS;
+    for (String m : fallbackPool) {
       if (!candidates.contains(m)) candidates.add(m);
     }
-    if (preferred != null && !preferred.isEmpty() && !candidates.contains(preferred)) {
+    if (preferred != null && !preferred.isEmpty()
+        && GeminiAccess.isProviderModelMatch(secProvider, preferred)
+        && !candidates.contains(preferred)) {
       candidates.add(preferred);
     }
-    // GitHub Models free tier enforces <= 8K total input and <= 4096 output tokens on gpt-4o / DeepSeek / Llama / Phi-4
     int safeMaxTokens = Math.max(512, Math.min(4096, maxTokens));
     String safeSys = trimForGithubFreeTier(systemPrompt, 4200);
     String safeUser = trimForGithubFreeTier(userPrompt, 12000);
@@ -122,11 +211,11 @@ final class DualBrainRouter {
     for (String model : candidates) {
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
       if (observer != null) {
-        observer.onStatus("writing", "GitHub Models (" + model + ") streaming live…");
+        observer.onStatus("writing", (GeminiAccess.PROVIDER_GROQ.equals(secProvider) ? "Groq LPU (" : "GitHub Models (") + model + ") streaming live…");
       }
       try {
         String streamed = CodeArchitectEngine.callOpenAiStreamOnce(
-          GeminiAccess.PROVIDER_GITHUB, ghToken, model, safeSys, safeUser,
+          secProvider, ghToken, model, safeSys, safeUser,
           safeMaxTokens, conn, cancel, connSink, observer);
         String cleaned = AiAgent.stripReasoningTags(streamed).trim();
         if (!cleaned.isEmpty() && cleaned.contains("<")) {
@@ -255,24 +344,37 @@ final class DualBrainRouter {
       : "Cloud AI is currently unreachable. In offline local mode I can still run exact math, time, semantic memory recall, and offline Studio tools until connectivity returns.";
   }
 
-  static String callGitHubModelOnce(String token, String model, String systemPrompt, String userPrompt,
+  static String callGitHubModelOnce(String rawToken, String model, String systemPrompt, String userPrompt,
       int maxTokens, AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
-    JSONArray messages = new JSONArray()
-      .put(new JSONObject().put("role", "system").put("content", systemPrompt == null ? "" : systemPrompt))
-      .put(new JSONObject().put("role", "user").put("content", userPrompt == null ? "" : userPrompt));
-    String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
+    String token = GeminiAccess.sanitizeKey(rawToken);
+    String tokenProv = GeminiAccess.detectProvider(token, "");
+    boolean isGroqOrGrok = GeminiAccess.PROVIDER_GROQ.equals(tokenProv) || GeminiAccess.PROVIDER_GROK.equals(tokenProv);
+    String effectiveModel = model;
+    if (isGroqOrGrok && !GeminiAccess.isProviderModelMatch(tokenProv, effectiveModel)) {
+      effectiveModel = GeminiAccess.pickBestOpenAiModel(tokenProv, "", java.util.Collections.emptyList());
+    }
+    String lowM = effectiveModel == null ? "" : effectiveModel.toLowerCase(Locale.ROOT);
     boolean isReasoning = lowM.contains("deepseek-r1") || lowM.contains("/o1") || lowM.contains("/o3") || lowM.contains("/o4");
-    String[] endpoints = new String[] { GeminiAccess.GITHUB_PRIMARY_ENDPOINT, GeminiAccess.GITHUB_AZURE_ENDPOINT };
+    String boundedSys = trimForGithubFreeTier(buildCompactChatSystemPrompt(systemPrompt), isReasoning ? 1600 : 3600);
+    String boundedUser = trimForGithubFreeTier(userPrompt == null ? "" : userPrompt, isReasoning ? 3200 : 8000);
+    int boundedMaxTokens = Math.max(256, Math.min(isReasoning ? 1536 : 3072, maxTokens));
+    JSONArray messages = new JSONArray()
+      .put(new JSONObject().put("role", "system").put("content", boundedSys))
+      .put(new JSONObject().put("role", "user").put("content", boundedUser));
+    String[] endpoints = isGroqOrGrok
+      ? new String[] { GeminiAccess.endpointForProvider(tokenProv) }
+      : new String[] { GeminiAccess.GITHUB_PRIMARY_ENDPOINT, GeminiAccess.GITHUB_AZURE_ENDPOINT };
+    String errProvider = isGroqOrGrok ? tokenProv : GeminiAccess.PROVIDER_GITHUB;
     Exception lastErr = null;
 
     for (String baseEndpoint : endpoints) {
       boolean azureEndpoint = GeminiAccess.GITHUB_AZURE_ENDPOINT.equals(baseEndpoint);
-      String wireModel = azureEndpoint ? GeminiAccess.stripPublisherPrefix(model) : model;
+      String wireModel = azureEndpoint ? GeminiAccess.stripPublisherPrefix(effectiveModel) : effectiveModel;
       JSONObject req = new JSONObject()
         .put("model", wireModel)
         .put("messages", messages)
         .put("stream", false)
-        .put("max_tokens", Math.max(256, Math.min(4096, maxTokens)));
+        .put("max_tokens", boundedMaxTokens);
       if (!isReasoning) {
         req.put("temperature", 0.35);
       }
@@ -292,9 +394,9 @@ final class DualBrainRouter {
           connection.setReadTimeout(95000);
           connection.setDoOutput(true);
           connection.setRequestProperty("Content-Type", "application/json");
-          connection.setRequestProperty("Accept", azureEndpoint ? "application/json" : "application/vnd.github+json");
+          connection.setRequestProperty("Accept", (isGroqOrGrok || azureEndpoint) ? "application/json" : "application/vnd.github+json");
           connection.setRequestProperty("Accept-Encoding", "identity");
-          if (!azureEndpoint) {
+          if (!isGroqOrGrok && !azureEndpoint) {
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
           }
           connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
@@ -316,7 +418,7 @@ final class DualBrainRouter {
         if (status < 200 || status >= 300) {
           InputStream errStream = GeminiAccess.openBodyStream(connection, true);
           String errBody = errStream == null ? "" : readString(errStream, 65536);
-          lastErr = GeminiAccess.failure(GeminiAccess.PROVIDER_GITHUB, status, errBody);
+          lastErr = GeminiAccess.failure(errProvider, status, errBody);
           continue;
         }
         InputStream okStream = GeminiAccess.openBodyStream(connection, false);
@@ -330,7 +432,7 @@ final class DualBrainRouter {
         if (!cleaned.trim().isEmpty()) {
           return cleaned;
         }
-        lastErr = new GeminiAccess.Failure("GITHUB_EMPTY", 502, "GitHub Models returned an empty response.");
+        lastErr = new GeminiAccess.Failure("GITHUB_EMPTY", 502, "Model returned an empty response.");
       } catch (Exception e) {
         lastErr = e;
       } finally {

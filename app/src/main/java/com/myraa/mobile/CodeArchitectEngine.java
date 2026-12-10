@@ -102,7 +102,7 @@ final class CodeArchitectEngine {
     Context app = context.getApplicationContext();
     SharedPreferences prefs = app.getSharedPreferences("myraa.mobile.v1", Context.MODE_PRIVATE);
     String key = "";
-    try { key = CredentialVault.read(prefs); } catch (Exception ignored) { key = ""; }
+    try { key = GeminiAccess.sanitizeKey(CredentialVault.read(prefs)); } catch (Exception ignored) { key = ""; }
     boolean hasGhBrain = DualBrainRouter.hasSecondaryBrain(app);
     if (key.isEmpty() && !hasGhBrain) {
       throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini, Grok, Groq API key or GitHub Models PAT in Settings.");
@@ -115,9 +115,21 @@ final class CodeArchitectEngine {
       prefs.edit().putString("model", model).apply();
     }
     String provider = GeminiAccess.detectProvider(key, model);
+    if (preferGithubSlot) {
+      String secKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
+      String secProv = GeminiAccess.detectProvider(secKey, "");
+      if (GeminiAccess.PROVIDER_GROQ.equals(secProv) || GeminiAccess.PROVIDER_GROK.equals(secProv)) {
+        key = secKey;
+        provider = secProv;
+        preferGithubSlot = false;
+      }
+    }
     if (!preferGithubSlot && !key.isEmpty()) {
       if (GeminiAccess.PROVIDER_GEMINI.equals(provider) && JarvisPrefs.geminiAutoSwitch(app)) {
         String smart = GeminiAccess.pickSmartGeminiModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
+        if (!smart.isEmpty()) model = smart;
+      } else if (GeminiAccess.PROVIDER_GROQ.equals(provider) && JarvisPrefs.geminiAutoSwitch(app)) {
+        String smart = GeminiAccess.pickSmartGroqModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
         if (!smart.isEmpty()) model = smart;
       }
       if (!GeminiAccess.isProviderModelMatch(provider, model)) {
@@ -646,9 +658,9 @@ final class CodeArchitectEngine {
       }
       if (!reqModel.isEmpty() && !candidates.contains(reqModel)) candidates.add(reqModel);
     }
-    int maxTokens = isGithub ? 4096 : (isGroq ? 8000 : 12000);
-    String safeSys = isGithub ? DualBrainRouter.trimForGithubFreeTier(systemPrompt, 4200) : systemPrompt;
-    String safeUser = isGithub ? DualBrainRouter.trimForGithubFreeTier(userPrompt, 12000) : userPrompt;
+    int maxTokens = (isGithub || isGroq) ? 4096 : 12000;
+    String safeSys = (isGithub || isGroq) ? DualBrainRouter.trimForGithubFreeTier(systemPrompt, 4200) : systemPrompt;
+    String safeUser = (isGithub || isGroq) ? DualBrainRouter.trimForGithubFreeTier(userPrompt, 10000) : userPrompt;
     GeminiAccess.Failure lastErr = null;
     for (String candidateModel : candidates) {
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
@@ -656,8 +668,8 @@ final class CodeArchitectEngine {
         String out = callOpenAiStreamOnce(provider, key, candidateModel, safeSys, safeUser, maxTokens, conn, cancel, connSink, observer);
         String clean = AiAgent.stripReasoningTags(out).trim();
         if (!clean.isEmpty() && clean.contains("<")) return out;
-        // If SSE stream returned empty on GitHub Models, immediately retry non-streaming JSON
-        if (isGithub) {
+        // If SSE stream returned empty on GitHub Models or Groq, immediately retry non-streaming JSON
+        if (isGithub || isGroq) {
           String nonStream = DualBrainRouter.callGitHubModelOnce(key, candidateModel, safeSys, safeUser, maxTokens, conn, connSink);
           String nonStreamClean = AiAgent.stripReasoningTags(nonStream).trim();
           if (!nonStreamClean.isEmpty() && nonStreamClean.contains("<")) {
@@ -672,7 +684,7 @@ final class CodeArchitectEngine {
         if ((!isGroq && !isGithub) || f.status == 401 || f.status == 403) {
           throw f;
         }
-        if (isGithub && (f.status == 400 || f.status == 413) && safeUser.length() > 3500) {
+        if ((isGithub || isGroq) && (f.status == 400 || f.status == 413) && safeUser.length() > 3500) {
           try {
             String compact = DualBrainRouter.callGitHubModelOnce(
               key, candidateModel, DualBrainRouter.trimForGithubFreeTier(safeSys, 2400),
@@ -694,7 +706,8 @@ final class CodeArchitectEngine {
       int maxTokens, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
-    int safeTokens = isGithub
+    boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
+    int safeTokens = (isGithub || isGroq)
       ? Math.max(512, Math.min(4096, maxTokens))
       : Math.max(512, Math.min(12000, maxTokens));
     JSONArray messages = new JSONArray()

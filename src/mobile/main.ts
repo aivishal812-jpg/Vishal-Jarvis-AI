@@ -696,8 +696,27 @@ function providerName(provider?: string, model?: string): string {
   return 'Google Gemini';
 }
 
+function sanitizeKeyInput(raw: string): string {
+  let s = (raw || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  if (!s) return '';
+  const eqIdx = s.indexOf('=');
+  if (eqIdx > 0) {
+    const lhs = s.slice(0, eqIdx).trim();
+    if (/^[A-Za-z0-9_.\s-]{2,40}$/.test(lhs) && /(key|token|pat|secret|groq|gemini|github|grok|xai|api)/i.test(lhs)) {
+      s = s.slice(eqIdx + 1).trim();
+    }
+  }
+  if (/^bearer\s+/i.test(s)) {
+    s = s.slice(7).trim();
+  }
+  while (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")) || (s.startsWith('`') && s.endsWith('`')))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s.replace(/\s+/g, '');
+}
+
 function detectKeyProvider(key: string): 'grok' | 'groq' | 'github' | 'gemini' | null {
-  const k = key.trim();
+  const k = sanitizeKeyInput(key);
   if (!k) return null;
   if (k.startsWith('xai-')) return 'grok';
   if (k.startsWith('gsk_')) return 'groq';
@@ -725,11 +744,17 @@ const GITHUB_SELECTIVE_META: Array<{ id: string; title: string; subtitle: string
 function shortModelLabel(slot?: string, model?: string): string {
   const m = (model || '').trim();
   const low = m.toLowerCase();
-  if (!m) return slot === 'github' ? 'GPT-4o' : 'Gemini 2.5 Flash';
+  if (!m) return slot === 'github' ? 'GPT-4o' : (slot === 'groq' ? 'Llama 3.3 70B' : 'Gemini 2.5 Flash');
   if (low === 'openai/gpt-4o') return 'GPT-4o';
   if (low === 'openai/gpt-4o-mini') return 'GPT-4o Mini';
   if (low.includes('deepseek-r1')) return 'DeepSeek R1';
   if (low.includes('deepseek-v3')) return 'DeepSeek V3';
+  if (low.includes('llama-3.3-70b')) return 'Llama 3.3 70B';
+  if (low.includes('llama-4-scout')) return 'Llama 4 Scout';
+  if (low.includes('llama-4-maverick')) return 'Llama 4 Maverick';
+  if (low.includes('qwen3-32b') || low.includes('qwen-3-32b')) return 'Qwen 3 32B';
+  if (low.includes('gpt-oss-120b')) return 'GPT-OSS 120B';
+  if (low.includes('llama-3.1-8b')) return 'Llama 3.1 8B';
   if (low.includes('/')) return m.split('/').pop() || m;
   if (low.startsWith('gemini-')) {
     return m
@@ -744,18 +769,19 @@ function shortModelLabel(slot?: string, model?: string): string {
 
 function syncModelFromState() {
   const slot = (state.pro?.activeSlot || 'gemini').toLowerCase() === 'github' ? 'github' : 'gemini';
+  const slot1Prov = (state.provider || 'gemini').toLowerCase();
   const model = slot === 'github'
     ? (state.pro?.dualBrainModel || 'openai/gpt-4o')
-    : (state.model || 'gemini-2.5-flash');
+    : (state.model || (slot1Prov === 'groq' ? 'llama-3.3-70b-versatile' : 'gemini-2.5-flash'));
   const auto = slot === 'github'
     ? state.pro?.githubAutoSwitch !== false
     : state.pro?.geminiAutoSwitch !== false;
   if (!busy) {
     liveModelInfo = {
       slot,
-      provider: slot,
+      provider: slot === 'github' ? 'github' : slot1Prov,
       model,
-      label: state.pro?.activeModelLabel || shortModelLabel(slot, model),
+      label: state.pro?.activeModelLabel || shortModelLabel(slot === 'github' ? 'github' : slot1Prov, model),
       auto,
     };
   }
@@ -771,18 +797,19 @@ function selectSlot(slot: 'gemini' | 'github', model: string, autoSwitch: boolea
   }
   if (slot === 'gemini' && !state.keyConfigured && bridge) {
     el<HTMLDialogElement>('model-picker-dialog').close();
-    toast('Add your Gemini API key in Settings → Connection to activate Slot 1.', 3000);
+    toast('Add your Gemini, Groq or Grok API key in Settings → Connection to activate Slot 1.', 3000);
     openSettings();
     return;
   }
+  const slot1Prov = (state.provider || 'gemini').toLowerCase();
   if (bridge?.selectAiSlot) {
     try {
       const res = JSON.parse(bridge.selectAiSlot(slot, model, autoSwitch) || '{}');
       liveModelInfo = {
         slot,
-        provider: slot,
+        provider: String(res.provider || (slot === 'github' ? 'github' : slot1Prov)),
         model: String(res.model || model || liveModelInfo.model),
-        label: String(res.label || shortModelLabel(slot, model)),
+        label: String(res.label || shortModelLabel(slot === 'github' ? 'github' : slot1Prov, model)),
         auto: autoSwitch,
       };
     } catch { /* fallback below */ }
@@ -795,13 +822,22 @@ function selectSlot(slot: 'gemini' | 'github', model: string, autoSwitch: boolea
       dualBrainModel: slot === 'github' && model ? model : state.pro?.dualBrainModel,
     };
     if (slot === 'gemini' && model) state.model = model;
-    liveModelInfo = { slot, provider: slot, model: model || liveModelInfo.model, label: shortModelLabel(slot, model), auto: autoSwitch };
+    liveModelInfo = {
+      slot,
+      provider: slot === 'github' ? 'github' : slot1Prov,
+      model: model || liveModelInfo.model,
+      label: shortModelLabel(slot === 'github' ? 'github' : slot1Prov, model),
+      auto: autoSwitch,
+    };
   }
   renderModelUI();
   el<HTMLDialogElement>('model-picker-dialog').close();
+  const slotTitle = slot === 'github'
+    ? 'GitHub Models'
+    : (slot1Prov === 'groq' ? 'Groq Cloud (LPU)' : slot1Prov === 'grok' ? 'xAI Grok' : 'Google Gemini');
   toast(
     autoSwitch
-      ? `${slot === 'github' ? 'GitHub Models' : 'Google Gemini'} Auto-Switch ON · ${liveModelInfo.label}`
+      ? `${slotTitle} Auto-Switch ON · ${liveModelInfo.label}`
       : `Active model: ${liveModelInfo.label}`,
     2200
   );
@@ -809,6 +845,7 @@ function selectSlot(slot: 'gemini' | 'github', model: string, autoSwitch: boolea
 
 function renderModelUI() {
   const slot = liveModelInfo.slot === 'github' ? 'github' : 'gemini';
+  const slot1Prov = (state.provider || 'gemini').toLowerCase();
   const btn = document.getElementById('model-switcher-btn');
   const dot = document.getElementById('model-live-dot');
   const sheetDot = document.getElementById('chat-sheet-slot-dot');
@@ -820,7 +857,11 @@ function renderModelUI() {
   if (btn) btn.dataset.slot = slot;
   if (dot) { dot.dataset.slot = slot; dot.classList.toggle('pulsing', busy); }
   if (sheetDot) { sheetDot.dataset.slot = slot; sheetDot.classList.toggle('pulsing', busy); }
-  if (slotTag) slotTag.textContent = slot === 'github' ? 'GITHUB' : 'GEMINI';
+  if (slotTag) {
+    slotTag.textContent = slot === 'github'
+      ? 'GITHUB'
+      : (slot1Prov === 'groq' ? 'GROQ' : slot1Prov === 'grok' ? 'GROK' : 'GEMINI');
+  }
   if (nameEl) nameEl.textContent = displayName;
   if (sheetModel) sheetModel.textContent = `${slot === 'github' ? '⚡' : '✦'} ${displayName}`;
 
@@ -829,12 +870,28 @@ function renderModelUI() {
   const gemStatus = document.getElementById('slot-gemini-status');
   const ghStatus = document.getElementById('slot-github-status');
   const activeSavedSlot = (state.pro?.activeSlot || slot) === 'github' ? 'github' : 'gemini';
-  if (gemCard) gemCard.classList.toggle('slot-active', activeSavedSlot === 'gemini');
+  if (gemCard) {
+    gemCard.classList.toggle('slot-active', activeSavedSlot === 'gemini');
+    const titleStrong = gemCard.querySelector('.slot-head div strong');
+    const titleSmall = gemCard.querySelector('.slot-head div small');
+    if (titleStrong) {
+      titleStrong.textContent = slot1Prov === 'groq'
+        ? 'Slot 1 · Groq Cloud (LPU)'
+        : slot1Prov === 'grok'
+          ? 'Slot 1 · xAI Grok'
+          : 'Slot 1 · Google Gemini / Primary AI';
+    }
+    if (titleSmall) {
+      titleSmall.textContent = slot1Prov === 'groq'
+        ? 'All Groq LPU models available on your GROQ_API_KEY'
+        : 'All models available on your primary API key';
+    }
+  }
   if (ghCard) ghCard.classList.toggle('slot-active', activeSavedSlot === 'github');
   if (gemStatus) gemStatus.textContent = state.keyConfigured ? 'Connected ✓' : 'Add Key';
   if (ghStatus) ghStatus.textContent = state.pro?.hasGithubToken ? 'Connected ✓' : 'Add PAT';
 
-  // Slot 1: Google Gemini dynamic models
+  // Slot 1: Primary API Key dynamic models (Gemini, Groq, or Grok)
   const gemList = document.getElementById('slot-gemini-list');
   if (gemList) {
     gemList.replaceChildren();
@@ -843,14 +900,20 @@ function renderModelUI() {
     const autoBtn = document.createElement('button');
     autoBtn.type = 'button';
     autoBtn.className = `slot-model-btn auto-opt${isGemSlot && gemAuto ? ' active' : ''}`;
-    autoBtn.innerHTML = `<div class="slot-opt-text"><strong>✦ Auto-Switch (API Key Models)</strong><small>Automatically switches across your Gemini key models by task</small></div><span class="slot-opt-check">${isGemSlot && gemAuto ? '✓' : 'Auto'}</span>`;
+    const provLabel = slot1Prov === 'groq' ? 'Groq LPU' : slot1Prov === 'grok' ? 'xAI Grok' : 'Gemini';
+    autoBtn.innerHTML = `<div class="slot-opt-text"><strong>✦ Auto-Switch (${provLabel} Models)</strong><small>Automatically switches across your ${provLabel} key models by task</small></div><span class="slot-opt-check">${isGemSlot && gemAuto ? '✓' : 'Auto'}</span>`;
     autoBtn.onclick = () => selectSlot('gemini', '', true);
     gemList.appendChild(autoBtn);
 
+    const defaultSlot1Models = slot1Prov === 'groq'
+      ? ['llama-3.3-70b-versatile', 'meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'qwen/qwen3-32b', 'llama-3.1-8b-instant']
+      : slot1Prov === 'grok'
+        ? ['grok-3-mini', 'grok-3', 'grok-2-latest']
+        : ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
     const discovered = (state.pro?.geminiModels && state.pro.geminiModels.length > 0)
       ? state.pro.geminiModels
-      : ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
-    const currentGemModel = (state.model || 'gemini-2.5-flash').trim();
+      : defaultSlot1Models;
+    const currentGemModel = (state.model || defaultSlot1Models[0]).trim();
     for (const modelId of discovered) {
       const selected = isGemSlot && !gemAuto && currentGemModel === modelId;
       const item = document.createElement('button');
@@ -859,7 +922,7 @@ function renderModelUI() {
       const textWrap = document.createElement('div');
       textWrap.className = 'slot-opt-text';
       const strong = document.createElement('strong');
-      strong.textContent = shortModelLabel('gemini', modelId);
+      strong.textContent = shortModelLabel(slot1Prov, modelId);
       const small = document.createElement('small');
       small.textContent = modelId;
       textWrap.append(strong, small);
@@ -874,7 +937,7 @@ function renderModelUI() {
       const setupBtn = document.createElement('button');
       setupBtn.type = 'button';
       setupBtn.className = 'slot-setup-btn';
-      setupBtn.textContent = 'Add Gemini API Key in Settings →';
+      setupBtn.textContent = 'Add Gemini / Groq API Key in Settings →';
       setupBtn.onclick = () => { el<HTMLDialogElement>('model-picker-dialog').close(); openSettings(); };
       gemList.appendChild(setupBtn);
     }
@@ -2375,8 +2438,8 @@ el('mcp-preset-blender').onclick = () => {
 el('dual-brain-save').onclick = () => {
   if (!bridge?.saveDualBrainSettings) { el('dual-brain-status').textContent = 'Dual-Brain & 3D Pipeline runs inside the Android app.'; return; }
   const payload = {
-    githubToken: el<HTMLInputElement>('gh-token-input').value.trim(),
-    hfToken: el<HTMLInputElement>('hf-token-input').value.trim(),
+    githubToken: sanitizeKeyInput(el<HTMLInputElement>('gh-token-input').value),
+    hfToken: sanitizeKeyInput(el<HTMLInputElement>('hf-token-input').value),
     sketchfabToken: el<HTMLInputElement>('sketchfab-token-input').value.trim(),
     meshyKey: el<HTMLInputElement>('meshy-key-input').value.trim(),
     tripoKey: el<HTMLInputElement>('tripo-key-input').value.trim(),
@@ -2527,7 +2590,7 @@ el('pro-settings').onclick = () => {
 };
 
 el<HTMLInputElement>('key').addEventListener('input', () => {
-  const typed = el<HTMLInputElement>('key').value.trim();
+  const typed = sanitizeKeyInput(el<HTMLInputElement>('key').value);
   if (!typed) { refreshKeyStatus(); return; }
   const detected = detectKeyProvider(typed);
   const modelInput = el<HTMLInputElement>('model');
@@ -2542,7 +2605,7 @@ el<HTMLInputElement>('key').addEventListener('input', () => {
 
 el('save').onclick = () => {
   if (!bridge) { toast('Save settings in the installed Android app.'); return; }
-  const typedKey = el<HTMLInputElement>('key').value.trim();
+  const typedKey = sanitizeKeyInput(el<HTMLInputElement>('key').value);
   const detected = detectKeyProvider(typedKey);
   let chosenModel = el<HTMLInputElement>('model').value.trim();
   if (detected && chosenModel && !isModelForProvider(detected, chosenModel)) {
@@ -2562,7 +2625,7 @@ el('save').onclick = () => {
 
 el('check-connection').onclick = () => {
   if (!bridge) { toast('Check the connection in the installed Android app.'); return; }
-  const typedKey = el<HTMLInputElement>('key').value.trim();
+  const typedKey = sanitizeKeyInput(el<HTMLInputElement>('key').value);
   const detected = detectKeyProvider(typedKey);
   let chosenModel = el<HTMLInputElement>('model').value.trim();
   if (detected && chosenModel && !isModelForProvider(detected, chosenModel)) {
