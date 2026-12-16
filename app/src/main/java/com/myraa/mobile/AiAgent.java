@@ -460,7 +460,7 @@ final class AiAgent {
       task.prompt, hasPrimaryKey, hasSecondaryBrain, JarvisPrefs.dualBrainMoa(app));
     try {
       String primaryAnswer = !GeminiAccess.PROVIDER_GEMINI.equals(provider)
-        ? runOpenAi(provider, key, model, prefs, instruction, history, task, effectivePrompt, image, recovery, writingOrCoding, coding, math)
+        ? runOpenAi(provider, key, model, activeSlotEmit, prefs, instruction, history, task, effectivePrompt, image, recovery, writingOrCoding, coding, math)
         : runGeminiLoop(key, model, fallback, fallbackUsed, prefs, instruction, contents, task, effectivePrompt, recovery, research, writingOrCoding, coding, math, inlineCalc);
       AiTaskStore.Task curTask = store.find(taskId);
       boolean toolAlreadyUsed = curTask != null && curTask.toolStarted;
@@ -491,7 +491,7 @@ final class AiAgent {
             String compactSys = DualBrainRouter.buildCompactChatSystemPrompt(instruction);
             String altAnswer = GeminiAccess.PROVIDER_GEMINI.equals(alt.provider)
               ? runGeminiLoop(alt.apiKey, alt.model, alt.model, true, prefs, instruction, contents, task, effectivePrompt, recovery, research, writingOrCoding, coding, math, inlineCalc)
-              : runOpenAi(alt.provider, alt.apiKey, alt.model, prefs, compactSys, history, task, effectivePrompt, image, recovery, writingOrCoding, coding, math);
+              : runOpenAi(alt.provider, alt.apiKey, alt.model, JarvisPrefs.SLOT_AUTO, prefs, compactSys, history, task, effectivePrompt, image, recovery, writingOrCoding, coding, math);
             if (altAnswer != null && !altAnswer.trim().isEmpty()) {
               OmniRouteEngine.recordSuccess(alt.provider, alt.model);
               return altAnswer.trim();
@@ -606,7 +606,7 @@ final class AiAgent {
             }
             if (!GeminiAccess.PROVIDER_GEMINI.equals(detected.provider)) {
               prefs.edit().putString("model", detected.model).putString("provider", detected.provider).apply();
-              return runOpenAi(detected.provider, key, detected.model, prefs, instruction, store.history(), task, effectivePrompt, null, recovery, writingOrCoding, coding, math);
+              return runOpenAi(detected.provider, key, detected.model, GeminiAccess.PROVIDER_GEMINI, prefs, instruction, store.history(), task, effectivePrompt, null, recovery, writingOrCoding, coding, math);
             } else if (!detected.model.equals(model)) {
               model = detected.model;
               prefs.edit().putString("model", model).putString("provider", detected.provider).apply();
@@ -709,7 +709,7 @@ final class AiAgent {
     return visible.toString().trim();
   }
 
-  private String runOpenAi(String provider, String key, String model, SharedPreferences prefs, String instruction,
+  private String runOpenAi(String provider, String key, String model, String activeSlotEmit, SharedPreferences prefs, String instruction,
       JSONArray history, AiTaskStore.Task task, String effectivePrompt, String image, boolean recovery, boolean writingOrCoding, boolean coding, boolean math) throws Exception {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
@@ -832,16 +832,36 @@ final class AiAgent {
               }
             } catch (Exception ignored) { }
           }
-          // 6. Quota-aware OmniRoute Combo failover across healthy provider candidates on 400/404/413/422/429/5xx.
+          // 6. Quota-aware OmniRoute Combo failover across healthy provider candidates on 400/402/404/413/422/429/5xx (plus OpenRouter credit 403).
+          boolean creditBlocked = code == 402 || "INSUFFICIENT_CREDITS".equals(failure.code)
+            || (GeminiAccess.PROVIDER_OPENROUTER.equals(provider) && code == 403);
           if (groqFallbackIdx < groqFallbacks.size()
-              && (code == 400 || code == 404 || code == 413 || code == 422 || code == 429 || code >= 500)) {
+              && (code == 400 || code == 402 || creditBlocked || code == 404 || code == 413 || code == 422 || code == 429 || code >= 500)) {
+            if (creditBlocked && GeminiAccess.PROVIDER_OPENROUTER.equals(provider)) {
+              int freeIdx = -1;
+              for (int fi = groqFallbackIdx; fi < groqFallbacks.size(); fi++) {
+                String cand = groqFallbacks.get(fi).toLowerCase(Locale.ROOT);
+                if (cand.equals("openrouter/free") || cand.endsWith(":free")) {
+                  freeIdx = fi;
+                  break;
+                }
+              }
+              if (freeIdx > groqFallbackIdx) {
+                String pickedFree = groqFallbacks.remove(freeIdx);
+                groqFallbacks.add(groqFallbackIdx, pickedFree);
+              }
+            }
             model = groqFallbacks.get(groqFallbackIdx++);
+            String emitSlot = (activeSlotEmit != null && !activeSlotEmit.isEmpty())
+              ? activeSlotEmit
+              : (isGithub ? GeminiAccess.PROVIDER_GITHUB : (GeminiAccess.PROVIDER_OPENROUTER.equals(provider) ? GeminiAccess.PROVIDER_OPENROUTER : GeminiAccess.PROVIDER_GEMINI));
             listener.event(json("type", "model-active", "id", taskId,
-              "slot", isGithub ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
+              "slot", emitSlot,
               "provider", provider, "model", model,
               "label", GeminiAccess.shortModelLabel(provider, model), "auto", true));
-            if ((isGroq || GeminiAccess.PROVIDER_OPENROUTER.equals(provider)) && code == 404) {
-              prefs.edit().putString("model", model).apply();
+            if ((isGroq || GeminiAccess.PROVIDER_OPENROUTER.equals(provider)) && (code == 404 || creditBlocked)) {
+              prefs.edit().putString(GeminiAccess.PROVIDER_OPENROUTER.equals(provider) && GeminiAccess.PROVIDER_OPENROUTER.equals(emitSlot)
+                ? JarvisPrefs.OPENROUTER_MODEL : "model", model).apply();
             }
             round--;
             continue;

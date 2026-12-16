@@ -723,7 +723,9 @@ final class CodeArchitectEngine {
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
         OmniRouteEngine.recordFailure(provider, candidateModel, f.status);
-        if (f.status == 401 || f.status == 403) {
+        boolean creditErr = f.status == 402 || "INSUFFICIENT_CREDITS".equals(f.code)
+          || (GeminiAccess.PROVIDER_OPENROUTER.equals(provider) && f.status == 403);
+        if ((f.status == 401 || f.status == 403) && !creditErr) {
           throw f;
         }
         if (compactProvider && (f.status == 400 || f.status == 413) && safeUser.length() > 3500) {

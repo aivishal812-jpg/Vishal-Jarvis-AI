@@ -29,6 +29,15 @@ final class CredentialVault {
   static String read(SharedPreferences prefs) throws Exception {
     return readNamed(prefs, "keyCipher", "keyIv");
   }
+  static boolean hasValidPrimaryKey(SharedPreferences prefs) {
+    if (prefs == null || !prefs.contains("keyCipher") || !prefs.contains("keyIv")) return false;
+    try {
+      String val = read(prefs);
+      return val != null && !GeminiAccess.sanitizeKey(val).isEmpty();
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
   static void writeGithubToken(SharedPreferences.Editor editor, String value) throws Exception {
     if (value == null || value.trim().isEmpty()) {
       editor.remove("ghTokenCipher").remove("ghTokenIv");

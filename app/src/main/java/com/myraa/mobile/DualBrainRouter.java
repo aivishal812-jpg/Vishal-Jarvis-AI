@@ -171,7 +171,9 @@ final class DualBrainRouter {
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
         OmniRouteEngine.recordFailure(secProvider, model, f.status);
-        if (f.status == 401 || f.status == 403) throw f;
+        boolean creditErr = f.status == 402 || "INSUFFICIENT_CREDITS".equals(f.code)
+          || (GeminiAccess.PROVIDER_OPENROUTER.equals(secProvider) && f.status == 403);
+        if ((f.status == 401 || f.status == 403) && !creditErr) throw f;
       } catch (Exception e) {
         lastErr = e;
       }
@@ -265,7 +267,9 @@ final class DualBrainRouter {
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
         OmniRouteEngine.recordFailure(secProvider, model, f.status);
-        if (f.status == 401 || f.status == 403) {
+        boolean creditErr = f.status == 402 || "INSUFFICIENT_CREDITS".equals(f.code)
+          || (GeminiAccess.PROVIDER_OPENROUTER.equals(secProvider) && f.status == 403);
+        if ((f.status == 401 || f.status == 403) && !creditErr) {
           throw f;
         }
         // If 413/400 (token limit) on large prompt, immediately retry this same model with a compact prompt + 3072 max_tokens

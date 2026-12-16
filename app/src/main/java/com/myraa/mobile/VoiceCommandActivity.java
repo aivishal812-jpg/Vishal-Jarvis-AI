@@ -151,7 +151,7 @@ public final class VoiceCommandActivity extends Activity {
   @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); if (!working) { followUps = 0; start(intent); } }
 
   private void start(Intent intent) {
-    if (!JarvisPrefs.get(this).contains("keyCipher") && !DualBrainRouter.hasSecondaryBrain(this)) {
+    if (!CredentialVault.hasValidPrimaryKey(JarvisPrefs.get(this)) && !DualBrainRouter.hasSecondaryBrain(this)) {
       say("আগে Jarvis অ্যাপের Settings-এ আপনার API key দিন।", "Add your Gemini, Grok, Groq or GitHub API key in the Jarvis app first.");
       return;
     }

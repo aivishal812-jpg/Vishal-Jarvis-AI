@@ -19,8 +19,10 @@ export class MobileLiveTransport implements AudioSocket {
   private id = crypto.randomUUID();
   private timeout: ReturnType<typeof setTimeout>;
   private receiveChain = Promise.resolve();
+  private handedOffToNative = false;
   constructor(private bridge: MobileLiveBridge) {
     window.addEventListener('myraa:mobile-live', this.nativeEvent);
+    window.addEventListener('myraa:native-handoff', this.onNativeHandoff);
     this.timeout = setTimeout(() => this.fail('Live voice timed out while connecting. Check your connection and Live model access.'), 35000);
     bridge.startLive(this.id);
   }
@@ -49,9 +51,19 @@ export class MobileLiveTransport implements AudioSocket {
   }
   private packet(value: unknown) { if (this.readyState !== 3) this.onmessage?.({ data: JSON.stringify(value) }); }
   private fail(message: string) { this.packet({ type: 'error', error: message }); this.close(); }
+  private onNativeHandoff = (event: Event) => {
+    const detail = (event as CustomEvent)?.detail;
+    if (!detail?.id || detail.id === this.id) {
+      this.handedOffToNative = true;
+    }
+  };
   private nativeEvent = (event: Event) => {
     const value = (event as CustomEvent).detail;
     if (!value || value.id !== this.id || this.readyState === 3) return;
+    if (value.type === 'live-native') {
+      this.handedOffToNative = true;
+      return;
+    }
     if (value.type === 'live-error') {
       if (this.closed) return;
       this.recovering = false;
@@ -154,7 +166,8 @@ export class MobileLiveTransport implements AudioSocket {
     if (this.readyState === 3) return;
     this.closed = true; this.readyState = 3; this.ready = false; this.recovering = false; clearTimeout(this.timeout);
     window.removeEventListener('myraa:mobile-live', this.nativeEvent);
+    window.removeEventListener('myraa:native-handoff', this.onNativeHandoff);
     this.dropSocket();
-    this.bridge.endLive();
+    if (!this.handedOffToNative) this.bridge.endLive();
   }
 }

@@ -699,6 +699,9 @@ public final class GeminiAccess {
         }
         return new Failure("API_KEY_INVALID", status, label + " says this API key is invalid. Check that you pasted the full key without extra spaces.", providerCode, "");
       }
+      if (status == 402 || lower.contains("insufficient credit") || lower.contains("more credits") || lower.contains("requires more credits") || lower.contains("afford")) {
+        return new Failure("INSUFFICIENT_CREDITS", 402, label + " requires credits for this paid model. Auto-switching to available free models.", providerCode, "");
+      }
       if (status == 403 || lower.contains("credit") || lower.contains("billing") || lower.contains("permission") || lower.contains("models")) {
         if (PROVIDER_GITHUB.equals(provider)) {
           return new Failure("PROVIDER_ACCESS_DENIED", status, "GitHub denied Models access for this token (HTTP 403). Enable Account permissions → Models: Read-only (models:read) on your GitHub token.", providerCode, "");
@@ -943,7 +946,7 @@ public final class GeminiAccess {
       connection.setRequestProperty("User-Agent", USER_AGENT);
       connection.setRequestProperty("Authorization", "Bearer " + trimmed);
       if (connection.getResponseCode() != 200) return out;
-      String raw = read(openBodyStream(connection, false), 524288).trim();
+      String raw = read(openBodyStream(connection, false), 2 * 1024 * 1024).trim();
       JSONArray arr = raw.startsWith("[") ? new JSONArray(raw) : new JSONObject(raw).optJSONArray("data");
       if (arr != null) {
         for (int i = 0; i < arr.length(); i++) {
@@ -997,7 +1000,7 @@ public final class GeminiAccess {
       connection.setInstanceFollowRedirects(false);
       connection.setRequestMethod("GET");
       connection.setConnectTimeout(10000);
-      connection.setReadTimeout(14000);
+      connection.setReadTimeout(25000);
       connection.setRequestProperty("Accept", "application/json");
       connection.setRequestProperty("Accept-Encoding", "identity");
       connection.setRequestProperty("User-Agent", USER_AGENT);
@@ -1014,9 +1017,14 @@ public final class GeminiAccess {
         }
         throw failure(provider, status, read(openBodyStream(connection, true), 65536));
       }
-      String rawBody = read(openBodyStream(connection, false), 524288);
-      JSONObject payload = parseOpenAiOrSseJson(rawBody);
-      models = parseOpenAiModels(payload);
+      try {
+        String rawBody = read(openBodyStream(connection, false), 6 * 1024 * 1024);
+        JSONObject payload = parseOpenAiOrSseJson(rawBody);
+        models = parseOpenAiModels(payload);
+      } catch (IOException | JSONException catalogOverflowOrParse) {
+        // Server already accepted auth with HTTP 200; fall back to curated provider models if catalog is huge.
+        models = new ArrayList<>();
+      }
     } finally {
       if (connection != null) connection.disconnect();
       if (observer != null) observer.opened(null);

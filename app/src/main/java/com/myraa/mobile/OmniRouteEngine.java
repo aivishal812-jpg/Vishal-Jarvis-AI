@@ -23,6 +23,7 @@ import org.json.JSONObject;
 public final class OmniRouteEngine {
   public static final long DEFAULT_COOLDOWN_MS = 45_000L;
   public static final long MODEL_MISSING_COOLDOWN_MS = 120_000L;
+  public static final long CREDIT_COOLDOWN_MS = 600_000L;
   public static final String OPENROUTER_REFERER = "https://appassets.androidplatform.net";
   public static final String OPENROUTER_TITLE = "Vishal Jarvis";
 
@@ -154,8 +155,9 @@ public final class OmniRouteEngine {
 
   static void recordFailure(String provider, String model, int status, long nowMs) {
     if (model == null || model.trim().isEmpty()) return;
-    if (status == 429 || status >= 500 || status == 404 || status == 413) {
-      long ttl = status == 404 ? MODEL_MISSING_COOLDOWN_MS : DEFAULT_COOLDOWN_MS;
+    if (status == 402 || status == 429 || status >= 500 || status == 404 || status == 413) {
+      long ttl = status == 402 ? CREDIT_COOLDOWN_MS
+        : (status == 404 ? MODEL_MISSING_COOLDOWN_MS : DEFAULT_COOLDOWN_MS);
       COOLDOWNS.put(circuitKey(provider, model), Long.valueOf(nowMs + ttl));
     }
   }

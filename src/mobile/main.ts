@@ -69,7 +69,7 @@ interface AppState {
 interface Bridge {
   getState(): string; configure(json: string): void; checkConnection(json: string): void; chat(text: string, id: string): void;
   startCodingJob?(title: string, spec: string, draft: string, mode: string): string; retryCodingJob?(): string; cancelCodingJob?(): void;
-  cancel(): void; startLive(id: string): void; endLive(): void; renewLive?(id: string): void; speak(text: string): void; stopSpeech(): void;
+  cancel(): void; startLive(id: string): void; startLiveNative?(id: string): void; endLive(): void; renewLive?(id: string): void; speak(text: string): void; stopSpeech(): void;
   startNativeCapture?(): string; stopNativeCapture?(): void; audioDiagnostics?(): string;
   clearHistory(): void; clearKey(): void; openSettings(): void; mobileAction(id: string, name: string, args: string): void;
   openFloatingSettings(): void; cancelMobileAction(id: string): void; rememberFact(text: string): string;
@@ -113,6 +113,8 @@ let backgroundLive = false;
 let permissionPrompt = false;
 let liveSession: MyraaAudioSession | null = null;
 let nativeLiveActive = false;
+let liveHadConnected = false;
+let triedNativeFallback = false;
 let lastAudioDiag: Record<string, unknown> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let proactiveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -175,6 +177,8 @@ function stopVoice() {
   backgroundLive = false;
   const wasNative = nativeLiveActive;
   nativeLiveActive = false;
+  liveHadConnected = false;
+  triedNativeFallback = false;
   const session = liveSession; liveSession = null;
   if (session || wasNative) cancelMobileActions();
   session?.disconnect();
@@ -2146,6 +2150,8 @@ function initOrb() {
 }
 
 function liveState(value: LiveState) {
+  if (value === 'listening' || value === 'speaking') liveHadConnected = true;
+  else if (value === 'disconnected') liveHadConnected = false;
   const active = value !== 'disconnected';
   el('voice').setAttribute('aria-pressed', String(active));
   setStageState(value === 'speaking' ? 'speaking' : value === 'listening' ? 'listening' : value === 'connecting' ? 'thinking' : 'idle');
@@ -2424,6 +2430,7 @@ window.MyraaEvents = event => {
     return;
   }
   if (event.type === 'live-native') {
+    window.dispatchEvent(new CustomEvent('myraa:native-handoff', { detail: { id: event.id } }));
     if (liveSession) {
       const s = liveSession; liveSession = null;
       try { s.disconnect(); } catch { /* ignore */ }
@@ -2460,6 +2467,10 @@ window.MyraaEvents = event => {
         el<HTMLInputElement>('key').value = '';
         const orIn = document.getElementById('openrouter-key') as HTMLInputElement | null;
         if (orIn) orIn.value = '';
+        const ghIn = document.getElementById('gh-token-input') as HTMLInputElement | null;
+        if (ghIn) ghIn.value = '';
+        const hfIn = document.getElementById('hf-token-input') as HTMLInputElement | null;
+        if (hfIn) hfIn.value = '';
       }
       if (event.status === 'checked') {
         el<HTMLInputElement>('model').value = state.model;
@@ -2471,7 +2482,11 @@ window.MyraaEvents = event => {
         orb?.setQuality(state.quality || 'low', !!state.safeGraphics);
         el<HTMLDialogElement>('settings-panel').close();
         toast(event.message || 'Settings saved.', 2200);
+      } else if (event.status === 'error' && event.message) {
+        toast(String(event.message), 4200);
       }
+    } else if (event.status === 'error' && event.message) {
+      toast(String(event.message), 4200);
     }
     return;
   }
@@ -2575,6 +2590,8 @@ function toggleVoiceMic() {
     return;
   }
   bridge.stopSpeech();
+  liveHadConnected = false;
+  triedNativeFallback = false;
   const activeSlot = normalizeSlotName(state.pro?.activeSlot || liveModelInfo.slot);
   const activeProv = (liveModelInfo.provider || state.provider || '').toLowerCase();
   const isNonGemini = activeSlot === 'github'
@@ -2590,7 +2607,7 @@ function toggleVoiceMic() {
     bridge.startLive(crypto.randomUUID());
     return;
   }
-  liveSession = new MyraaAudioSession({
+  const session = new MyraaAudioSession({
     connection: {
       createSocket: () => new MobileLiveTransport(bridge),
       outputVolume: currentVoiceVolume(),
@@ -2606,7 +2623,10 @@ function toggleVoiceMic() {
       },
       stopNativeCapture: () => { try { bridge.stopNativeCapture?.(); } catch { /* already stopped */ } },
     },
-    onStateChange: liveState,
+    onStateChange: st => {
+      if (liveSession !== session) return;
+      liveState(st);
+    },
     onTranscription: () => { /* Voice-only pure orb screen: keep zero text clutter */ },
     onToolCall: (name, args, callback) => {
       if (name === 'remember_fact') {
@@ -2630,10 +2650,24 @@ function toggleVoiceMic() {
         callback(result);
       });
     },
-    onError: message => { if (message) toast(message, 3400); stopVoice(); },
+    onError: message => {
+      if (!liveHadConnected && !triedNativeFallback && bridge?.startLiveNative) {
+        triedNativeFallback = true;
+        window.dispatchEvent(new CustomEvent('myraa:native-handoff'));
+        if (liveSession === session) liveSession = null;
+        try { session.disconnect(); } catch { /* ignore */ }
+        nativeLiveActive = true;
+        liveState('connecting');
+        bridge.startLiveNative(crypto.randomUUID());
+        return;
+      }
+      if (message) toast(message, 3400);
+      stopVoice();
+    },
   });
+  liveSession = session;
   liveState('connecting');
-  void liveSession.connect(true);
+  void session.connect(true);
 }
 
 // ---------- Event Wiring ----------
@@ -2984,6 +3018,8 @@ el('save').onclick = () => {
   if (!bridge) { toast('Save settings in the installed Android app.'); return; }
   const typedKey = sanitizeKeyInput(el<HTMLInputElement>('key').value);
   const typedOrKey = sanitizeKeyInput((document.getElementById('openrouter-key') as HTMLInputElement | null)?.value || '');
+  const typedGhKey = sanitizeKeyInput((document.getElementById('gh-token-input') as HTMLInputElement | null)?.value || '');
+  const typedHfKey = sanitizeKeyInput((document.getElementById('hf-token-input') as HTMLInputElement | null)?.value || '');
   const customUrl = el<HTMLInputElement>('omni-endpoint').value.trim();
   const detected = detectKeyProvider(typedKey, customUrl);
   let chosenModel = el<HTMLInputElement>('model').value.trim();
@@ -2991,12 +3027,18 @@ el('save').onclick = () => {
     chosenModel = '';
     el<HTMLInputElement>('model').value = '';
   }
-  settingsProgress(true, (typedKey || typedOrKey) ? 'Verifying gateway key & syncing live models…' : 'Checking and saving settings…');
+  const hasAnyNewKey = !!(typedKey || typedOrKey || typedGhKey || typedHfKey);
+  settingsProgress(true, hasAnyNewKey ? 'Verifying gateway key & syncing live models…' : 'Checking and saving settings…');
   bridge.configure(JSON.stringify({
     key: typedKey,
     openrouterToken: typedOrKey,
+    githubToken: typedGhKey,
+    hfToken: typedHfKey,
     omniEndpoint: customUrl,
     omniCompression: el<HTMLInputElement>('omni-compression').checked,
+    dualBrainModel: (document.getElementById('dual-brain-model') as HTMLSelectElement | null)?.value || 'openai/gpt-4o',
+    dualBrainMoa: (document.getElementById('dual-brain-moa') as HTMLInputElement | null)?.checked ?? true,
+    dualBrainFailover: (document.getElementById('dual-brain-failover') as HTMLInputElement | null)?.checked ?? true,
     liveModel: el<HTMLInputElement>('live-model').value.trim(),
     model: chosenModel,
     quality: el<HTMLSelectElement>('quality').value,
@@ -3009,6 +3051,8 @@ el('check-connection').onclick = () => {
   if (!bridge) { toast('Check the connection in the installed Android app.'); return; }
   const typedKey = sanitizeKeyInput(el<HTMLInputElement>('key').value);
   const typedOrKey = sanitizeKeyInput((document.getElementById('openrouter-key') as HTMLInputElement | null)?.value || '');
+  const typedGhKey = sanitizeKeyInput((document.getElementById('gh-token-input') as HTMLInputElement | null)?.value || '');
+  const typedHfKey = sanitizeKeyInput((document.getElementById('hf-token-input') as HTMLInputElement | null)?.value || '');
   const customUrl = el<HTMLInputElement>('omni-endpoint').value.trim();
   const detected = detectKeyProvider(typedKey, customUrl);
   let chosenModel = el<HTMLInputElement>('model').value.trim();
@@ -3020,8 +3064,13 @@ el('check-connection').onclick = () => {
   bridge.checkConnection(JSON.stringify({
     key: typedKey,
     openrouterToken: typedOrKey,
+    githubToken: typedGhKey,
+    hfToken: typedHfKey,
     omniEndpoint: customUrl,
     omniCompression: el<HTMLInputElement>('omni-compression').checked,
+    dualBrainModel: (document.getElementById('dual-brain-model') as HTMLSelectElement | null)?.value || 'openai/gpt-4o',
+    dualBrainMoa: (document.getElementById('dual-brain-moa') as HTMLInputElement | null)?.checked ?? true,
+    dualBrainFailover: (document.getElementById('dual-brain-failover') as HTMLInputElement | null)?.checked ?? true,
     liveModel: el<HTMLInputElement>('live-model').value.trim(),
     model: chosenModel,
   }));

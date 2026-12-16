@@ -1367,6 +1367,46 @@ public class AiAgentTest {
     assertEquals("DeepSeek R1 Free", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_OPENROUTER, "deepseek/deepseek-r1:free"));
     assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GITHUB, "xai/grok-3"));
     assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_OPENROUTER, "openrouter/free"));
+
+    // 9. Large (>600KB) OpenRouter /models catalog & HTTP 402 insufficient-credits cooldown failover
+    StringBuilder bigCatalog = new StringBuilder("{\"data\":[{\"id\":\"openrouter/free\"}");
+    for (int idx = 0; idx < 6500; idx++) {
+      bigCatalog.append(",{\"id\":\"vendor/model-entry-").append(idx)
+        .append("\",\"description\":\"Extended live gateway catalog metadata padding entry ")
+        .append(idx).append("\"}");
+    }
+    bigCatalog.append("]}");
+    byte[] bigCatalogBytes = bigCatalog.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    assertTrue("Simulated OpenRouter catalog must exceed 600KB", bigCatalogBytes.length > 600_000);
+    GeminiAccess largeCatalogAccess = new GeminiAccess(url -> new StubHttpsConnection(url) {
+      @Override public int getResponseCode() { return 200; }
+      @Override public java.io.InputStream getInputStream() {
+        return new java.io.ByteArrayInputStream(bigCatalogBytes);
+      }
+    });
+    GeminiAccess.VerificationResult largeRes = largeCatalogAccess.verifyAndDetectModel("sk-or-v1-largetoken1234567890", "", c -> {});
+    assertEquals(GeminiAccess.PROVIDER_OPENROUTER, largeRes.provider);
+    assertTrue(largeRes.availableModels.contains("openrouter/free"));
+
+    GeminiAccess.Failure creditFail = GeminiAccess.failure(
+      GeminiAccess.PROVIDER_OPENROUTER, 402, "{\"error\":{\"message\":\"Insufficient credits\"}}"
+    );
+    assertEquals("INSUFFICIENT_CREDITS", creditFail.code);
+    assertEquals(402, creditFail.status);
+
+    OmniRouteEngine.clearCooldowns();
+    long creditNow = 1_700_000_000_000L;
+    OmniRouteEngine.recordFailure(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", 402, creditNow);
+    assertTrue(OmniRouteEngine.isCoolingDown(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", creditNow + 300_000L));
+    java.util.List<String> reorderedAfter402 = OmniRouteEngine.orderAvailableCandidates(
+      GeminiAccess.PROVIDER_OPENROUTER,
+      java.util.Arrays.asList("anthropic/claude-sonnet-4", "openrouter/free", "deepseek/deepseek-chat-v3-0324:free"),
+      creditNow + 10_000L
+    );
+    assertEquals("openrouter/free", reorderedAfter402.get(0));
+    assertEquals("anthropic/claude-sonnet-4", reorderedAfter402.get(2));
+    assertFalse(OmniRouteEngine.isCoolingDown(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", creditNow + 601_000L));
+    OmniRouteEngine.clearCooldowns();
   }
 
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
