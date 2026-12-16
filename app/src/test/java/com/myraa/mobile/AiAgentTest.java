@@ -1182,6 +1182,40 @@ public class AiAgentTest {
     assertEquals("open_app", salvaged.getJSONObject(0).getJSONObject("args").getString("action"));
   }
 
+  @Test public void worldTasteThreePipelineAndBlueprints() throws Exception {
+    // 1. CodeArchitectEngine injects 3-step WorldTaste pipeline across 3D racing, 3D games, and 3D studio blueprints
+    String carBlueprint = CodeArchitectEngine.buildSystemBlueprint("3D car racing game");
+    assertTrue(carBlueprint.contains("THREE.WorldTaste.applyArtDirection"));
+    assertTrue(carBlueprint.contains("createTerrain"));
+    assertTrue(carBlueprint.contains("createFoliage"));
+    assertTrue(carBlueprint.contains("createCar"));
+
+    String jetGameBlueprint = CodeArchitectEngine.buildSystemBlueprint("Build a 3D island jet flight game");
+    assertTrue(jetGameBlueprint.contains("THREE.WorldTaste"));
+    assertTrue(jetGameBlueprint.contains("validateSceneHealth"));
+    assertTrue(jetGameBlueprint.contains("golden-hour-valley"));
+
+    String studioBlueprint = CodeArchitectEngine.buildSystemBlueprint("360° 3D model of Taj Mahal monument");
+    assertTrue(studioBlueprint.contains("THREE.WorldTaste.applyArtDirection"));
+    assertTrue(studioBlueprint.contains("createWater"));
+
+    // 2. MainActivity sandbox auto-injects canvas-three.js when HTML uses WorldTaste
+    String wtDoc = MainActivity.buildSandboxedPreviewDoc(
+      "<html><head></head><body><script>const decl = WorldTaste.declareWorld({ preset: 'alpine-dawn' });</script></body></html>");
+    assertTrue(wtDoc.contains("https://appassets.androidplatform.net/assets/canvas-three.js"));
+
+    // 3. Built offline canvas-three.js asset exists and exports WorldTaste + all presets
+    java.io.File cwdBundle = new java.io.File("app/src/main/assets/canvas-three.js");
+    java.io.File parentBundle = new java.io.File("../app/src/main/assets/canvas-three.js");
+    java.io.File bundle = cwdBundle.exists() ? cwdBundle : parentBundle;
+    assertTrue("Built canvas-three.js must exist in app/src/main/assets/", bundle.exists() && bundle.length() > 100_000);
+    String js = new String(java.nio.file.Files.readAllBytes(bundle.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+    assertTrue(js.contains("WorldTaste"));
+    assertTrue(js.contains("golden-hour-valley"));
+    assertTrue(js.contains("neon-rain-tokyo"));
+    assertTrue(js.contains("bioluminescent-cove"));
+  }
+
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
     final java.util.Map<String, String> reqHeaders = new java.util.LinkedHashMap<>();
     final java.io.ByteArrayOutputStream reqOut = new java.io.ByteArrayOutputStream();

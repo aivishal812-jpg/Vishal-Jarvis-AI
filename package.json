@@ -7,11 +7,11 @@
   "scripts": {
     "build:android": "pwsh -NoProfile -File scripts/build-android.ps1",
     "build:android:sh": "bash scripts/build-android.sh",
-    "build:mobile-assets": "vite build --config vite.mobile.config.ts",
+    "build:mobile-assets": "vite build --config vite.mobile.config.ts && tsx scripts/export-mobile-personality.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test && npm run build:mobile-assets",
     "build:android-tests": "pwsh -NoProfile -File scripts/build-android-tests.ps1",
-    "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts"
+    "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts && tsx tests/world-taste.test.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

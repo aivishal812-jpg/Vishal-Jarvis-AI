@@ -653,7 +653,7 @@ public class MainActivity extends Activity {
       "(?is)<script\\b[^>]*\\bsrc\\s*=\\s*[\"']https?://[^\"']*tone(?:\\.min)?[^\"']*\\.js[^\"']*[\"'][^>]*>\\s*</script>",
       "<script src=\"" + localToneUrl + "\"></script>"
     );
-    boolean usesThree = html.contains("THREE.") || html.contains("new THREE") || html.contains("window.THREE") || html.contains("OrbitControls");
+    boolean usesThree = html.contains("THREE.") || html.contains("new THREE") || html.contains("window.THREE") || html.contains("OrbitControls") || html.contains("WorldTaste");
     boolean hasLocalThree = html.contains(localThreeUrl);
     String threeTag = (usesThree && !hasLocalThree)
       ? "<script src=\"" + localThreeUrl + "\"></script>"

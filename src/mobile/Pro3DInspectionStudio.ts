@@ -258,6 +258,18 @@ export const PRO_3D_INSPECTION_STUDIO_HTML = `<!doctype html>
       </div>
 
       <div class="group">
+        <div class="sec-lbl"><span>World-Taste Outdoor Biomes</span><b id="wtBadge">OFF</b></div>
+        <div class="grid-2">
+          <button class="pill-btn" data-wt="golden-hour-valley">Golden Valley</button>
+          <button class="pill-btn" data-wt="alpine-dawn">Alpine Dawn</button>
+          <button class="pill-btn" data-wt="mediterranean-noon">Med Noon</button>
+          <button class="pill-btn" data-wt="neon-rain-tokyo">Neon Tokyo</button>
+          <button class="pill-btn" data-wt="mojave-canyon">Mojave Canyon</button>
+          <button class="pill-btn" data-wt="arctic-aurora">Arctic Aurora</button>
+        </div>
+      </div>
+
+      <div class="group">
         <div class="sec-lbl"><span>Light Rig Rotation</span><b id="lightRotVal">0°</b></div>
         <input id="lightRotSlider" type="range" min="0" max="360" value="0">
       </div>
@@ -391,8 +403,10 @@ export const PRO_3D_INSPECTION_STUDIO_HTML = `<!doctype html>
 
       // Studio 360° IBL via PMREMGenerator + RoomEnvironment (zero external HDRI files)
       const pmrem = new T.PMREMGenerator(renderer);
-      scene.environment = pmrem.fromScene(new T.RoomEnvironment(), 0.04).texture;
+      const studioEnvTex = pmrem.fromScene(new T.RoomEnvironment(), 0.04).texture;
+      scene.environment = studioEnvTex;
       scene.environmentIntensity = 1.05;
+      let activeWorldEnv = null;
 
       // Rotatable 3-Point Studio Lighting Rig
       const lightRig = new T.Group();
@@ -1155,6 +1169,19 @@ export const PRO_3D_INSPECTION_STUDIO_HTML = `<!doctype html>
       // LIGHTING & BACKDROP PRESETS
       // =========================================================================
       function applyEnvPreset(key) {
+        if (activeWorldEnv) {
+          activeWorldEnv.dispose();
+          activeWorldEnv = null;
+        }
+        lightRig.visible = true;
+        hemiLight.visible = true;
+        scene.environment = studioEnvTex;
+        renderer.toneMappingExposure = 1.15;
+        document.querySelectorAll('[data-wt]').forEach(b => b.classList.remove('active'));
+        const wtBadge = document.getElementById('wtBadge');
+        if (wtBadge) wtBadge.textContent = 'OFF';
+        scene.fog = new T.FogExp2(0x111620, 0.022);
+
         if (key === 'studio') {
           scene.background.setHex(0x131822); scene.fog.color.setHex(0x131822);
           stageDisc.material.color.setHex(0x18202c);
@@ -1186,6 +1213,23 @@ export const PRO_3D_INSPECTION_STUDIO_HTML = `<!doctype html>
           gridHelper.visible = true;
           document.getElementById('gridBtn').classList.add('active');
         }
+      }
+
+      function applyWorldTastePreset(presetId) {
+        if (!T.WorldTaste) return;
+        if (activeWorldEnv) {
+          activeWorldEnv.dispose();
+          activeWorldEnv = null;
+        }
+        lightRig.visible = false;
+        hemiLight.visible = false;
+        activeWorldEnv = T.WorldTaste.applyArtDirection(scene, renderer, presetId, {
+          realism: 8, density: 6, life: 6, skyRadius: 115, shadowBounds: 12
+        });
+        stageDisc.material.color.setHex(activeWorldEnv.preset.palette.terrainLow);
+        const wtBadge = document.getElementById('wtBadge');
+        if (wtBadge) wtBadge.textContent = activeWorldEnv.preset.name.toUpperCase();
+        showToast('🌍 World Taste: ' + activeWorldEnv.preset.name);
       }
 
       // =========================================================================
@@ -1462,6 +1506,13 @@ export const PRO_3D_INSPECTION_STUDIO_HTML = `<!doctype html>
         btn.onclick = () => {
           document.querySelectorAll('[data-env]').forEach(b => b.classList.toggle('active', b === btn));
           applyEnvPreset(btn.dataset.env);
+        };
+      });
+      document.querySelectorAll('[data-wt]').forEach(btn => {
+        btn.onclick = () => {
+          document.querySelectorAll('[data-env]').forEach(b => b.classList.remove('active'));
+          document.querySelectorAll('[data-wt]').forEach(b => b.classList.toggle('active', b === btn));
+          applyWorldTastePreset(btn.dataset.wt);
         };
       });
       document.getElementById('lightRotSlider').oninput = e => {
