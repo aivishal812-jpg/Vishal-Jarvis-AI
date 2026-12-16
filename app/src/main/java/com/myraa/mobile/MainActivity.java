@@ -55,6 +55,15 @@ public class MainActivity extends Activity {
   private final AtomicInteger liveGeneration = new AtomicInteger();
   private volatile HttpsURLConnection liveConnection;
   private SpeechRecognizer liveRecognizer;
+  private String liveRecognizerId = "";
+  private int liveRecognizerGen = -1;
+  private Runnable pendingNativeListenTask;
+  private int nativeRecErrors;
+  private String nativeSpeechLang;
+  private boolean nativeListeningUiSynced;
+  private boolean nativeSpeechStarted;
+  private long nativeListenStartedAt;
+  private boolean pendingWakeHandoffDelay;
   private volatile boolean nativeLiveActive;
   private volatile boolean nativeLiveThinking;
   private volatile long ttsBargeInStartedAt;
@@ -125,7 +134,7 @@ public class MainActivity extends Activity {
   private volatile boolean foreground;
   private volatile HttpsURLConnection activeConnection;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
-  private final ExecutorService codingExecutor = Executors.newSingleThreadExecutor();
+  private final ExecutorService codingExecutor = Executors.newCachedThreadPool();
   private final AtomicInteger codingGeneration = new AtomicInteger();
   private final Object codingLock = new Object();
   private volatile boolean codingActive;
@@ -1418,8 +1427,15 @@ public class MainActivity extends Activity {
     private void startLiveInternal(String id, boolean forceNative) {
       if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
       runOnUiThread(() -> {
-        cancelLive();
-        if (!foreground) { emit(json("type", "live-error", "id", id, "message", "Open Vishal Jarvis to start live voice.")); return; }
+        LiveVoiceService.liveSessionClaimed = true;
+        boolean wakeWasActive = WakeWordService.pauseForLive();
+        cancelLive(false);
+        pendingWakeHandoffDelay = wakeWasActive;
+        if (!foreground) {
+          LiveVoiceService.liveSessionClaimed = false;
+          emit(json("type", "live-error", "id", id, "message", "Open Vishal Jarvis to start live voice."));
+          return;
+        }
         currentLiveId = id;
         ArrayList<String> needed = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.RECORD_AUDIO);
@@ -2767,6 +2783,11 @@ public class MainActivity extends Activity {
     if (pause) clearPendingAudioQueue();
     runOnUiThread(() -> {
       if (pause) {
+        if (pendingNativeListenTask != null) {
+          mainHandler.removeCallbacks(pendingNativeListenTask);
+          pendingNativeListenTask = null;
+        }
+        nativeListeningUiSynced = false;
         stopNativeRecognizer();
         BeepMuter.unmuteLater(300);
         if (tts != null && AiTaskEvents.speaking) {
@@ -2776,7 +2797,8 @@ public class MainActivity extends Activity {
         if (audioCapture != null) audioCapture.stop();
       } else {
         if (nativeLiveActive && currentLiveId != null && !nativeLiveThinking) {
-          listenNativeVoice(currentLiveId, liveGeneration.get());
+          nativeListeningUiSynced = false;
+          listenNativeVoice(currentLiveId, liveGeneration.get(), false);
         } else if (currentLiveId != null && audioCapture != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
           audioCapture.start();
         }
@@ -2784,11 +2806,19 @@ public class MainActivity extends Activity {
       safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:pause-live',{detail:{paused:" + (pause ? "true" : "false") + "}}))");
     });
   }
-  private void cancelLive() {
+  private void cancelLive() { cancelLive(true); }
+  private void cancelLive(boolean restartWakeWord) {
     pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false; livePaused = false;
+    nativeRecErrors = 0; nativeSpeechLang = null; nativeListeningUiSynced = false; nativeSpeechStarted = false; nativeListenStartedAt = 0L;
+    if (restartWakeWord) pendingWakeHandoffDelay = false;
     clearPendingAudioQueue();
     liveGeneration.incrementAndGet(); allowBackgroundLive = false;
+    if (restartWakeWord) LiveVoiceService.liveSessionClaimed = false;
     runOnUiThread(() -> {
+      if (pendingNativeListenTask != null) {
+        mainHandler.removeCallbacks(pendingNativeListenTask);
+        pendingNativeListenTask = null;
+      }
       syncLiveBackCallback(false);
       stopNativeRecognizer();
       BeepMuter.unmuteLater(300);
@@ -2800,7 +2830,7 @@ public class MainActivity extends Activity {
     stopService(new Intent(this, LiveVoiceService.class));
     if (audioCapture != null) audioCapture.stop();
     HttpsURLConnection connection = liveConnection; liveConnection = null; if (connection != null) connection.disconnect();
-    WakeWordService.poke(this);
+    if (restartWakeWord) WakeWordService.poke(this);
   }
   private boolean isLiveCallActive() {
     return allowBackgroundLive || LiveVoiceService.running || currentLiveId != null || nativeLiveActive;
@@ -2903,84 +2933,154 @@ public class MainActivity extends Activity {
   private void startNativeVoiceSession(String id, int mine) {
     if (liveGeneration.get() != mine || (!foreground && !allowBackgroundLive)) return;
     if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+      cancelLive();
       emit(json("type", "live-error", "id", id, "message", "No speech recognizer is installed on this phone."));
       return;
     }
     nativeLiveActive = true;
     nativeLiveThinking = false;
-    listenNativeVoice(id, mine);
+    nativeRecErrors = 0;
+    nativeSpeechLang = null;
+    nativeListeningUiSynced = false;
+    if (pendingWakeHandoffDelay) {
+      pendingWakeHandoffDelay = false;
+      scheduleNativeListen(id, mine, false, 260L);
+    } else {
+      listenNativeVoice(id, mine, false);
+    }
+  }
+
+  private void scheduleNativeListen(final String id, final int mine, final boolean silentRetry, long delayMs) {
+    if (pendingNativeListenTask != null) {
+      mainHandler.removeCallbacks(pendingNativeListenTask);
+    }
+    pendingNativeListenTask = () -> {
+      pendingNativeListenTask = null;
+      if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking && id.equals(currentLiveId)) {
+        listenNativeVoice(id, mine, silentRetry);
+      }
+    };
+    mainHandler.postDelayed(pendingNativeListenTask, Math.max(0L, delayMs));
   }
 
   private void listenNativeVoice(String id, int mine) {
+    listenNativeVoice(id, mine, false);
+  }
+
+  private void listenNativeVoice(String id, int mine, boolean silentRetry) {
     if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
     if (!foreground && !allowBackgroundLive) { cancelLive(); return; }
-    if (audioCapture != null && audioCapture.isRunning()) audioCapture.stop();
-    stopNativeRecognizer();
-    emit(json("type", "live-native", "id", id, "state", "listening", "backgroundLive", allowBackgroundLive));
-    liveRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
-    liveRecognizer.setRecognitionListener(new RecognitionListener() {
-      @Override public void onReadyForSpeech(Bundle params) { BeepMuter.unmuteLater(700); }
-      @Override public void onBeginningOfSpeech() { }
-      @Override public void onRmsChanged(float rmsdB) { }
-      @Override public void onBufferReceived(byte[] buffer) { }
-      @Override public void onEndOfSpeech() { BeepMuter.mute(MainActivity.this); }
-      @Override public void onPartialResults(Bundle partialResults) {
-        if (livePaused || !nativeLiveActive || liveGeneration.get() != mine) return;
-        String text = bestSpeechResult(partialResults);
-        if (!text.isEmpty()) emit(json("type", "live-native", "id", id, "role", "user", "text", text, "partial", true));
-      }
-      @Override public void onEvent(int eventType, Bundle params) { }
-      @Override public void onError(int err) {
-        stopNativeRecognizer();
-        BeepMuter.unmuteLater(400);
-        if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
-        if (err == SpeechRecognizer.ERROR_NO_MATCH || err == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-            || err == SpeechRecognizer.ERROR_CLIENT || err == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-          mainHandler.postDelayed(() -> {
-            if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
-          }, 180);
-        } else {
-          cancelLive();
-          emit(json("type", "live-error", "id", id, "message", "Voice recognition stopped. Tap the orb to resume."));
+    if (audioCapture != null && audioCapture.isRunning()) {
+      audioCapture.stop();
+      // Let AudioRecord release the hardware mic cleanly before SpeechRecognizer binds.
+      scheduleNativeListen(id, mine, silentRetry, 240L);
+      return;
+    }
+    liveRecognizerId = id;
+    liveRecognizerGen = mine;
+    nativeSpeechStarted = false;
+    if (!nativeListeningUiSynced) {
+      nativeListeningUiSynced = true;
+      emit(json("type", "live-native", "id", id, "state", "listening", "backgroundLive", allowBackgroundLive));
+    }
+    if (liveRecognizer == null) {
+      liveRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+      liveRecognizer.setRecognitionListener(new RecognitionListener() {
+        @Override public void onReadyForSpeech(Bundle params) {
+          nativeRecErrors = 0;
+          BeepMuter.unmuteLater(550);
         }
-      }
-      @Override public void onResults(Bundle results) {
-        stopNativeRecognizer();
-        BeepMuter.unmuteLater(300);
-        if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
-        String text = bestSpeechResult(results);
-        if (text.isEmpty()) {
-          mainHandler.postDelayed(() -> {
-            if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
-          }, 160);
-          return;
+        @Override public void onBeginningOfSpeech() {
+          nativeRecErrors = 0;
+          nativeSpeechStarted = true;
         }
-        String cleanVoice = text.trim().replaceAll("[.!?।]+$", "").trim();
-        if (cleanVoice.matches("(?iu)^(?:mute(?:\\s+(?:yourself|mic|microphone|voice))?|মিউট(?:\\s*(?:করো|কর|হও|করে\\s*দাও))?|নিজেকে\\s*মিউট\\s*(?:করো|কর)?|মাইক\\s*মিউট\\s*(?:করো|কর)?)$")) {
-          LiveVoiceService.setMuted(MainActivity.this, true);
-          setLivePaused(true);
-          return;
+        @Override public void onRmsChanged(float rmsdB) { }
+        @Override public void onBufferReceived(byte[] buffer) { }
+        @Override public void onEndOfSpeech() {
+          if (nativeSpeechStarted) BeepMuter.mute(MainActivity.this);
         }
-        handleNativeVoiceTurn(id, mine, text);
-      }
-    });
-    String language = prefs.getString("language", "bn-IN");
+        @Override public void onPartialResults(Bundle partialResults) {
+          if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen) return;
+          String text = bestSpeechResult(partialResults);
+          if (!text.isEmpty()) emit(json("type", "live-native", "id", liveRecognizerId, "role", "user", "text", text, "partial", true));
+        }
+        @Override public void onEvent(int eventType, Bundle params) { }
+        @Override public void onError(int err) {
+          BeepMuter.unmuteLater(400);
+          if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen || !liveRecognizerId.equals(currentLiveId)) return;
+          if (err == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            cancelLive();
+            emit(json("type", "live-error", "id", liveRecognizerId, "message", "Microphone permission is required for voice."));
+            return;
+          }
+          long elapsed = android.os.SystemClock.elapsedRealtime() - nativeListenStartedAt;
+          if ((err == SpeechRecognizer.ERROR_NO_MATCH || err == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) && elapsed >= 550L) {
+            // Keep existing SpeechRecognizer alive instead of tearing down & reopening the hardware mic every 1.4s.
+            nativeRecErrors = 0;
+            scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, 350L);
+            return;
+          }
+          stopNativeRecognizer();
+          nativeRecErrors++;
+          if (err == 12 || err == 13) {
+            if (nativeSpeechLang == null || nativeSpeechLang.startsWith("bn")) nativeSpeechLang = "en-IN";
+            else if (!"en-US".equals(nativeSpeechLang)) nativeSpeechLang = "en-US";
+          }
+          if (nativeRecErrors >= 10) {
+            cancelLive();
+            emit(json("type", "live-error", "id", liveRecognizerId, "message", "Voice recognition stopped. Tap the orb to resume."));
+            return;
+          }
+          long backoffMs = (err == 12 || err == 13) ? 450L : Math.min(4000L, 650L * nativeRecErrors);
+          scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, backoffMs);
+        }
+        @Override public void onResults(Bundle results) {
+          nativeRecErrors = 0;
+          BeepMuter.unmuteLater(300);
+          if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen || !liveRecognizerId.equals(currentLiveId)) return;
+          String text = bestSpeechResult(results);
+          if (text.isEmpty()) {
+            scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, 260L);
+            return;
+          }
+          stopNativeRecognizer();
+          nativeListeningUiSynced = false;
+          String cleanVoice = text.trim().replaceAll("[.!?।]+$", "").trim();
+          if (cleanVoice.matches("(?iu)^(?:mute(?:\\s+(?:yourself|mic|microphone|voice))?|মিউট(?:\\s*(?:করো|কর|হও|করে\\s*দাও))?|নিজেকে\\s*মিউট\\s*(?:করো|কর)?|মাইক\\s*মিউট\\s*(?:করো|কর)?)$")) {
+            LiveVoiceService.setMuted(MainActivity.this, true);
+            setLivePaused(true);
+            return;
+          }
+          handleNativeVoiceTurn(liveRecognizerId, liveRecognizerGen, text);
+        }
+      });
+    }
+    String language = (nativeSpeechLang != null && !nativeSpeechLang.isEmpty())
+      ? nativeSpeechLang
+      : prefs.getString("language", "bn-IN");
     Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
       .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
       .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 10000L)
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try {
-      BeepMuter.mute(this);
+      if (!silentRetry) BeepMuter.mute(this);
+      nativeListenStartedAt = android.os.SystemClock.elapsedRealtime();
       liveRecognizer.startListening(intent);
     } catch (RuntimeException e) {
-      cancelLive();
-      emit(json("type", "live-error", "id", id, "message", "Microphone could not start."));
+      stopNativeRecognizer();
+      nativeRecErrors++;
+      if (nativeRecErrors >= 10) {
+        cancelLive();
+        emit(json("type", "live-error", "id", id, "message", "Microphone could not start."));
+      } else {
+        scheduleNativeListen(id, mine, true, Math.min(4000L, 650L * nativeRecErrors));
+      }
     }
   }
 
@@ -3006,6 +3106,7 @@ public class MainActivity extends Activity {
       return;
     }
     nativeLiveThinking = true;
+    nativeListeningUiSynced = false;
     emit(json("type", "live-native", "id", id, "state", "connecting", "backgroundLive", allowBackgroundLive));
     final String prompt = text;
     liveNetwork.execute(() -> {
@@ -3055,6 +3156,7 @@ public class MainActivity extends Activity {
     final String clean = rawText == null ? "" : rawText.replaceAll("[*_#`>|]+", "").replaceAll("\\[(.*?)\\]\\((.*?)\\)", "$1").replaceAll("\\s+", " ").trim();
     runOnUiThread(() -> {
       if (livePaused || !nativeLiveActive || liveGeneration.get() != mine) return;
+      nativeListeningUiSynced = false;
       BeepMuter.unmuteNow();
       if (!ttsReady || tts == null || clean.isEmpty()) {
         mainHandler.postDelayed(() -> {

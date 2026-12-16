@@ -28,7 +28,7 @@ public final class LiveVoiceService extends Service {
   static final String BRAND_SUBTITLE = "Jarvis";
   static final int NOTIFICATION_ID = 42;
 
-  public static volatile boolean running, overlayVisible, paused;
+  public static volatile boolean running, overlayVisible, paused, liveSessionClaimed;
   public static volatile boolean appInForeground = true;
 
   private long callStartTimeMs;
@@ -291,6 +291,7 @@ public final class LiveVoiceService extends Service {
 
   private void end() {
     running = false;
+    liveSessionClaimed = false;
     overlayVisible = false;
     paused = false;
     callStartTimeMs = 0L;
@@ -305,6 +306,7 @@ public final class LiveVoiceService extends Service {
 
   @Override public void onDestroy() {
     running = false;
+    liveSessionClaimed = false;
     overlayVisible = false;
     paused = false;
     callStartTimeMs = 0L;

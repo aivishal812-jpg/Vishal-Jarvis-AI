@@ -42,6 +42,7 @@ public final class WakeWordService extends Service {
     + "[जझय]ा?र?्?\\s?[वबभ][िी][सशज]|जार्व|जारव)");
   static volatile boolean running;
   static volatile String lastStatus = "off";
+  private static volatile WakeWordService activeInstance;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private SpeechRecognizer recognizer;
   private boolean listening;
@@ -139,10 +140,26 @@ public final class WakeWordService extends Service {
     } catch (RuntimeException ignored) { }
   }
 
+  /** Synchronously releases WakeWord's SpeechRecognizer before a Live voice call starts. Returns true if it was active. */
+  static boolean pauseForLive() {
+    WakeWordService svc = activeInstance;
+    if (svc == null) return false;
+    boolean wasBusy = svc.listening || svc.recognizer != null;
+    svc.handler.removeCallbacks(svc.loopTask);
+    svc.handler.removeCallbacks(svc.partialWakeTask);
+    svc.pendingPartialCommand = null;
+    svc.listening = false;
+    svc.release();
+    BeepMuter.unmuteNow();
+    if (running) svc.status("Paused during the voice call");
+    return wasBusy;
+  }
+
   static void stop(Context context) { context.stopService(new Intent(context, WakeWordService.class)); lastStatus = "off"; }
 
   @Override public IBinder onBind(Intent intent) { return null; }
   @Override public int onStartCommand(Intent intent, int flags, int id) {
+    activeInstance = this;
     if (intent != null && STOP.equals(intent.getAction())) {
       JarvisPrefs.get(this).edit().putBoolean(JarvisPrefs.WAKE_WORD, false).apply();
       stopForeground(true); stopSelf(); return START_NOT_STICKY;
@@ -159,17 +176,22 @@ public final class WakeWordService extends Service {
     watchMicrophone();
     registerScreenReceiver();
     if (intent != null && POKE.equals(intent.getAction())) {
-      // Handoff from Live voice or VoiceCommandActivity: clear any stale latch and resume cleanly.
-      otherMic = false;
-      otherMicFreeSince = 0;
-      errorsInRow = 0;
-      if (listening && SystemClock.elapsedRealtime() - lastActivityAt > 4000L) release();
-      handler.removeCallbacks(loopTask);
-      handler.postDelayed(loopTask, 350);
+      if (paused()) {
+        handler.removeCallbacks(loopTask);
+        release();
+      } else {
+        // Handoff from Live voice or VoiceCommandActivity: clear any stale latch and resume cleanly.
+        otherMic = false;
+        otherMicFreeSince = 0;
+        errorsInRow = 0;
+        if (listening && SystemClock.elapsedRealtime() - lastActivityAt > 4000L) release();
+        handler.removeCallbacks(loopTask);
+        handler.postDelayed(loopTask, 350);
+      }
     } else {
       handler.removeCallbacksAndMessages(null);
       lastActivityAt = SystemClock.elapsedRealtime();
-      handler.post(loopTask);
+      if (!paused()) handler.post(loopTask);
     }
     handler.removeCallbacks(watchdogTask);
     handler.postDelayed(watchdogTask, WATCHDOG_INTERVAL_MS);
@@ -228,7 +250,7 @@ public final class WakeWordService extends Service {
   }
 
   /** Pause only while the mic is needed elsewhere: a Live call, Jarvis speaking, or right after a wake. */
-  private boolean paused() { return LiveVoiceService.running || VoiceCommandActivity.active || AiTaskEvents.speaking || micBusy() || SystemClock.elapsedRealtime() < cooldownUntil; }
+  private boolean paused() { return LiveVoiceService.running || LiveVoiceService.liveSessionClaimed || VoiceCommandActivity.active || AiTaskEvents.speaking || micBusy() || SystemClock.elapsedRealtime() < cooldownUntil; }
 
   /** Watch other recordings so the keyboard microphone (Gboard voice typing etc.) always wins. */
   private void watchMicrophone() {
@@ -488,6 +510,7 @@ public final class WakeWordService extends Service {
   }
 
   @Override public void onDestroy() {
+    if (activeInstance == this) activeInstance = null;
     running = false;
     BeepMuter.unmuteNow();
     if (screenReceiverRegistered) {

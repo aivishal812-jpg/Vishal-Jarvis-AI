@@ -298,11 +298,19 @@ public final class GeminiAccess {
     }
     if (pool.isEmpty()) pool.addAll(Arrays.asList(PREFERRED_OPENROUTER_MODELS));
     String p = prompt == null ? "" : prompt.trim();
+    boolean freeOnly = OmniRouteEngine.isOpenRouterCreditLimited();
     String[] order;
-    if (hasMedia) {
+    if (freeOnly) {
+      order = math && !coding
+        ? new String[] { "deepseek/deepseek-r1:free", "openrouter/free", "deepseek/deepseek-chat-v3-0324:free" }
+        : new String[] { "deepseek/deepseek-chat-v3-0324:free", "openrouter/free", "deepseek/deepseek-r1:free" };
+    } else if (hasMedia) {
       order = new String[] { "openai/gpt-4.1", "anthropic/claude-sonnet-4", "google/gemini-2.5-flash", "openai/gpt-4o", "openrouter/free" };
     } else if (coding) {
-      order = new String[] { "anthropic/claude-sonnet-4", "anthropic/claude-3.7-sonnet", "deepseek/deepseek-chat-v3-0324:free", "deepseek/deepseek-chat-v3-0324", "openai/gpt-4.1", "openrouter/free" };
+      order = new String[] {
+        "anthropic/claude-sonnet-4", "openai/gpt-4.1", "deepseek/deepseek-chat-v3-0324:free",
+        "anthropic/claude-3.7-sonnet", "x-ai/grok-3", "deepseek/deepseek-chat-v3-0324", "openrouter/free"
+      };
     } else if (math) {
       order = new String[] { "deepseek/deepseek-r1:free", "deepseek/deepseek-r1", "openai/o4-mini", "anthropic/claude-sonnet-4", "openrouter/free" };
     } else if (p.length() <= 60) {
@@ -313,6 +321,20 @@ public final class GeminiAccess {
     for (String pref : order) {
       for (String avail : pool) {
         if (avail.equalsIgnoreCase(pref) && !OmniRouteEngine.isCoolingDown(PROVIDER_OPENROUTER, avail)) {
+          return avail;
+        }
+      }
+    }
+    if (freeOnly) {
+      for (String avail : pool) {
+        if (OmniRouteEngine.isOpenRouterFreeModel(avail)
+            && !(coding && OmniRouteEngine.isReasoningModel(avail))
+            && !OmniRouteEngine.isCoolingDown(PROVIDER_OPENROUTER, avail)) {
+          return avail;
+        }
+      }
+      for (String avail : pool) {
+        if (OmniRouteEngine.isOpenRouterFreeModel(avail) && !OmniRouteEngine.isCoolingDown(PROVIDER_OPENROUTER, avail)) {
           return avail;
         }
       }

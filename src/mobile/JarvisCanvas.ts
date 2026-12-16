@@ -86,6 +86,7 @@ export class JarvisCanvas {
     stopBtn?: HTMLButtonElement;
     retryBtn?: HTMLButtonElement;
     errBoxEl?: HTMLElement;
+    waitTimer?: number;
   } | null = null;
 
   constructor(dialog: HTMLDialogElement, actions: CanvasActions) {
@@ -210,6 +211,7 @@ export class JarvisCanvas {
 
   /** Opens the always-visible Live Code Writer immediately when coding or auto-fixing starts. */
   startLiveCodeStream(jobId: string, title: string, mode: string, statusMessage?: string) {
+    if (this.liveStream?.waitTimer) window.clearInterval(this.liveStream.waitTimer);
     this.liveStream = {
       jobId,
       title: title || 'Jarvis Live Studio',
@@ -223,6 +225,16 @@ export class JarvisCanvas {
       active: true,
       followTail: true,
     };
+    const timerId = window.setInterval(() => {
+      const cur = this.liveStream;
+      if (!cur || cur.jobId !== jobId || !cur.active || cur.chars > 0) {
+        window.clearInterval(timerId);
+        if (cur && cur.waitTimer === timerId) cur.waitTimer = undefined;
+        return;
+      }
+      this.refreshLiveStreamHeader();
+    }, 1000);
+    this.liveStream.waitTimer = timerId;
     this.mountLiveCodeView(true);
   }
 
@@ -248,11 +260,19 @@ export class JarvisCanvas {
   appendLiveCodeChunk(jobId: string, delta: string, lines: number, chars: number) {
     const s = this.liveStream;
     if (!s || s.jobId !== jobId) return;
+    if (s.waitTimer) {
+      window.clearInterval(s.waitTimer);
+      s.waitTimer = undefined;
+    }
     if (delta) s.code += delta;
     s.lines = lines || s.code.split('\n').length;
     s.chars = chars || s.code.length;
     if (s.codeEl) {
-      s.codeEl.textContent = s.code;
+      if (delta && s.codeEl.textContent !== undefined) {
+        s.codeEl.append(document.createTextNode(delta));
+      } else {
+        s.codeEl.textContent = s.code;
+      }
       if (s.followTail && s.preEl) {
         s.preEl.scrollTop = s.preEl.scrollHeight;
       }
@@ -262,6 +282,10 @@ export class JarvisCanvas {
 
   finishLiveCodeStream(jobId: string, title: string, content: string, previewUrl: string, mode: string) {
     const s = this.liveStream;
+    if (s && s.waitTimer) {
+      window.clearInterval(s.waitTimer);
+      s.waitTimer = undefined;
+    }
     if (s && s.jobId === jobId) {
       s.active = false;
       s.code = content;
@@ -280,6 +304,10 @@ export class JarvisCanvas {
   failLiveCodeStream(jobId: string, message: string) {
     const s = this.liveStream;
     if (!s || s.jobId !== jobId) return;
+    if (s.waitTimer) {
+      window.clearInterval(s.waitTimer);
+      s.waitTimer = undefined;
+    }
     s.active = false;
     s.stage = 'error';
     s.message = message || 'Coding stopped due to an error.';
@@ -296,6 +324,10 @@ export class JarvisCanvas {
   cancelLiveCodeStream(jobId: string, message?: string) {
     const s = this.liveStream;
     if (!s || (jobId && s.jobId !== jobId)) return;
+    if (s.waitTimer) {
+      window.clearInterval(s.waitTimer);
+      s.waitTimer = undefined;
+    }
     s.active = false;
     s.stage = 'stopped';
     s.message = message || 'Live coding stopped.';
@@ -323,7 +355,9 @@ export class JarvisCanvas {
       s.stagePillEl.className = `live-stage-pill stage-${s.stage}`;
     }
     if (s.metaEl) {
-      s.metaEl.textContent = `HTML5 · ${s.lines} lines · ${(s.chars / 1024).toFixed(1)} KB · ${speed} ch/s`;
+      s.metaEl.textContent = s.chars === 0 && s.active
+        ? `HTML5 · waiting for stream (${Math.floor(elapsedSec)}s)…`
+        : `HTML5 · ${s.lines} lines · ${(s.chars / 1024).toFixed(1)} KB · ${speed} ch/s`;
     }
   }
 

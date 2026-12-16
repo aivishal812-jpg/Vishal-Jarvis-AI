@@ -230,7 +230,9 @@ final class DualBrainRouter {
       candidates.add(preferred);
     }
     candidates = OmniRouteEngine.orderAvailableCandidates(secProvider, candidates);
-    int safeMaxTokens = Math.max(512, Math.min(4096, maxTokens));
+    int safeMaxTokens = (GeminiAccess.PROVIDER_GITHUB.equals(secProvider) || GeminiAccess.PROVIDER_GROQ.equals(secProvider))
+      ? Math.max(512, Math.min(4096, maxTokens))
+      : Math.max(512, Math.min(12000, maxTokens));
     String safeSys = trimForGithubFreeTier(systemPrompt, 4200);
     String safeUser = trimForGithubFreeTier(userPrompt, 12000);
     if (JarvisPrefs.omniCompression(context)) {
@@ -239,10 +241,17 @@ final class DualBrainRouter {
       OmniRouteEngine.recordTokensSaved(context, compressed.estimatedTokensSaved);
     }
     Exception lastErr = null;
-    for (String model : candidates) {
+    for (int idx = 0; idx < candidates.size(); idx++) {
+      String model = candidates.get(idx);
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+      if (GeminiAccess.PROVIDER_OPENROUTER.equals(secProvider)
+          && OmniRouteEngine.isOpenRouterCreditLimited()
+          && !OmniRouteEngine.isOpenRouterFreeModel(model)) {
+        continue;
+      }
       if (observer != null) {
-        observer.onStatus("writing", GeminiAccess.shortModelLabel(secProvider, model) + " streaming live…");
+        observer.onStatus(idx == 0 ? "writing" : "failover",
+          (idx == 0 ? "" : "Switching to ") + GeminiAccess.shortModelLabel(secProvider, model) + (idx == 0 ? " streaming live…" : "…"));
       }
       try {
         String streamed = CodeArchitectEngine.callOpenAiStreamOnce(
@@ -269,6 +278,9 @@ final class DualBrainRouter {
         OmniRouteEngine.recordFailure(secProvider, model, f.status);
         boolean creditErr = f.status == 402 || "INSUFFICIENT_CREDITS".equals(f.code)
           || (GeminiAccess.PROVIDER_OPENROUTER.equals(secProvider) && f.status == 403);
+        if (creditErr && GeminiAccess.PROVIDER_OPENROUTER.equals(secProvider)) {
+          OmniRouteEngine.markOpenRouterCreditLimited();
+        }
         if ((f.status == 401 || f.status == 403) && !creditErr) {
           throw f;
         }
@@ -398,9 +410,14 @@ final class DualBrainRouter {
       effectiveModel = GeminiAccess.pickBestOpenAiModel(tokenProv, "", java.util.Collections.emptyList());
     }
     boolean isReasoning = OmniRouteEngine.isReasoningModel(effectiveModel);
-    String boundedSys = trimForGithubFreeTier(buildCompactChatSystemPrompt(systemPrompt), isReasoning ? 1600 : 3600);
-    String boundedUser = trimForGithubFreeTier(userPrompt == null ? "" : userPrompt, isReasoning ? 3200 : 8000);
-    int boundedMaxTokens = Math.max(256, Math.min(isReasoning ? 1536 : 3072, maxTokens));
+    boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(tokenProv);
+    boolean isCompactProvider = isGithub || isGroq;
+    String boundedSys = isCompactProvider
+      ? trimForGithubFreeTier(buildCompactChatSystemPrompt(systemPrompt), isReasoning ? 1600 : 3600)
+      : trimForGithubFreeTier(systemPrompt, 6000);
+    String boundedUser = trimForGithubFreeTier(userPrompt == null ? "" : userPrompt, isCompactProvider ? (isReasoning ? 3200 : 8000) : 16000);
+    int cap = isCompactProvider ? (isReasoning ? 1536 : 3072) : 8192;
+    int boundedMaxTokens = Math.max(256, Math.min(cap, maxTokens));
     JSONArray messages = new JSONArray()
       .put(new JSONObject().put("role", "system").put("content", boundedSys))
       .put(new JSONObject().put("role", "user").put("content", boundedUser));

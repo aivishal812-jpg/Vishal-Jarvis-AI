@@ -405,7 +405,7 @@ final class AiAgent {
     }
     if (coding) {
       if (compactProvider) {
-        instruction += "\n## Senior Software Architect Mode\nWrite complete, runnable, production-quality code with zero placeholders or TODOs. For interactive HTML/3D/Python/diagrams, call mobile_action(action='open_canvas', kind='html'|'python'|'diagram'|'math', title=..., text=<complete code>).";
+        instruction += "\n## Senior Software Architect Mode\nFor websites, web apps, or 2D/3D HTML games, immediately call mobile_action(action='open_canvas', kind='html', title=<Clear App/Game Name>, query=<Detailed English feature & design spec>) so Live Code Writer builds and previews it in real time! For Python/diagrams/math, call open_canvas(kind='python'|'diagram'|'math', title=..., text=<complete code>). Zero TODOs.";
       } else {
         instruction += "\n## Principal Full-Stack Software Architect, Systems Engineer & UI/UX Craftsperson Mode (7-Branch Engineering Mind Map)\n"
           + "For EVERY app, website, dashboard, tool, game, or script, strictly execute ALL 7 branches with ZERO shortcuts:\n"
@@ -417,7 +417,7 @@ final class AiAgent {
           + "- BRANCH 6 (Security & Privacy Hygiene): STRICT XSS PREVENTION — NEVER inject untrusted or user-typed strings into `innerHTML`; build DOM nodes with `createElement`/`textContent` or strict HTML escaping. NEVER hardcode private API keys (use a masked local settings input if needed).\n"
           + "- BRANCH 7 (Mandatory Pre-Output Self-Audit): Mentally trace load -> primary action -> edge cases -> reload persistence; audit every HTML `id`/selector against JS `getElementById`/`querySelector`; verify zero syntax/bracket/tag/import errors and clean `resize` handling; deliver complete runnable code plus a concise 2–3 line usage summary.\n"
           + "## Jarvis Studio Execution Engines\n"
-          + "1. WEBSITES, WEB APPS, DASHBOARDS, 2D/3D GAMES & MUSIC SYNTHS -> ALWAYS call mobile_action(action='open_canvas', kind='html', title=<App/Game Name>, text=<complete single-file HTML5 document>) so it runs LIVE in Jarvis Canvas Studio!\n"
+          + "1. WEBSITES, WEB APPS, DASHBOARDS, 2D/3D GAMES & MUSIC SYNTHS -> Immediately call mobile_action(action='open_canvas', kind='html', title=<App/Game Name>, query=<Rich detailed engineering specification>) to launch the fast Live Code Writer stream (or pass complete HTML in `text`).\n"
           + "2. REALISTIC 60 FPS HIGH-GRAPHICS 3D + PHYSICS + WORLD TASTE GAMES (Offline Three.js r180 AAA + WorldTaste + Rapier3D!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-three.js\"></script>` (pre-bundles `window.THREE`, `THREE.WorldTaste`, `THREE.OrbitControls`, `THREE.GLTFLoader`, `THREE.DRACOLoader`, `THREE.RGBELoader`, `THREE.RoomEnvironment`, `THREE.Sky`, `THREE.Water`, `THREE.EffectComposer`, `THREE.RenderPass`, `THREE.UnrealBloomPass`, `THREE.OutputPass`) and optionally `<script src=\"https://appassets.androidplatform.net/assets/canvas-rapier.js\"></script>`. Use the **3-Step World-Taste Pipeline** instead of flat plastic planes: (1) Declare an art direction from `THREE.WorldTaste.ART_DIRECTIONS` (20 moods: `golden-hour-valley`, `alpine-dawn`, `mediterranean-noon`, `pacific-mist`, `kyoto-moss-rain`, `nordic-fjord`, `mojave-canyon`, `sahara-dusk`, `monsoon-twilight`, `neon-rain-tokyo`, `noir-rain-alley`, `arctic-aurora`, `emerald-jungle`, `highland-heather`, `venetian-canal`, `santorini-cliff`, `volcanic-obsidian`, `autumn-birch`, `lunar-crater`, `bioluminescent-cove`) + `{ realism, density, life }` dials; (2) Apply `THREE.WorldTaste.applyArtDirection(scene, renderer, presetId, dials)` + `createTerrain` (`heightAt`) + `createWater` + `createFoliage` (instanced grass/trees/rocks) + `createCameraDirector`; (3) Verify with `THREE.WorldTaste.validateSceneHealth(scene, renderer, camera)`.\n"
           + "3. 2D RIGID-BODY PHYSICS GAMES (Offline `window.JarvisPhysics`!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-physics.js\"></script>`.\n"
           + "4. INTERACTIVE MUSIC SYNTH & BEAT MAKERS (Offline Tone.js!): Include `<script src=\"https://appassets.androidplatform.net/assets/canvas-tone.js\"></script>` (`window.Tone`, `await Tone.start()` on first user tap).\n"
@@ -645,6 +645,14 @@ final class AiAgent {
       if (received.calls.length() == 0) {
         String answer = visible.toString().trim();
         if (answer.isEmpty()) throw new GeminiAccess.Failure("EMPTY_RESPONSE", 200, "The provider returned no text reply. Try again.");
+        AiTaskStore.Task curGeminiTask = store.find(taskId);
+        if (!recovery && coding && (curGeminiTask == null || !curGeminiTask.toolStarted)) {
+          String lowAns = answer.toLowerCase(Locale.ROOT);
+          if (lowAns.contains("<!doctype html") || lowAns.contains("<html")) {
+            String promoted = promoteRawHtmlReply(task, answer);
+            if (promoted != null) return promoted;
+          }
+        }
         if (recovery) answer = "A previous attempt may have started a phone action before it was interrupted; I did not repeat it. Please check the action.\n\n" + answer;
         if (research) {
           if (sources.isEmpty()) answer += "\n\nNo web sources were returned by the model. Verify time-sensitive details independently.";
@@ -883,6 +891,14 @@ final class AiAgent {
       if (received.calls.length() == 0) {
         String answer = stripReasoningTags(visible.toString());
         if (answer.isEmpty()) throw new GeminiAccess.Failure("EMPTY_RESPONSE", 200, "The provider returned no text reply. Try again.");
+        AiTaskStore.Task curOpenAiTask = store.find(taskId);
+        if (!recovery && coding && (curOpenAiTask == null || !curOpenAiTask.toolStarted)) {
+          String lowAns = answer.toLowerCase(Locale.ROOT);
+          if (lowAns.contains("<!doctype html") || lowAns.contains("<html")) {
+            String promoted = promoteRawHtmlReply(task, answer);
+            if (promoted != null) return promoted;
+          }
+        }
         if (recovery) answer = "A previous attempt may have started a phone action before it was interrupted; I did not repeat it. Please check the action.\n\n" + answer;
         return answer;
       }
@@ -1075,7 +1091,7 @@ final class AiAgent {
         String rawArgs = argBuilders.containsKey(idx) ? argBuilders.get(idx).toString() : "{}";
         JSONObject parsedArgs;
         try { parsedArgs = new JSONObject(rawArgs.isEmpty() ? "{}" : rawArgs); }
-        catch (JSONException ignored) { parsedArgs = new JSONObject(); }
+        catch (JSONException ignored) { parsedArgs = salvageTruncatedToolArgs(rawArgs); }
         round.calls.put(json(
           "id", callIds.getOrDefault(idx, "call_" + idx),
           "name", name,
@@ -1085,6 +1101,62 @@ final class AiAgent {
       }
       return round;
     } finally { if (connection != null) connection.disconnect(); listener.connection(null); }
+  }
+
+  /** Recovers partial `open_canvas` fields if a model hit max_tokens while writing JSON tool arguments. */
+  static JSONObject salvageTruncatedToolArgs(String rawArgs) {
+    JSONObject out = new JSONObject();
+    if (rawArgs == null || rawArgs.trim().isEmpty()) return out;
+    String[] keys = { "action", "kind", "title", "query", "language", "text", "content" };
+    for (String k : keys) {
+      Matcher m = Pattern.compile("(?is)\"" + Pattern.quote(k) + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)").matcher(rawArgs);
+      if (m.find()) {
+        String rawVal = m.group(1);
+        try {
+          String unescaped = new JSONObject("{\"v\":\"" + rawVal + "\"}").optString("v", rawVal);
+          out.put(k, unescaped);
+        } catch (JSONException ignored) {
+          try {
+            out.put(k, rawVal.replace("\\n", "\n").replace("\\\"", "\""));
+          } catch (JSONException ignoredInner) { }
+        }
+      }
+    }
+    return out;
+  }
+
+  private String promoteRawHtmlReply(AiTaskStore.Task task, String answer) {
+    String extracted = CodeArchitectEngine.extractHtmlDocument(answer);
+    if (extracted.isEmpty() || !extracted.toLowerCase(Locale.ROOT).contains("<")) return null;
+    String derivedTitle = CodeArchitectEngine.deriveTitle(task.prompt, "");
+    boolean bn = task.prompt != null && task.prompt.matches("(?s).*[\u0980-\u09FF].*");
+    String auditErr = CodeValidator.auditForRequest(task.prompt, extracted);
+    if (auditErr.isEmpty()) {
+      JSONObject canvasArgs = json(
+        "action", "open_canvas",
+        "kind", "html",
+        "title", derivedTitle,
+        "text", extracted,
+        "preBuilt", true
+      );
+      listener.event(json("type", "tool-call", "id", taskId, "name", MobileTools.ACTION, "args", canvasArgs));
+      store.markToolStarted(taskId);
+      JSONObject toolResult = listener.tool(MobileTools.ACTION, canvasArgs);
+      if (toolResult != null && "canvas_opened".equals(toolResult.optString("status"))) {
+        listener.event(json("type", "tool-result", "id", taskId, "name", MobileTools.ACTION, "result", toolResult));
+        return bn
+          ? "“" + derivedTitle + "” সম্পূর্ণ তৈরি করে Jarvis Canvas-এ খুলে দিয়েছি!"
+          : "Built and opened \"" + derivedTitle + "\" live in Jarvis Canvas!";
+      }
+    }
+    CodingLauncher launcher = codingLauncher;
+    if (launcher != null) {
+      launcher.start(derivedTitle, task.prompt, extracted, "build");
+      return bn
+        ? "ঠিক আছে, “" + derivedTitle + "”-এর লাইভ কোড লেখা শুরু করে দিয়েছি — স্ক্রিনে প্রতিটা লাইন দেখতে পাবে!"
+        : "Started Live Code Writer for \"" + derivedTitle + "\" right on screen!";
+    }
+    return null;
   }
 
   private void parseOpenAiChunk(String provider, String payload, Round round, Map<Integer, String> callIds,

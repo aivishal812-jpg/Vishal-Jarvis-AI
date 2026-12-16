@@ -1406,7 +1406,47 @@ public class AiAgentTest {
     assertEquals("openrouter/free", reorderedAfter402.get(0));
     assertEquals("anthropic/claude-sonnet-4", reorderedAfter402.get(2));
     assertFalse(OmniRouteEngine.isCoolingDown(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", creditNow + 601_000L));
+    assertTrue("402 on OpenRouter must enable free-only credit protection",
+      OmniRouteEngine.isOpenRouterCreditLimited(creditNow + 10_000L));
+    OmniRouteEngine.markOpenRouterCreditLimited();
+    String pickedAfter402 = GeminiAccess.pickSmartOpenRouterModel(
+      "Build a snake game",
+      java.util.Arrays.asList("anthropic/claude-sonnet-4", "x-ai/grok-3", "deepseek/deepseek-chat-v3-0324:free", "openrouter/free"),
+      true, false, false
+    );
+    assertEquals("deepseek/deepseek-chat-v3-0324:free", pickedAfter402);
     OmniRouteEngine.clearCooldowns();
+
+    // 10. Live Code Writer streaming <think> split-tag filter, reasoning_content detection, intent routing & JSON salvage
+    CodeArchitectEngine.ThinkTagFilter filter = new CodeArchitectEngine.ThinkTagFilter();
+    StringBuilder streamedHtml = new StringBuilder();
+    streamedHtml.append(filter.feed("<thi"));
+    streamedHtml.append(filter.feed("nk>planning the layout"));
+    assertTrue(filter.isInsideThink());
+    streamedHtml.append(filter.feed(" cleanly</th"));
+    streamedHtml.append(filter.feed("ink><!doctype html><html><body>OK</body></html>"));
+    assertFalse(filter.isInsideThink());
+    streamedHtml.append(filter.flush());
+    assertEquals("<!doctype html><html><body>OK</body></html>", streamedHtml.toString());
+
+    org.json.JSONObject reasonChunk = new org.json.JSONObject("{\"choices\":[{\"delta\":{\"reasoning_content\":\"Planning 3D scene\",\"content\":\"\"}}]}");
+    CodeArchitectEngine.OpenAiDelta reasonDelta = CodeArchitectEngine.extractOpenAiDelta(reasonChunk);
+    assertTrue(reasonDelta.hasReasoning);
+    assertEquals("", reasonDelta.content);
+
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("Build a cricket game with live score"));
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("ekta snake game banao"));
+    assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("একটা ক্যালকুলেটর বানাও"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("today's live score"));
+    assertFalse(CodeArchitectEngine.isInteractiveHtmlBuildRequest("open YouTube"));
+
+    org.json.JSONObject salvagedCanvas = AiAgent.salvageTruncatedToolArgs(
+      "{\"action\":\"open_canvas\",\"kind\":\"html\",\"title\":\"Neon Racer\",\"query\":\"3D car racing game with nitro"
+    );
+    assertEquals("open_canvas", salvagedCanvas.optString("action"));
+    assertEquals("html", salvagedCanvas.optString("kind"));
+    assertEquals("Neon Racer", salvagedCanvas.optString("title"));
+    assertTrue(salvagedCanvas.optString("query").contains("3D car racing"));
   }
 
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {

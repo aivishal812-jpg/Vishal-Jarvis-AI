@@ -34,11 +34,11 @@ final class CodeArchitectEngine {
   }
 
   private static final Pattern NON_HTML_CODING = Pattern.compile(
-    "(?iu)(\\b(python|pyodide|java\\b|kotlin|c\\+\\+|cpp|csharp|sql|mermaid|flowchart|sequence\\s*diagram|katex|latex|whatsapp|telegram|sms|email|gmail|send\\s+(?:it|this|code)|explain\\s+(?:how|what)|what\\s+is|who\\s+is|when\\s+is|where\\s+is|how\\s+much|how\\s+many|score|live\\s+score|match|news|headline|open|launch|install|download|uninstall|play\\s+on|call|dial|message|search)\\b|পাইথন|ডায়াগ্রাম|ডায়াগ্রাম|ফ্লোচার্ট|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|মেসেজ|পাঠাও|বোঝাও|খোলো|খুলে\\s*দাও|ওপেন\\s*করো|ইনস্টল|ইন্সটল|ডাউনলোড|স্কোর|ম্যাচ|খবর|লাইভ|কত|কী|কি\\s*হয়েছে|কে\\s*জিতেছে|বাজাও|চালাও|কল\\s*করো|ফোন\\s*করো)");
+    "(?iu)(\\b(python|pyodide|java\\b|kotlin|c\\+\\+|cpp|csharp|sql|mermaid|flowchart|sequence\\s*diagram|katex|latex|whatsapp|telegram|sms|email|gmail|send\\s+(?:it|this|code)|explain\\s+(?:how|what)|what\\s+is|who\\s+is|when\\s+is|where\\s+is|how\\s+much|how\\s+many|today'?s\\s+(?:live\\s+)?score|headline|install|download|uninstall|play\\s+on|call|dial|message)\\b|পাইথন|ডায়াগ্রাম|ডায়াগ্রাম|ফ্লোচার্ট|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|মেসেজ|পাঠাও|বোঝাও|ইনস্টল|ইন্সটল|ডাউনলোড|আজকের\\s*(?:লাইভ\\s*)?স্কোর|স্কোর\\s*কত|কি\\s*হয়েছে|কে\\s*জিতেছে|কল\\s*করো|ফোন\\s*করো)");
   private static final Pattern HTML_BUILD_INTENT = Pattern.compile(
-    "(?iu)(\\b(game|racing|racer|car\\s+game|bike\\s+game|fighter\\s+jet|mario|platformer|runner|shooter|snake|cricket|football|chess|ludo|tetris|flappy|arcade|website|web\\s*app|webpage|landing\\s*page|portfolio|dashboard|tracker|planner|calculator\\s+app|todo\\s+app|notes\\s+app|synth|synthesizer|beat\\s*maker|3d\\s+model|360\\s*(?:deg|°)?\\s*(?:studio|viewer|inspect)|inspection\\s+studio|hypercar|sports\\s*car|modify\\s+my\\s+existing\\s+canvas|fix\\s+the\\s+runtime\\s+javascript\\s+error|principal\\s+full-stack\\s+software\\s+architect)\\b|গেম|রেসিং|গাড়ির\\s*গেম|কার\\s*গেম|ওয়েবসাইট|ওয়েবসাইট|ওয়েব\\s*অ্যাপ|ওয়েব\\s*অ্যাপ|ড্যাশবোর্ড|ট্র্যাকার|প্ল্যানার|থ্রিডি\\s*মডেল|৩ডি\\s*মডেল|থ্রিডি\\s*গেম|৩ডি\\s*গেম|সিন্থ|বিট\\s*মেকার|गेम|वेबसाइट|डैशबोर्ड)");
+    "(?iu)(\\b(game|games|racing|racer|car\\s+game|bike\\s+game|fighter\\s+jet|mario|platformer|runner|shooter|snake|cricket|football|chess|ludo|tetris|flappy|arcade|puzzle|pong|breakout|sudoku|2048|tic\\s*tac\\s*toe|website|web\\s*app|web\\s*page|webpage|landing\\s*page|portfolio|dashboard|tracker|planner|calculator|todo|to-do|clock|stopwatch|timer|weather\\s+app|notes\\s+app|quiz\\s+app|music\\s+player|synth|synthesizer|beat\\s*maker|3d\\s+model|360\\s*(?:deg|°)?\\s*(?:studio|viewer|inspect)|inspection\\s+studio|hypercar|sports\\s*car|html5?|ui\\s+design|modify\\s+my\\s+existing\\s+canvas|fix\\s+the\\s+runtime\\s+javascript\\s+error|principal\\s+full-stack\\s+software\\s+architect)\\b|গেম|গেমস|রেসিং|গাড়ির\\s*গেম|কার\\s*গেম|ওয়েবসাইট|ওয়েবসাইট|ওয়েবপেজ|ওয়েবপেজ|ওয়েব\\s*অ্যাপ|ওয়েব\\s*অ্যাপ|ড্যাশবোর্ড|ট্র্যাকার|প্ল্যানার|ক্যালকুলেটর|পোর্টফোলিও|থ্রিডি\\s*মডেল|৩ডি\\s*মডেল|থ্রিডি\\s*গেম|৩ডি\\s*গেম|সিন্থ|বিট\\s*মেকার|गेम|वेबसाइट|डैशबोर्ड)");
   private static final Pattern MAKE_VERB = Pattern.compile(
-    "(?iu)(\\b(build|create|make|generate|design|develop|code|write|modify|fix|upgrade|improve)\\b|বানাও|বানিয়ে|বানিয়ে|তৈরি|বানাতে|বানা|লিখে\\s*দাও|আপগ্রেড|ঠিক\\s*করো|बनाओ|बनाइए)");
+    "(?iu)(\\b(build|create|make|generate|design|develop|code|write|modify|fix|upgrade|improve|add|banao|baniye|toiri|koro|kor|banate|dao)\\b|বানাও|বানিয়ে|বানিয়ে|তৈরি|বানাতে|বানা|করো|দাও|লিখে\\s*দাও|করে\\s*দাও|আপগ্রেড|ঠিক\\s*করো|बनाओ|बनाइए)");
 
   private static final Pattern CODE_FENCE_HTML = Pattern.compile("(?is)```(?:html|htm)?\\s*(.*?)```");
 
@@ -118,15 +118,15 @@ final class CodeArchitectEngine {
       prefs.edit().putString("model", model).apply();
     }
     String provider = GeminiAccess.detectProvider(key, model, customEndpoint);
+    List<OmniRouteEngine.RouteTarget> autoPlan = OmniRouteEngine.buildLiveAutoPlan(
+      userSpec, true, false, false,
+      primaryKey, customEndpoint, JarvisPrefs.geminiDiscoveredModels(app),
+      openRouterKey, JarvisPrefs.openrouterDiscoveredModels(app),
+      githubKey, JarvisPrefs.githubDiscoveredModels(app)
+    );
     if (JarvisPrefs.SLOT_AUTO.equals(activeSlot)) {
-      List<OmniRouteEngine.RouteTarget> plan = OmniRouteEngine.buildLiveAutoPlan(
-        userSpec, true, false, false,
-        primaryKey, customEndpoint, JarvisPrefs.geminiDiscoveredModels(app),
-        openRouterKey, JarvisPrefs.openrouterDiscoveredModels(app),
-        githubKey, JarvisPrefs.githubDiscoveredModels(app)
-      );
-      if (!plan.isEmpty()) {
-        OmniRouteEngine.RouteTarget best = plan.get(0);
+      if (!autoPlan.isEmpty()) {
+        OmniRouteEngine.RouteTarget best = autoPlan.get(0);
         key = best.apiKey;
         provider = best.provider;
         model = best.model;
@@ -146,6 +146,13 @@ final class CodeArchitectEngine {
         key = githubKey;
         provider = secProv;
         preferGithubSlot = false;
+      } else {
+        key = githubKey;
+        provider = GeminiAccess.PROVIDER_GITHUB;
+        String savedSec = JarvisPrefs.dualBrainModel(app);
+        model = (JarvisPrefs.githubAutoSwitch(app) || !GeminiAccess.isProviderModelMatch(provider, savedSec))
+          ? GeminiAccess.pickSmartGithubModel(userSpec, true, false, false, true)
+          : savedSec;
       }
     } else if (!key.isEmpty()) {
       if (GeminiAccess.PROVIDER_GEMINI.equals(provider) && JarvisPrefs.geminiAutoSwitch(app)) {
@@ -212,53 +219,64 @@ final class CodeArchitectEngine {
     }
     userMsg.append("\nReturn ONLY the complete raw HTML starting with <!doctype html> and ending with </html>. No markdown fences or prose.");
 
+    String initialLabel = GeminiAccess.shortModelLabel(provider, model);
     if (observer != null) {
       observer.onStatus(isFix ? "fixing" : "writing",
-        isFix ? "Surgical Auto-Fix streaming live…" : (isModify ? "Applying live AI upgrade…" : "Writing live code…"));
+        (isFix ? "Surgical Auto-Fix" : (isModify ? "Applying AI upgrade" : "Connecting")) + " · " + initialLabel + "…");
     }
 
     String raw = "";
-    boolean usedSecondaryAsPrimary = false;
+    boolean usedSecondaryAsPrimary = preferGithubSlot;
     Exception lastFailure = null;
     int fastThinkingBudget = isFix ? 512 : 1024;
-    if (preferGithubSlot || key.isEmpty()) {
-      try {
-        raw = DualBrainRouter.callSecondaryBrainStream(app, systemPrompt, userMsg.toString(), 4096, conn, cancel, connSink, observer);
-        usedSecondaryAsPrimary = true;
-      } catch (Exception ghErr) {
-        if (ghErr instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw ghErr;
-        lastFailure = ghErr;
-        if (!key.isEmpty() && JarvisPrefs.dualBrainFailover(app)) {
-          if (observer != null) observer.onStatus("failover", "GitHub slot busy — switching to Gemini live stream…");
-          raw = generateRawStream(provider, key, model, systemPrompt, userMsg.toString(), fastThinkingBudget, conn, cancel, connSink, app, observer);
-        } else {
-          throw ghErr;
+    boolean allowCrossFailover = JarvisPrefs.dualBrainFailover(app) || JarvisPrefs.SLOT_AUTO.equals(activeSlot);
+
+    // Execute primary chosen gateway first, then cascade across remaining unique gateways (Gemini <-> OpenRouter <-> GitHub) cleanly.
+    List<OmniRouteEngine.RouteTarget> gateways = new java.util.ArrayList<>();
+    java.util.HashSet<String> seenGateways = new java.util.HashSet<>();
+    if (!key.isEmpty()) {
+      seenGateways.add(provider + "|" + key);
+      gateways.add(new OmniRouteEngine.RouteTarget(activeSlot, provider, key, model));
+    }
+    if (allowCrossFailover) {
+      for (OmniRouteEngine.RouteTarget t : autoPlan) {
+        if (t.apiKey.isEmpty() || t.model.isEmpty()) continue;
+        String gk = t.provider + "|" + t.apiKey;
+        if (seenGateways.add(gk)) {
+          gateways.add(t);
         }
       }
-    } else {
-      try {
-        raw = generateRawStream(provider, key, model, systemPrompt, userMsg.toString(), fastThinkingBudget, conn, cancel, connSink, app, observer);
-        String probe = extractHtmlDocument(raw);
-        if (probe.isEmpty() || !probe.toLowerCase(Locale.ROOT).contains("<")) {
-          throw new GeminiAccess.Failure("EMPTY_HTML_STREAM", 502, "Primary model returned empty HTML.");
-        }
-      } catch (Exception primaryErr) {
-        if (primaryErr instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw primaryErr;
-        lastFailure = primaryErr;
-        if (hasGhBrain && JarvisPrefs.dualBrainFailover(app)) {
-          if (observer != null) observer.onStatus("failover", "Primary busy — switching to GitHub Models live stream…");
-          try {
-            raw = DualBrainRouter.callSecondaryBrainStream(app, systemPrompt, userMsg.toString(), 4096, conn, cancel, connSink, observer);
-            usedSecondaryAsPrimary = true;
-          } catch (Exception secondaryErr) {
-            if (secondaryErr instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw secondaryErr;
-            lastFailure = secondaryErr;
-            throw secondaryErr;
-          }
-        } else {
-          throw primaryErr;
-        }
+    }
+
+    for (int gIdx = 0; gIdx < gateways.size(); gIdx++) {
+      if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+      OmniRouteEngine.RouteTarget gw = gateways.get(gIdx);
+      if (gIdx > 0 && observer != null) {
+        observer.onStatus("failover", "Switching gateway → " + GeminiAccess.shortModelLabel(gw.provider, gw.model) + "…");
       }
+      try {
+        String candidateRaw = generateRawStream(
+          gw.provider, gw.apiKey, gw.model, systemPrompt, userMsg.toString(),
+          fastThinkingBudget, conn, cancel, connSink, app, observer);
+        String probe = extractHtmlDocument(candidateRaw);
+        if (!probe.isEmpty() && probe.toLowerCase(Locale.ROOT).contains("<")) {
+          raw = candidateRaw;
+          provider = gw.provider;
+          key = gw.apiKey;
+          model = gw.model;
+          usedSecondaryAsPrimary = GeminiAccess.PROVIDER_GITHUB.equals(gw.provider);
+          break;
+        }
+        lastFailure = new GeminiAccess.Failure("EMPTY_HTML_STREAM", 502,
+          GeminiAccess.shortModelLabel(gw.provider, gw.model) + " returned empty HTML.");
+      } catch (Exception err) {
+        if (err instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw err;
+        lastFailure = err;
+      }
+    }
+    if (raw.isEmpty()) {
+      if (lastFailure != null) throw lastFailure;
+      throw new GeminiAccess.Failure("EMPTY_HTML", 502, "Could not generate HTML from any configured model.");
     }
 
     if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
@@ -567,21 +585,119 @@ final class CodeArchitectEngine {
     return sb.toString();
   }
 
-  /** Extracts text from an OpenAI-compatible SSE delta or full non-SSE chat completion object. */
-  static String extractOpenAiChunkText(JSONObject parsed) {
-    if (parsed == null) return "";
+  static final class OpenAiDelta {
+    final String content;
+    final boolean hasReasoning;
+    OpenAiDelta(String content, boolean hasReasoning) {
+      this.content = content == null ? "" : content;
+      this.hasReasoning = hasReasoning;
+    }
+  }
+
+  /**
+   * Stateful streaming filter that strips `<think>...</think>` blocks safely even when opening or
+   * closing tags are split across consecutive SSE token chunks.
+   */
+  static final class ThinkTagFilter {
+    private static final String OPEN_TAG = "<think>";
+    private static final String CLOSE_TAG = "</think>";
+    private final StringBuilder pending = new StringBuilder();
+    private boolean insideThink = false;
+    private boolean sawThink = false;
+
+    boolean isInsideThink() {
+      return insideThink;
+    }
+
+    boolean sawThink() {
+      return sawThink;
+    }
+
+    String feed(String chunk) {
+      if (chunk == null || chunk.isEmpty()) return "";
+      pending.append(chunk);
+      StringBuilder out = new StringBuilder();
+      while (pending.length() > 0) {
+        String s = pending.toString();
+        String low = s.toLowerCase(Locale.ROOT);
+        if (insideThink) {
+          int end = low.indexOf(CLOSE_TAG);
+          if (end >= 0) {
+            pending.delete(0, end + CLOSE_TAG.length());
+            insideThink = false;
+          } else {
+            int keep = partialSuffixLen(low, CLOSE_TAG);
+            if (pending.length() > keep) pending.delete(0, pending.length() - keep);
+            break;
+          }
+        } else {
+          int start = low.indexOf(OPEN_TAG);
+          if (start >= 0) {
+            if (start > 0) out.append(s, 0, start);
+            pending.delete(0, start + OPEN_TAG.length());
+            insideThink = true;
+            sawThink = true;
+          } else {
+            int keep = partialSuffixLen(low, OPEN_TAG);
+            int emitLen = pending.length() - keep;
+            if (emitLen > 0) {
+              out.append(s, 0, emitLen);
+              pending.delete(0, emitLen);
+            }
+            break;
+          }
+        }
+      }
+      return out.toString();
+    }
+
+    String flush() {
+      if (insideThink || pending.length() == 0) {
+        pending.setLength(0);
+        return "";
+      }
+      String rem = pending.toString();
+      pending.setLength(0);
+      return rem;
+    }
+
+    private static int partialSuffixLen(String text, String tag) {
+      int maxCheck = Math.min(text.length(), tag.length() - 1);
+      for (int len = maxCheck; len > 0; len--) {
+        if (text.regionMatches(text.length() - len, tag, 0, len)) {
+          return len;
+        }
+      }
+      return 0;
+    }
+  }
+
+  /** Extracts both visible content and reasoning presence from an OpenAI-compatible SSE/non-SSE JSON object. */
+  static OpenAiDelta extractOpenAiDelta(JSONObject parsed) {
+    if (parsed == null) return new OpenAiDelta("", false);
     JSONArray choices = parsed.optJSONArray("choices");
     JSONObject choice = choices == null ? null : choices.optJSONObject(0);
-    if (choice == null) return "";
+    if (choice == null) return new OpenAiDelta("", false);
     JSONObject delta = choice.optJSONObject("delta");
     if (delta != null) {
-      return safeJsonString(delta, "content");
+      String content = safeJsonString(delta, "content");
+      boolean reasoning = !safeJsonString(delta, "reasoning_content").isEmpty()
+        || !safeJsonString(delta, "reasoning").isEmpty();
+      return new OpenAiDelta(content, reasoning);
     }
     JSONObject msg = choice.optJSONObject("message");
     if (msg != null) {
-      return safeJsonString(msg, "content");
+      String content = safeJsonString(msg, "content");
+      boolean reasoning = !safeJsonString(msg, "reasoning_content").isEmpty()
+        || !safeJsonString(msg, "reasoning").isEmpty();
+      return new OpenAiDelta(content, reasoning);
     }
-    return "";
+    return new OpenAiDelta("", false);
+  }
+
+  /** Extracts text from an OpenAI-compatible SSE delta or full non-SSE chat completion object. */
+  static String extractOpenAiChunkText(JSONObject parsed) {
+    return extractOpenAiDelta(parsed).content;
   }
 
   private static String callGeminiStreamOnce(String key, String model, String systemPrompt, String userPrompt,
@@ -683,6 +799,7 @@ final class CodeArchitectEngine {
       AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+    boolean isOpenRouter = GeminiAccess.PROVIDER_OPENROUTER.equals(provider);
     boolean compactProvider = isGroq || isGithub;
     String resolvedEndpoint = OmniRouteEngine.resolveEndpoint(app, provider);
     List<String> candidates = new java.util.ArrayList<>();
@@ -699,8 +816,20 @@ final class CodeArchitectEngine {
     String safeSys = compactProvider ? DualBrainRouter.trimForGithubFreeTier(systemPrompt, 4200) : systemPrompt;
     String safeUser = compactProvider ? DualBrainRouter.trimForGithubFreeTier(userPrompt, 10000) : userPrompt;
     GeminiAccess.Failure lastErr = null;
-    for (String candidateModel : candidates) {
+    for (int cIdx = 0; cIdx < candidates.size(); cIdx++) {
+      String candidateModel = candidates.get(cIdx);
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+      if (isOpenRouter && OmniRouteEngine.isOpenRouterCreditLimited() && !OmniRouteEngine.isOpenRouterFreeModel(candidateModel)) {
+        continue;
+      }
+      if (observer != null) {
+        String label = GeminiAccess.shortModelLabel(provider, candidateModel);
+        if (cIdx == 0) {
+          observer.onStatus("writing", label + " streaming live…");
+        } else {
+          observer.onStatus("failover", "Switching to " + label + "…");
+        }
+      }
       try {
         String out = callOpenAiStreamOnce(provider, resolvedEndpoint, key, candidateModel, safeSys, safeUser, maxTokens, conn, cancel, connSink, observer);
         String clean = AiAgent.stripReasoningTags(out).trim();
@@ -708,9 +837,12 @@ final class CodeArchitectEngine {
           OmniRouteEngine.recordSuccess(provider, candidateModel);
           return out;
         }
-        // If SSE stream returned empty on GitHub Models or Groq, immediately retry non-streaming JSON
-        if (compactProvider) {
-          String nonStream = DualBrainRouter.callGitHubModelOnce(provider, resolvedEndpoint, key, candidateModel, safeSys, safeUser, maxTokens, conn, connSink);
+        // If SSE stream returned empty (or reasoning tokens exhausted before HTML), immediately retry non-streaming JSON
+        if (cancel == null || !cancel.cancelled()) {
+          if (observer != null) {
+            observer.onStatus("writing", GeminiAccess.shortModelLabel(provider, candidateModel) + " retrying direct completion…");
+          }
+          String nonStream = DualBrainRouter.callGitHubModelOnce(provider, resolvedEndpoint, key, candidateModel, safeSys, safeUser, compactProvider ? maxTokens : 8192, conn, connSink);
           String nonStreamClean = AiAgent.stripReasoningTags(nonStream).trim();
           if (!nonStreamClean.isEmpty() && nonStreamClean.contains("<")) {
             OmniRouteEngine.recordSuccess(provider, candidateModel);
@@ -724,7 +856,10 @@ final class CodeArchitectEngine {
         lastErr = f;
         OmniRouteEngine.recordFailure(provider, candidateModel, f.status);
         boolean creditErr = f.status == 402 || "INSUFFICIENT_CREDITS".equals(f.code)
-          || (GeminiAccess.PROVIDER_OPENROUTER.equals(provider) && f.status == 403);
+          || (isOpenRouter && f.status == 403);
+        if (creditErr && isOpenRouter) {
+          OmniRouteEngine.markOpenRouterCreditLimited();
+        }
         if ((f.status == 401 || f.status == 403) && !creditErr) {
           throw f;
         }
@@ -781,8 +916,8 @@ final class CodeArchitectEngine {
       if (connSink != null) connSink.connection(connection);
       connection.setInstanceFollowRedirects(false);
       connection.setRequestMethod("POST");
-      connection.setConnectTimeout(15000);
-      connection.setReadTimeout(90000);
+      connection.setConnectTimeout(12000);
+      connection.setReadTimeout(45000);
       connection.setDoOutput(true);
       connection.setRequestProperty("Content-Type", "application/json");
       connection.setRequestProperty("Accept", isGithub ? "application/vnd.github+json" : "text/event-stream, application/json, */*");
@@ -804,18 +939,32 @@ final class CodeArchitectEngine {
         String body = err == null ? "" : readString(err, 65536);
         throw GeminiAccess.failure(provider, status, body);
       }
+      String label = GeminiAccess.shortModelLabel(provider, model);
+      if (observer != null) {
+        observer.onStatus("writing", label + " connected — waiting for first token…");
+      }
       StringBuilder acc = new StringBuilder(16384);
       StringBuilder batch = new StringBuilder(512);
       StringBuilder nonSseBuf = new StringBuilder(1024);
       boolean sawSse = false;
+      boolean announcedCodeFlow = false;
       long lastEmitMs = System.currentTimeMillis();
-      boolean insideThink = false;
+      long lastStatusPulseMs = 0L;
+      ThinkTagFilter thinkFilter = new ThinkTagFilter();
       InputStream bodyIn = GeminiAccess.openBodyStream(connection, false);
       try (BufferedReader reader = new BufferedReader(new InputStreamReader(bodyIn, StandardCharsets.UTF_8), 8192)) {
         String line;
         while ((line = reader.readLine()) != null) {
           if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
           String trimmed = line.trim();
+          if (trimmed.startsWith(":")) {
+            long nowPulse = System.currentTimeMillis();
+            if (!announcedCodeFlow && observer != null && nowPulse - lastStatusPulseMs >= 1200) {
+              lastStatusPulseMs = nowPulse;
+              observer.onStatus("writing", label + " spinning up upstream server…");
+            }
+            continue;
+          }
           if (!trimmed.startsWith("data:")) {
             if (!sawSse && nonSseBuf.length() < 512000 && !trimmed.isEmpty()) nonSseBuf.append(trimmed);
             continue;
@@ -826,17 +975,33 @@ final class CodeArchitectEngine {
           try {
             JSONObject parsed = new JSONObject(data);
             if (parsed.has("error")) throw GeminiAccess.failure(provider, 500, data);
-            String chunk = extractOpenAiChunkText(parsed);
-            if (!chunk.isEmpty()) {
-              acc.append(chunk);
-              // Hide <think> blocks from live code stream while keeping real code flowing cleanly
-              if (chunk.contains("<think>")) insideThink = true;
-              if (!insideThink) batch.append(chunk);
-              if (chunk.contains("</think>")) insideThink = false;
+            OpenAiDelta delta = extractOpenAiDelta(parsed);
+            if (!delta.content.isEmpty()) {
+              String visiblePiece = thinkFilter.feed(delta.content);
+              if (!visiblePiece.isEmpty()) {
+                acc.append(visiblePiece);
+                batch.append(visiblePiece);
+                if (!announcedCodeFlow && observer != null) {
+                  announcedCodeFlow = true;
+                  observer.onStatus("writing", label + " streaming live code…");
+                }
+              } else if (thinkFilter.isInsideThink() && !announcedCodeFlow && observer != null) {
+                long nowPulse = System.currentTimeMillis();
+                if (nowPulse - lastStatusPulseMs >= 1200) {
+                  lastStatusPulseMs = nowPulse;
+                  observer.onStatus("writing", label + " planning structure… code next");
+                }
+              }
+            } else if (delta.hasReasoning && !announcedCodeFlow && observer != null) {
+              long nowPulse = System.currentTimeMillis();
+              if (nowPulse - lastStatusPulseMs >= 1200) {
+                lastStatusPulseMs = nowPulse;
+                observer.onStatus("writing", label + " reasoning architecture… code next");
+              }
             }
           } catch (JSONException ignored) {}
           long now = System.currentTimeMillis();
-          if (observer != null && batch.length() > 0 && (now - lastEmitMs >= 90 || batch.length() >= 320)) {
+          if (observer != null && batch.length() > 0 && (now - lastEmitMs >= 70 || batch.length() >= 220)) {
             observer.onChunk(batch.toString(), acc.toString());
             batch.setLength(0);
             lastEmitMs = now;
@@ -844,12 +1009,17 @@ final class CodeArchitectEngine {
           if (acc.length() > 500000) break;
         }
       }
+      String tail = thinkFilter.flush();
+      if (!tail.isEmpty()) {
+        acc.append(tail);
+        batch.append(tail);
+      }
       if (!sawSse && acc.length() == 0 && nonSseBuf.length() > 0) {
         String rawJson = nonSseBuf.toString().trim();
         try {
           JSONObject obj = GeminiAccess.parseOpenAiOrSseJson(rawJson);
           if (obj.has("error")) throw GeminiAccess.failure(provider, 500, rawJson);
-          String full = extractOpenAiChunkText(obj);
+          String full = AiAgent.stripReasoningTags(extractOpenAiChunkText(obj));
           if (!full.isEmpty()) {
             acc.append(full);
             if (observer != null) observer.onChunk(full, full);

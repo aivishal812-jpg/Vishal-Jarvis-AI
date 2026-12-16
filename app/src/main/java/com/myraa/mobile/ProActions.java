@@ -97,7 +97,7 @@ final class ProActions {
     if ("html".equals(kind) && !preBuilt) {
       String specHint = (titleArg + " " + queryArg).trim();
       String auditIssue = rawText.isEmpty() ? "empty" : CodeValidator.auditForRequest(specHint, rawText);
-      boolean needsArchitect = (rawText.isEmpty() && !queryArg.isEmpty())
+      boolean needsArchitect = rawText.isEmpty()
         || (!queryArg.isEmpty() && rawText.length() < 4200)
         || (!auditIssue.isEmpty() && (!specHint.isEmpty() || CodeValidator.isGamePrompt(rawText) || rawText.length() < 4200));
 
@@ -108,7 +108,7 @@ final class ProActions {
           final String finalTitle = CodeArchitectEngine.deriveTitle(specHint.isEmpty() ? rawText : specHint, titleArg);
           final String finalSpec = !queryArg.isEmpty()
             ? queryArg
-            : (!titleArg.isEmpty() ? "Build a complete, polished, playable " + titleArg : "Upgrade and complete this interactive HTML5 app/game");
+            : (!titleArg.isEmpty() ? "Build a complete, polished, playable " + titleArg : "Build a complete, polished interactive HTML5 web app");
           final String draft = rawText;
           AiAgent.CodingLauncher launcher = AiAgent.codingLauncher;
           if (launcher != null) {

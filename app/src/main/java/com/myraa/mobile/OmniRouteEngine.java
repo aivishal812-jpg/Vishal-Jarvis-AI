@@ -28,6 +28,7 @@ public final class OmniRouteEngine {
   public static final String OPENROUTER_TITLE = "Vishal Jarvis";
 
   private static final ConcurrentHashMap<String, Long> COOLDOWNS = new ConcurrentHashMap<>();
+  private static volatile long openRouterCreditLimitedUntilMs = 0L;
   private static final Pattern MULTI_BLANK_LINES = Pattern.compile("\\n{3,}");
   private static final Pattern TRAILING_LINE_WS = Pattern.compile("[ \\t]+(\\r?\\n)");
   private static final Pattern MULTI_INLINE_SPACES = Pattern.compile("(?<=\\S)[ \\t]{3,}(?=\\S)");
@@ -149,11 +150,42 @@ public final class OmniRouteEngine {
     return p + ":" + m;
   }
 
+  public static boolean isOpenRouterFreeModel(String model) {
+    if (model == null) return false;
+    String low = model.trim().toLowerCase(Locale.ROOT);
+    return "openrouter/free".equals(low) || low.endsWith(":free");
+  }
+
+  public static void markOpenRouterCreditLimited() {
+    markOpenRouterCreditLimited(System.currentTimeMillis());
+  }
+
+  static void markOpenRouterCreditLimited(long nowMs) {
+    openRouterCreditLimitedUntilMs = Math.max(openRouterCreditLimitedUntilMs, nowMs + CREDIT_COOLDOWN_MS);
+  }
+
+  public static boolean isOpenRouterCreditLimited() {
+    return isOpenRouterCreditLimited(System.currentTimeMillis());
+  }
+
+  static boolean isOpenRouterCreditLimited(long nowMs) {
+    long until = openRouterCreditLimitedUntilMs;
+    if (until <= 0L) return false;
+    if (nowMs >= until) {
+      openRouterCreditLimitedUntilMs = 0L;
+      return false;
+    }
+    return true;
+  }
+
   public static void recordFailure(String provider, String model, int status) {
     recordFailure(provider, model, status, System.currentTimeMillis());
   }
 
   static void recordFailure(String provider, String model, int status, long nowMs) {
+    if (GeminiAccess.PROVIDER_OPENROUTER.equalsIgnoreCase(provider) && status == 402) {
+      markOpenRouterCreditLimited(nowMs);
+    }
     if (model == null || model.trim().isEmpty()) return;
     if (status == 402 || status == 429 || status >= 500 || status == 404 || status == 413) {
       long ttl = status == 402 ? CREDIT_COOLDOWN_MS
@@ -165,10 +197,14 @@ public final class OmniRouteEngine {
   public static void recordSuccess(String provider, String model) {
     if (model == null || model.trim().isEmpty()) return;
     COOLDOWNS.remove(circuitKey(provider, model));
+    if (GeminiAccess.PROVIDER_OPENROUTER.equalsIgnoreCase(provider) && !isOpenRouterFreeModel(model)) {
+      openRouterCreditLimitedUntilMs = 0L;
+    }
   }
 
   public static void clearCooldowns() {
     COOLDOWNS.clear();
+    openRouterCreditLimitedUntilMs = 0L;
   }
 
   public static boolean isCoolingDown(String provider, String model) {
@@ -189,29 +225,38 @@ public final class OmniRouteEngine {
 
   /**
    * Reorders candidate models so healthy (non-cooling) models always run before
-   * rate-limited (`429`) or degraded (`5xx`) models, while preserving priority order.
+   * rate-limited (`429`) or degraded (`5xx`) models, and automatically elevates `:free` models
+   * ahead of paid models when OpenRouter reports HTTP 402 credit limits.
    */
   public static List<String> orderAvailableCandidates(String provider, List<String> candidates) {
     return orderAvailableCandidates(provider, candidates, System.currentTimeMillis());
   }
 
   static List<String> orderAvailableCandidates(String provider, List<String> candidates, long nowMs) {
-    List<String> healthy = new ArrayList<>();
+    boolean preferFreeOnly = GeminiAccess.PROVIDER_OPENROUTER.equalsIgnoreCase(provider)
+      && isOpenRouterCreditLimited(nowMs);
+    List<String> healthyFree = new ArrayList<>();
+    List<String> healthyPaid = new ArrayList<>();
     List<String> cooling = new ArrayList<>();
     if (candidates != null) {
       for (String c : candidates) {
         if (c == null || c.trim().isEmpty()) continue;
         String clean = c.trim();
-        if (healthy.contains(clean) || cooling.contains(clean)) continue;
+        if (healthyFree.contains(clean) || healthyPaid.contains(clean) || cooling.contains(clean)) continue;
         if (isCoolingDown(provider, clean, nowMs)) {
           cooling.add(clean);
+        } else if (preferFreeOnly && isOpenRouterFreeModel(clean)) {
+          healthyFree.add(clean);
         } else {
-          healthy.add(clean);
+          healthyPaid.add(clean);
         }
       }
     }
-    healthy.addAll(cooling);
-    return healthy;
+    List<String> ordered = new ArrayList<>(healthyFree.size() + healthyPaid.size() + cooling.size());
+    ordered.addAll(healthyFree);
+    ordered.addAll(healthyPaid);
+    ordered.addAll(cooling);
+    return ordered;
   }
 
   // ------------------------------------------------ RTK / Caveman Token Compression
@@ -455,6 +500,9 @@ public final class OmniRouteEngine {
     if (!orKey.isEmpty()) {
       String smartOr = GeminiAccess.pickSmartOpenRouterModel(prompt, discoveredOpenRouter, coding, math, hasMedia);
       if (!smartOr.isEmpty()) raw.add(new RouteTarget(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.PROVIDER_OPENROUTER, orKey, smartOr));
+      if (coding) {
+        raw.add(new RouteTarget(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.PROVIDER_OPENROUTER, orKey, "deepseek/deepseek-chat-v3-0324:free"));
+      }
       raw.add(new RouteTarget(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.PROVIDER_OPENROUTER, orKey, "openrouter/free"));
       for (String m : GeminiAccess.PREFERRED_OPENROUTER_MODELS) {
         raw.add(new RouteTarget(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.PROVIDER_OPENROUTER, orKey, m));
@@ -473,7 +521,9 @@ public final class OmniRouteEngine {
       }
     }
 
+    boolean orCreditLimited = isOpenRouterCreditLimited();
     List<RouteTarget> healthy = new ArrayList<>();
+    List<RouteTarget> deferredPaidOr = new ArrayList<>();
     List<RouteTarget> cooling = new ArrayList<>();
     java.util.HashSet<String> seen = new java.util.HashSet<>();
     for (RouteTarget t : raw) {
@@ -482,10 +532,13 @@ public final class OmniRouteEngine {
       if (!seen.add(k)) continue;
       if (isCoolingDown(t.provider, t.model)) {
         cooling.add(t);
+      } else if (orCreditLimited && GeminiAccess.PROVIDER_OPENROUTER.equals(t.provider) && !isOpenRouterFreeModel(t.model)) {
+        deferredPaidOr.add(t);
       } else {
         healthy.add(t);
       }
     }
+    healthy.addAll(deferredPaidOr);
     healthy.addAll(cooling);
     return healthy;
   }
