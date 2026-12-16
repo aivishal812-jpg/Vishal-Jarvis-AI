@@ -42,6 +42,19 @@ final class CredentialVault {
   static boolean hasGithubToken(SharedPreferences prefs) {
     return prefs != null && prefs.contains("ghTokenCipher") && prefs.contains("ghTokenIv");
   }
+  static void writeOpenRouterToken(SharedPreferences.Editor editor, String value) throws Exception {
+    if (value == null || value.trim().isEmpty()) {
+      editor.remove("orTokenCipher").remove("orTokenIv");
+      return;
+    }
+    writeNamed(editor, "orTokenCipher", "orTokenIv", value.trim());
+  }
+  static String readOpenRouterToken(SharedPreferences prefs) {
+    try { return readNamed(prefs, "orTokenCipher", "orTokenIv"); } catch (Exception e) { return ""; }
+  }
+  static boolean hasOpenRouterToken(SharedPreferences prefs) {
+    return prefs != null && prefs.contains("orTokenCipher") && prefs.contains("orTokenIv");
+  }
   static void writeHfToken(SharedPreferences.Editor editor, String value) throws Exception {
     if (value == null || value.trim().isEmpty()) {
       editor.remove("hfTokenCipher").remove("hfTokenIv");

@@ -871,9 +871,17 @@ public class MainActivity extends Activity {
       "mcpServers", McpClientManager.listSafeMetadata(this));
     try {
       String slot = JarvisPrefs.activeSlot(this);
+      boolean hasPrimary = prefs.contains("keyCipher");
+      boolean hasOpenRouter = CredentialVault.hasOpenRouterToken(prefs) && !GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs)).isEmpty();
       boolean hasGh = DualBrainRouter.hasSecondaryBrain(this);
-      if (GeminiAccess.PROVIDER_GITHUB.equals(slot) && !hasGh && prefs.contains("keyCipher")) slot = GeminiAccess.PROVIDER_GEMINI;
-      if (!prefs.contains("keyCipher") && hasGh) slot = GeminiAccess.PROVIDER_GITHUB;
+      boolean hasGhPat = CredentialVault.hasGithubToken(prefs) && !GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs)).isEmpty();
+      if (GeminiAccess.PROVIDER_GITHUB.equals(slot) && !hasGhPat && !hasGh && hasPrimary) slot = GeminiAccess.PROVIDER_GEMINI;
+      if (GeminiAccess.PROVIDER_OPENROUTER.equals(slot) && !hasOpenRouter && hasPrimary) slot = GeminiAccess.PROVIDER_GEMINI;
+      if (!hasPrimary && !GeminiAccess.PROVIDER_OPENROUTER.equals(slot) && !JarvisPrefs.SLOT_AUTO.equals(slot)) {
+        if (hasOpenRouter) slot = GeminiAccess.PROVIDER_OPENROUTER;
+        else if (hasGhPat) slot = GeminiAccess.PROVIDER_GITHUB;
+      }
+
       List<String> discoveredGemini = JarvisPrefs.geminiDiscoveredModels(this);
       JSONArray geminiArr = new JSONArray();
       String slot1Provider = GeminiAccess.PROVIDER_GITHUB.equals(activeProvider)
@@ -885,17 +893,53 @@ public class MainActivity extends Activity {
         }
       }
       if (geminiArr.length() == 0) {
-        String[] defaults = GeminiAccess.PROVIDER_GROQ.equals(slot1Provider)
-          ? GeminiAccess.PREFERRED_GROQ_MODELS
-          : GeminiAccess.PROVIDER_GROK.equals(slot1Provider)
-            ? GeminiAccess.PREFERRED_GROK_MODELS
-            : GeminiAccess.PREFERRED_GEMINI_MODELS;
-        for (String gm : defaults) geminiArr.put(gm);
+        for (String gm : GeminiAccess.preferredModelsForProvider(slot1Provider)) {
+          geminiArr.put(gm);
+        }
       }
+
       JSONArray githubArr = new JSONArray();
-      for (String ghm : GeminiAccess.PREFERRED_GITHUB_MODELS) githubArr.put(ghm);
-      String shownModel = GeminiAccess.PROVIDER_GITHUB.equals(slot) ? JarvisPrefs.dualBrainModel(this) : activeModel;
-      String shownProv = GeminiAccess.PROVIDER_GITHUB.equals(slot) ? GeminiAccess.PROVIDER_GITHUB : activeProvider;
+      List<String> discoveredGh = JarvisPrefs.githubDiscoveredModels(this);
+      java.util.LinkedHashSet<String> ghSet = new java.util.LinkedHashSet<>(java.util.Arrays.asList(GeminiAccess.PREFERRED_GITHUB_MODELS));
+      ghSet.addAll(discoveredGh);
+      for (String ghm : ghSet) githubArr.put(ghm);
+
+      JSONArray openRouterArr = new JSONArray();
+      java.util.LinkedHashSet<String> orSet = new java.util.LinkedHashSet<>(java.util.Arrays.asList(GeminiAccess.PREFERRED_OPENROUTER_MODELS));
+      for (String orm : JarvisPrefs.openrouterDiscoveredModels(this)) {
+        if (orSet.size() >= 30) break;
+        orSet.add(orm);
+      }
+      for (String orm : orSet) openRouterArr.put(orm);
+
+      String shownModel;
+      String shownProv;
+      if (JarvisPrefs.SLOT_AUTO.equals(slot)) {
+        String pKeyTmp = "";
+        try { pKeyTmp = GeminiAccess.sanitizeKey(readKey()); } catch (Exception ignored) { }
+        List<OmniRouteEngine.RouteTarget> plan = OmniRouteEngine.buildLiveAutoPlan(
+          "", false, false, false,
+          pKeyTmp, JarvisPrefs.omniEndpoint(this), discoveredGemini,
+          CredentialVault.readOpenRouterToken(prefs), JarvisPrefs.openrouterDiscoveredModels(this),
+          CredentialVault.readGithubToken(prefs), discoveredGh
+        );
+        if (!plan.isEmpty()) {
+          shownProv = plan.get(0).provider;
+          shownModel = plan.get(0).model;
+        } else {
+          shownProv = activeProvider;
+          shownModel = activeModel;
+        }
+      } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(slot)) {
+        shownProv = GeminiAccess.PROVIDER_OPENROUTER;
+        shownModel = JarvisPrefs.openrouterModel(this);
+      } else if (GeminiAccess.PROVIDER_GITHUB.equals(slot)) {
+        shownProv = GeminiAccess.PROVIDER_GITHUB;
+        shownModel = JarvisPrefs.dualBrainModel(this);
+      } else {
+        shownProv = activeProvider;
+        shownModel = activeModel;
+      }
       String shownLabel = GeminiAccess.shortModelLabel(shownProv, shownModel);
       value.put("pro", json("wakeWord", JarvisPrefs.wakeWord(this), "wakeStatus", WakeWordService.lastStatus,
         "busyMode", JarvisPrefs.busyMode(this), "busyAutoReply", JarvisPrefs.busyAutoReply(this),
@@ -906,7 +950,9 @@ public class MainActivity extends Activity {
         "vaultCount", KnowledgeVaultStore.all(this).length(),
         "imageAttached", ImageAttachment.hasStaged(),
         "fileAttached", FileAttachment.stagedSummary(),
-        "hasGithubToken", hasGh,
+        "hasGithubToken", hasGhPat || hasGh,
+        "hasGithubPat", hasGhPat,
+        "hasOpenRouterToken", hasOpenRouter,
         "hasHfToken", CredentialVault.hasHfToken(prefs),
         "hasSketchfabToken", CredentialVault.has3dKey(prefs, "sketchfab"),
         "hasMeshyKey", CredentialVault.has3dKey(prefs, "meshy"),
@@ -918,11 +964,17 @@ public class MainActivity extends Activity {
         "dualBrainMoa", JarvisPrefs.dualBrainMoa(this),
         "dualBrainFailover", JarvisPrefs.dualBrainFailover(this),
         "dualBrainModel", JarvisPrefs.dualBrainModel(this),
+        "openrouterModel", JarvisPrefs.openrouterModel(this),
+        "omniEndpoint", JarvisPrefs.omniEndpoint(this),
+        "omniCompression", JarvisPrefs.omniCompression(this),
+        "omniTokensSaved", JarvisPrefs.omniTokensSaved(this),
         "activeSlot", slot,
         "geminiAutoSwitch", JarvisPrefs.geminiAutoSwitch(this),
         "githubAutoSwitch", JarvisPrefs.githubAutoSwitch(this),
+        "openrouterAutoSwitch", JarvisPrefs.openrouterAutoSwitch(this),
         "geminiModels", geminiArr,
         "githubModels", githubArr,
+        "openrouterModels", openRouterArr,
         "activeModelLabel", shownLabel,
         "mem0ProfileCount", SemanticMemoryEngine.profileCount(this)));
     } catch (JSONException ignored) { }
@@ -970,7 +1022,7 @@ public class MainActivity extends Activity {
       try {
         JSONObject input = new JSONObject(raw);
         String rawModel = input.optString("model", "").trim();
-        if (!rawModel.isEmpty() && !rawModel.matches("[A-Za-z0-9._/-]{1,120}")) throw new Exception("Enter a valid model identifier.");
+        if (!rawModel.isEmpty() && !rawModel.matches("[A-Za-z0-9._:/-]{1,120}")) throw new Exception("Enter a valid model identifier.");
         String rawLiveModel = input.optString("liveModel", prefs.getString("liveModel", "gemini-3.1-flash-live-preview")).trim();
         final String liveModel = rawLiveModel.isEmpty() ? "gemini-3.1-flash-live-preview" : rawLiveModel;
         if (!liveModel.matches("[A-Za-z0-9._/-]{1,120}")) throw new Exception("Enter a valid Live voice model identifier.");
@@ -979,30 +1031,56 @@ public class MainActivity extends Activity {
         String language = input.optString("language", "bn-IN");
         if (!Arrays.asList("bn-IN", "hi-IN", "en-IN", "en-US").contains(language)) throw new Exception("Invalid language.");
         String key = GeminiAccess.sanitizeKey(input.optString("key", ""));
+        String openRouterHubKey = GeminiAccess.sanitizeKey(input.optString("openrouterToken", ""));
+        final boolean hasCustomUrlField = input.has("omniEndpoint");
+        final String effectiveCustomEndpoint;
+        if (hasCustomUrlField) {
+          try {
+            effectiveCustomEndpoint = OmniRouteEngine.validateCustomEndpoint(input.optString("omniEndpoint", ""));
+          } catch (IllegalArgumentException badUrl) {
+            emit(json("type", "settings", "status", "error", "code", "OMNI_ENDPOINT_INVALID", "message", badUrl.getMessage() + " Previous settings were kept."));
+            return;
+          }
+        } else {
+          effectiveCustomEndpoint = JarvisPrefs.omniEndpoint(MainActivity.this);
+        }
+        final boolean hasCompressionField = input.has("omniCompression");
+        final boolean omniCompressionEnabled = input.optBoolean("omniCompression", JarvisPrefs.omniCompression(MainActivity.this));
         final int token = settingsGeneration.incrementAndGet();
-        emit(json("type", "settings", "status", "checking", "message", checkOnly ? "Checking API key and auto-detecting model…" : key.isEmpty() ? "Saving settings…" : "Auto-detecting provider & model for your API key…"));
+        emit(json("type", "settings", "status", "checking", "message", checkOnly ? "Checking API key and auto-detecting model…" : (key.isEmpty() && openRouterHubKey.isEmpty()) ? "Saving settings…" : "Verifying gateway key & syncing live models…"));
         settingsNetwork.execute(() -> {
           try {
             if (settingsGeneration.get() != token) return;
             String savedKey = GeminiAccess.sanitizeKey(readKey());
+            if (savedKey.isEmpty()) {
+              savedKey = GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs));
+            }
             if (savedKey.isEmpty()) {
               savedKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
             }
             String candidate = key.isEmpty() && (checkOnly || rawModel.isEmpty()) ? savedKey : key;
             String networkStatus = NetworkDiagnostics.status(MainActivity.this);
             boolean verified = !candidate.isEmpty();
-            if (checkOnly && !verified) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Enter a Gemini, GitHub (ghp_ / github_pat_), Grok or Groq API key in this field, or save one before checking the connection.");
-            if (verified && "offline".equals(networkStatus)) throw new GeminiAccess.Failure("NO_INTERNET", 0, "No internet connection is available. Connect to Wi-Fi or mobile data, then retry.");
-            if (verified && "captive_portal".equals(networkStatus)) throw new GeminiAccess.Failure("CAPTIVE_PORTAL", 0, "The network requires a sign-in before internet access. Sign in, then retry.");
+            boolean verifyOpenRouterSeparately = !openRouterHubKey.isEmpty();
+            if (checkOnly && !verified && !verifyOpenRouterSeparately) throw new GeminiAccess.Failure("KEY_MISSING", 0, "Enter an OpenRouter (sk-or-…), GitHub Token (ghp_…), Gemini, or Groq API key before checking.");
+            if ((verified || verifyOpenRouterSeparately) && "offline".equals(networkStatus)) throw new GeminiAccess.Failure("NO_INTERNET", 0, "No internet connection is available. Connect to Wi-Fi or mobile data, then retry.");
+            if ((verified || verifyOpenRouterSeparately) && "captive_portal".equals(networkStatus)) throw new GeminiAccess.Failure("CAPTIVE_PORTAL", 0, "The network requires a sign-in before internet access. Sign in, then retry.");
             String effectiveKey = candidate.isEmpty() ? savedKey : candidate;
-            String detectedProvider = GeminiAccess.detectProvider(effectiveKey, rawModel.isEmpty() ? prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL) : rawModel);
+            String detectedProvider = GeminiAccess.detectProvider(effectiveKey, rawModel.isEmpty() ? prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL) : rawModel, effectiveCustomEndpoint);
             String requestedModel = rawModel;
             if (!requestedModel.isEmpty() && !GeminiAccess.isProviderModelMatch(detectedProvider, requestedModel)) {
-              requestedModel = ""; // auto-detect model when switching between Gemini, Grok and Groq
+              requestedModel = ""; // auto-detect model when switching providers
             }
             GeminiAccess.VerificationResult verifiedResult = null;
             if (verified) {
-              verifiedResult = provider.verifyAndDetectModel(candidate, requestedModel, connection -> {
+              verifiedResult = provider.verifyAndDetectModel(candidate, requestedModel, effectiveCustomEndpoint, connection -> {
+                settingsConnection = connection;
+                if (connection != null && settingsGeneration.get() != token) connection.disconnect();
+              });
+            }
+            GeminiAccess.VerificationResult openRouterResult = null;
+            if (verifyOpenRouterSeparately) {
+              openRouterResult = provider.verifyAndDetectModel(openRouterHubKey, "", "", connection -> {
                 settingsConnection = connection;
                 if (connection != null && settingsGeneration.get() != token) connection.disconnect();
               });
@@ -1032,9 +1110,25 @@ public class MainActivity extends Activity {
                     CredentialVault.writeGithubToken(edit, key);
                     edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, finalModel);
                     edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GITHUB);
+                  } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(finalProvider)) {
+                    CredentialVault.writeOpenRouterToken(edit, key);
+                    edit.putString(JarvisPrefs.OPENROUTER_MODEL, finalModel);
+                    edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_OPENROUTER);
                   } else {
                     edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GEMINI);
                   }
+                }
+                if (!openRouterHubKey.isEmpty()) {
+                  CredentialVault.writeOpenRouterToken(edit, openRouterHubKey);
+                  if (openRouterResult != null && openRouterResult.model != null && !openRouterResult.model.isEmpty()) {
+                    edit.putString(JarvisPrefs.OPENROUTER_MODEL, openRouterResult.model);
+                  }
+                }
+                if (hasCustomUrlField) {
+                  edit.putString(JarvisPrefs.OMNI_ENDPOINT, effectiveCustomEndpoint);
+                }
+                if (hasCompressionField) {
+                  edit.putBoolean(JarvisPrefs.OMNI_COMPRESSION, omniCompressionEnabled);
                 }
                 edit.putString("model", finalModel).putString("provider", finalProvider)
                   .putString("quality", quality).putString("language", language)
@@ -1051,7 +1145,7 @@ public class MainActivity extends Activity {
                 if (GeminiAccess.PROVIDER_GITHUB.equals(finalProvider) && !effectiveKey.isEmpty()) {
                   CredentialVault.writeGithubToken(edit, effectiveKey);
                   edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, finalModel);
-                } else if (!key.isEmpty()) {
+                } else if (!key.isEmpty() && !GeminiAccess.PROVIDER_OPENROUTER.equals(finalProvider)) {
                   edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GEMINI);
                 }
               }
@@ -1064,15 +1158,28 @@ public class MainActivity extends Activity {
                 else if (verifiedResult.availableModels != null && !verifiedResult.availableModels.isEmpty()) {
                   JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, verifiedResult.availableModels);
                 }
-              } else if ((GeminiAccess.PROVIDER_GROQ.equals(verifiedResult.provider)
-                  || GeminiAccess.PROVIDER_GROK.equals(verifiedResult.provider))
+              } else if (GeminiAccess.PROVIDER_GITHUB.equals(verifiedResult.provider)
+                  && verifiedResult.availableModels != null && !verifiedResult.availableModels.isEmpty()) {
+                JarvisPrefs.saveGithubDiscoveredModels(MainActivity.this, verifiedResult.availableModels);
+              } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(verifiedResult.provider)
+                  && verifiedResult.availableModels != null && !verifiedResult.availableModels.isEmpty()) {
+                JarvisPrefs.saveOpenrouterDiscoveredModels(MainActivity.this, verifiedResult.availableModels);
+                JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, verifiedResult.availableModels);
+              } else if (GeminiAccess.isOpenAiStyleProvider(verifiedResult.provider)
                   && verifiedResult.availableModels != null && !verifiedResult.availableModels.isEmpty()) {
                 JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, verifiedResult.availableModels);
               }
             }
+            if (openRouterResult != null && openRouterResult.availableModels != null && !openRouterResult.availableModels.isEmpty()) {
+              JarvisPrefs.saveOpenrouterDiscoveredModels(MainActivity.this, openRouterResult.availableModels);
+            }
             String okMessage;
-            if (verifiedResult != null) {
+            if (openRouterResult != null && verifiedResult != null && key.isEmpty()) {
+              okMessage = "OpenRouter All-Models Hub verified ✓ · Ready: Claude Sonnet, Grok 3, DeepSeek, GPT-4.1 & Free Auto" + (checkOnly ? "" : " · Saved.");
+            } else if (verifiedResult != null) {
               okMessage = verifiedResult.providerLabel() + " API key verified · Auto-detected model: " + verifiedResult.model + (checkOnly ? "" : " · Saved.");
+            } else if (openRouterResult != null) {
+              okMessage = "OpenRouter Hub verified ✓ · All models ready" + (checkOnly ? "" : " · Saved.");
             } else {
               okMessage = checkOnly ? "Key and model verified." : "Settings saved.";
             }
@@ -1557,9 +1664,19 @@ public class MainActivity extends Activity {
         }
         if (req.has("dualBrainMoa")) edit.putBoolean(JarvisPrefs.DUAL_BRAIN_MOA, req.optBoolean("dualBrainMoa", true));
         if (req.has("dualBrainFailover")) edit.putBoolean(JarvisPrefs.DUAL_BRAIN_FAILOVER, req.optBoolean("dualBrainFailover", true));
+        if (req.has("omniCompression")) edit.putBoolean(JarvisPrefs.OMNI_COMPRESSION, req.optBoolean("omniCompression", true));
+        if (req.has("omniEndpoint")) {
+          String safeOmniUrl;
+          try {
+            safeOmniUrl = OmniRouteEngine.validateCustomEndpoint(req.optString("omniEndpoint", ""));
+          } catch (IllegalArgumentException badUrl) {
+            return json("ok", false, "message", badUrl.getMessage()).toString();
+          }
+          edit.putString(JarvisPrefs.OMNI_ENDPOINT, safeOmniUrl);
+        }
         if (req.has("dualBrainModel")) {
           String m = req.optString("dualBrainModel", JarvisPrefs.DEFAULT_DUAL_BRAIN_MODEL).trim();
-          if (m.matches("[A-Za-z0-9._/-]{2,120}")) edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, m);
+          if (m.matches("[A-Za-z0-9._:/-]{2,120}")) edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, m);
         }
         edit.commit();
         String msg = "Dual-Brain & 3D Cloud Studio কীগুলো নিরাপদে হার্ডওয়্যার-এনক্রিপ্ট হয়ে সেভ হয়েছে।";
@@ -1601,6 +1718,9 @@ public class MainActivity extends Activity {
             if (res.model != null && !res.model.isEmpty()) {
               verifiedEdit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, res.model);
             }
+            if (res.availableModels != null && !res.availableModels.isEmpty()) {
+              JarvisPrefs.saveGithubDiscoveredModels(MainActivity.this, res.availableModels);
+            }
             String primaryNow = "";
             try { primaryNow = GeminiAccess.sanitizeKey(readKey()); } catch (Exception ignored) { }
             if (primaryNow.isEmpty() || GeminiAccess.PROVIDER_GITHUB.equals(GeminiAccess.detectProvider(primaryNow, ""))) {
@@ -1612,16 +1732,21 @@ public class MainActivity extends Activity {
                 .remove("providerErrorCode");
             }
           } else {
-            // Verified a Groq (gsk_), Grok (xai-), or Gemini (AIza) key pasted in Dual-Brain
-            try { writeKey(verifiedEdit, token); } catch (Exception ignored) { }
-            verifiedEdit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GEMINI)
-              .putString("provider", res.provider)
-              .putString("model", res.model)
-              .putString("verifiedModel", res.model)
-              .putLong("keyVerifiedAt", System.currentTimeMillis())
-              .remove("providerErrorCode");
-            if (res.availableModels != null && !res.availableModels.isEmpty()) {
-              JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, res.availableModels);
+            // Verified a Groq (gsk_), Grok (xai-), OpenRouter (sk-or-), or Gemini (AIza) key pasted in Dual-Brain
+            if (GeminiAccess.PROVIDER_OPENROUTER.equals(res.provider)) {
+              try { CredentialVault.writeOpenRouterToken(verifiedEdit, token); } catch (Exception ignored) { }
+              JarvisPrefs.saveOpenrouterDiscoveredModels(MainActivity.this, res.availableModels);
+            } else {
+              try { writeKey(verifiedEdit, token); } catch (Exception ignored) { }
+              verifiedEdit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GEMINI)
+                .putString("provider", res.provider)
+                .putString("model", res.model)
+                .putString("verifiedModel", res.model)
+                .putLong("keyVerifiedAt", System.currentTimeMillis())
+                .remove("providerErrorCode");
+              if (res.availableModels != null && !res.availableModels.isEmpty()) {
+                JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, res.availableModels);
+              }
             }
           }
           verifiedEdit.commit();
@@ -1639,6 +1764,7 @@ public class MainActivity extends Activity {
         try { existingPrimary = readKey(); } catch (Exception ignored) { }
         SharedPreferences.Editor edit = prefs.edit();
         CredentialVault.writeGithubToken(edit, "");
+        CredentialVault.writeOpenRouterToken(edit, "");
         CredentialVault.writeHfToken(edit, "");
         CredentialVault.clearAll3dKeys(edit);
         if (!existingPrimary.isEmpty() && GeminiAccess.PROVIDER_GITHUB.equals(GeminiAccess.detectProvider(existingPrimary, ""))) {
@@ -1646,7 +1772,7 @@ public class MainActivity extends Activity {
         }
         edit.commit();
       } catch (Exception ignored) { }
-      emit(json("type", "dual-brain", "status", "cleared", "state", state(), "message", "সব Dual-Brain ও 3D Cloud API টোকেন মুছে ফেলা হয়েছে।"));
+      emit(json("type", "dual-brain", "status", "cleared", "state", state(), "message", "সব Dual-Brain ও OpenRouter টোকেন মুছে ফেলা হয়েছে।"));
     }
     @JavascriptInterface public String querySemanticMemory(String query) {
       try {
@@ -1750,54 +1876,160 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void clearImage() { ImageAttachment.clear(); }
     @JavascriptInterface public void clearFile() { FileAttachment.clear(); }
     @JavascriptInterface public String selectAiSlot(String rawSlot, String rawModel, boolean autoSwitch) {
-      String slot = GeminiAccess.PROVIDER_GITHUB.equalsIgnoreCase(rawSlot) ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI;
+      String slot = JarvisPrefs.SLOT_AUTO.equalsIgnoreCase(rawSlot) ? JarvisPrefs.SLOT_AUTO
+        : GeminiAccess.PROVIDER_OPENROUTER.equalsIgnoreCase(rawSlot) ? GeminiAccess.PROVIDER_OPENROUTER
+        : GeminiAccess.PROVIDER_GITHUB.equalsIgnoreCase(rawSlot) ? GeminiAccess.PROVIDER_GITHUB
+        : GeminiAccess.PROVIDER_GEMINI;
       String cleanModel = rawModel == null ? "" : rawModel.trim();
       SharedPreferences.Editor edit = prefs.edit();
       edit.putString(JarvisPrefs.ACTIVE_SLOT, slot);
       if (GeminiAccess.PROVIDER_GITHUB.equals(slot)) {
         edit.putBoolean(JarvisPrefs.GITHUB_AUTO_SWITCH, autoSwitch);
-        if (!cleanModel.isEmpty() && cleanModel.matches("[A-Za-z0-9._/-]{2,120}")) {
+        if (!cleanModel.isEmpty() && cleanModel.matches("[A-Za-z0-9._:/-]{2,120}")) {
           edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, cleanModel);
         }
-      } else {
+      } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(slot)) {
+        edit.putBoolean(JarvisPrefs.OPENROUTER_AUTO_SWITCH, autoSwitch);
+        if (!cleanModel.isEmpty() && cleanModel.matches("[A-Za-z0-9._:/-]{2,120}")) {
+          edit.putString(JarvisPrefs.OPENROUTER_MODEL, cleanModel);
+        }
+      } else if (!JarvisPrefs.SLOT_AUTO.equals(slot)) {
         edit.putBoolean(JarvisPrefs.GEMINI_AUTO_SWITCH, autoSwitch);
-        if (!cleanModel.isEmpty() && cleanModel.matches("[A-Za-z0-9._/-]{2,120}")) {
+        if (!cleanModel.isEmpty() && cleanModel.matches("[A-Za-z0-9._:/-]{2,120}")) {
           edit.putString("model", cleanModel);
         }
       }
       edit.commit();
-      String effectiveModel = GeminiAccess.PROVIDER_GITHUB.equals(slot)
-        ? JarvisPrefs.dualBrainModel(MainActivity.this)
-        : prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
-      String effectiveProv = GeminiAccess.PROVIDER_GITHUB.equals(slot)
-        ? GeminiAccess.PROVIDER_GITHUB
-        : prefs.getString("provider", GeminiAccess.PROVIDER_GEMINI);
+
+      String effectiveProv;
+      String effectiveModel;
+      if (JarvisPrefs.SLOT_AUTO.equals(slot)) {
+        String pKey = "";
+        try { pKey = GeminiAccess.sanitizeKey(readKey()); } catch (Exception ignored) { }
+        List<OmniRouteEngine.RouteTarget> plan = OmniRouteEngine.buildLiveAutoPlan(
+          "", false, false, false,
+          pKey, JarvisPrefs.omniEndpoint(MainActivity.this), JarvisPrefs.geminiDiscoveredModels(MainActivity.this),
+          CredentialVault.readOpenRouterToken(prefs), JarvisPrefs.openrouterDiscoveredModels(MainActivity.this),
+          CredentialVault.readGithubToken(prefs), JarvisPrefs.githubDiscoveredModels(MainActivity.this)
+        );
+        if (!plan.isEmpty()) {
+          effectiveProv = plan.get(0).provider;
+          effectiveModel = plan.get(0).model;
+        } else {
+          effectiveProv = prefs.getString("provider", GeminiAccess.PROVIDER_GEMINI);
+          effectiveModel = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
+        }
+      } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(slot)) {
+        effectiveProv = GeminiAccess.PROVIDER_OPENROUTER;
+        effectiveModel = JarvisPrefs.openrouterModel(MainActivity.this);
+      } else if (GeminiAccess.PROVIDER_GITHUB.equals(slot)) {
+        effectiveProv = GeminiAccess.PROVIDER_GITHUB;
+        effectiveModel = JarvisPrefs.dualBrainModel(MainActivity.this);
+      } else {
+        effectiveProv = prefs.getString("provider", GeminiAccess.PROVIDER_GEMINI);
+        effectiveModel = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
+        if (!GeminiAccess.isProviderModelMatch(effectiveProv, effectiveModel)) {
+          String[] defaults = GeminiAccess.preferredModelsForProvider(effectiveProv);
+          if (defaults.length > 0) {
+            effectiveModel = defaults[0];
+            prefs.edit().putString("model", effectiveModel).apply();
+          }
+        }
+      }
       String label = GeminiAccess.shortModelLabel(effectiveProv, effectiveModel);
-      emit(json("type", "model-active", "slot", slot, "provider", effectiveProv, "model", effectiveModel, "label", label, "auto", autoSwitch));
+      emit(json("type", "model-active", "slot", slot, "provider", effectiveProv, "model", effectiveModel, "label", label, "auto", autoSwitch || JarvisPrefs.SLOT_AUTO.equals(slot)));
       emit(json("type", "state", "state", state()));
-      return json("ok", true, "slot", slot, "provider", effectiveProv, "model", effectiveModel, "label", label, "auto", autoSwitch).toString();
+      return json("ok", true, "slot", slot, "provider", effectiveProv, "model", effectiveModel, "label", label, "auto", autoSwitch || JarvisPrefs.SLOT_AUTO.equals(slot)).toString();
     }
     @JavascriptInterface public void refreshGeminiModels() {
+      syncAllLiveModels();
+    }
+    @JavascriptInterface public void syncAllLiveModels() {
       settingsNetwork.execute(() -> {
         try {
-          String key = "";
-          try { key = readKey(); } catch (Exception ignored) { }
-          if (key.isEmpty() || !GeminiAccess.PROVIDER_GEMINI.equals(GeminiAccess.detectProvider(key, ""))) {
-            emit(json("type", "gemini-models", "ok", false, "message", "Save a Gemini API key in Settings first."));
-            return;
+          int totalSynced = 0;
+          List<String> syncedProviders = new ArrayList<>();
+          String primaryKey = "";
+          try { primaryKey = GeminiAccess.sanitizeKey(readKey()); } catch (Exception ignored) { }
+          String customEndpoint = JarvisPrefs.omniEndpoint(MainActivity.this);
+          if (!primaryKey.isEmpty()) {
+            String pProv = GeminiAccess.detectProvider(primaryKey, "", customEndpoint);
+            if (GeminiAccess.PROVIDER_GEMINI.equals(pProv)) {
+              List<String> list = new GeminiAccess().listGeminiModels(primaryKey, null);
+              if (!list.isEmpty()) {
+                JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, list);
+                totalSynced += list.size();
+                syncedProviders.add("Gemini (" + list.size() + ")");
+              }
+            } else if (GeminiAccess.isOpenAiStyleProvider(pProv)) {
+              try {
+                GeminiAccess.VerificationResult vr = new GeminiAccess().verifyAndDetectModel(primaryKey, "", customEndpoint, null);
+                if (vr.availableModels != null && !vr.availableModels.isEmpty()) {
+                  JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, vr.availableModels);
+                  totalSynced += vr.availableModels.size();
+                  syncedProviders.add(vr.providerLabel() + " (" + vr.availableModels.size() + ")");
+                }
+              } catch (Exception ignored) { }
+            }
           }
-          List<String> list = new GeminiAccess().listGeminiModels(key, null);
-          if (!list.isEmpty()) {
-            JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, list);
-            emit(json("type", "gemini-models", "ok", true, "count", list.size(), "state", state(),
-              "message", list.size() + " Gemini models synced from your API key."));
+          String orKey = GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs));
+          if (!orKey.isEmpty()) {
+            try {
+              GeminiAccess.VerificationResult orRes = new GeminiAccess().verifyAndDetectModel(orKey, "", "", null);
+              if (orRes.availableModels != null && !orRes.availableModels.isEmpty()) {
+                JarvisPrefs.saveOpenrouterDiscoveredModels(MainActivity.this, orRes.availableModels);
+                totalSynced += orRes.availableModels.size();
+                syncedProviders.add("OpenRouter (" + orRes.availableModels.size() + ")");
+              }
+            } catch (Exception ignored) { }
+          }
+          String ghKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
+          if (!ghKey.isEmpty()) {
+            try {
+              List<String> ghCatalog = new GeminiAccess().listGithubCatalogModels(ghKey, null);
+              if (!ghCatalog.isEmpty()) {
+                JarvisPrefs.saveGithubDiscoveredModels(MainActivity.this, ghCatalog);
+                totalSynced += ghCatalog.size();
+                syncedProviders.add("GitHub (" + ghCatalog.size() + ")");
+              }
+            } catch (Exception ignored) { }
+          }
+          if (totalSynced > 0) {
+            emit(json("type", "gemini-models", "ok", true, "count", totalSynced, "state", state(),
+              "message", "Live models synced ✓ — " + String.join(" · ", syncedProviders)));
           } else {
-            emit(json("type", "gemini-models", "ok", false, "message", "Could not fetch Gemini model list right now."));
+            emit(json("type", "gemini-models", "ok", false, "message", "Save an API key or token in Settings first to sync live server models."));
           }
         } catch (Exception e) {
-          emit(json("type", "gemini-models", "ok", false, "message", "Could not reach Gemini API to refresh models."));
+          emit(json("type", "gemini-models", "ok", false, "message", "Could not reach live AI servers right now."));
         }
       });
+    }
+    @JavascriptInterface public void openExternalUrl(String rawUrl) {
+      if (rawUrl == null) return;
+      String clean = rawUrl.trim();
+      try {
+        Uri uri = Uri.parse(clean);
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (!"https".equals(scheme)) return;
+        boolean allowed = host.equals("aistudio.google.com")
+          || host.equals("console.groq.com")
+          || host.equals("openrouter.ai")
+          || host.equals("github.com")
+          || host.equals("console.x.ai")
+          || host.equals("platform.openai.com")
+          || host.equals("platform.deepseek.com")
+          || host.equals("console.mistral.ai");
+        if (!allowed) return;
+        runOnUiThread(() -> {
+          try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+          } catch (RuntimeException ignored) {
+            emit(json("type", "capability", "tools", false, "message", "Could not open browser for " + host));
+          }
+        });
+      } catch (Exception ignored) { }
     }
     @JavascriptInterface public void openProSettings() { runOnUiThread(() -> startActivity(new Intent(MainActivity.this, ProSettingsActivity.class))); }
     @JavascriptInterface public String takeLaunchAction() {

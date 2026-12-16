@@ -145,9 +145,9 @@ final class AiAgent {
     SemanticMemoryEngine.learnFromTurn(app, task.prompt);
     String primaryKey = "";
     try { primaryKey = GeminiAccess.sanitizeKey(CredentialVault.read(prefs)); } catch (Exception ignored) { primaryKey = ""; }
-    String secondaryKey = "";
-    try { secondaryKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs)); } catch (Exception ignored) { secondaryKey = ""; }
-    String key = !primaryKey.isEmpty() ? primaryKey : secondaryKey;
+    String openRouterKey = GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs));
+    String secondaryKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
+    String key = !primaryKey.isEmpty() ? primaryKey : (!openRouterKey.isEmpty() ? openRouterKey : secondaryKey);
     boolean hasSecondaryBrain = DualBrainRouter.hasSecondaryBrain(app);
     if (key.isEmpty() && !hasSecondaryBrain) {
       String netStatus = NetworkDiagnostics.status(app);
@@ -159,8 +159,8 @@ final class AiAgent {
       }
       boolean bn = task.prompt != null && task.prompt.matches("(?s).*[\\u0980-\\u09FF].*");
       String missingKeyMsg = bn
-        ? "কোনো অ্যাক্টিভ API Key বা GitHub Token সেভ করা নেই। উপরে Settings (⚙️) খুলে তোমার Groq API Key (gsk_…), Gemini API Key অথবা GitHub Token (ghp_… / github_pat_…) পেস্ট করে Save চাপো।"
-        : "No active API key or GitHub token is saved. Open Settings (⚙️) and paste your Groq API key (gsk_…), Gemini API key, or GitHub Personal Access Token (ghp_… / github_pat_…), then tap Save.";
+        ? "কোনো অ্যাক্টিভ API Key বা Token সেভ করা নেই। উপরে Settings (⚙️) খুলে মাত্র ১টি ফ্রি OpenRouter Key (সব মডেল), GitHub Token (ChatGPT/Grok/DeepSeek), অথবা Gemini/Groq Key পেস্ট করে Save চাপো।"
+        : "No active API key or token is saved. Open Settings (⚙️) and paste 1 free OpenRouter key (unlocks all models), a GitHub token, or a Gemini/Groq key, then tap Save.";
       listener.event(json("type", "delta", "id", taskId, "text", missingKeyMsg));
       return missingKeyMsg;
     }
@@ -174,21 +174,52 @@ final class AiAgent {
     boolean recovery = task.toolStarted;
 
     String activeSlot = JarvisPrefs.activeSlot(app);
-    String model;
-    String provider;
+    String customEndpoint = JarvisPrefs.omniEndpoint(app);
+    List<OmniRouteEngine.RouteTarget> liveAutoPlan = OmniRouteEngine.buildLiveAutoPlan(
+      task.prompt, coding, math, image != null || filePayload != null,
+      primaryKey, customEndpoint, JarvisPrefs.geminiDiscoveredModels(app),
+      openRouterKey, JarvisPrefs.openrouterDiscoveredModels(app),
+      secondaryKey, JarvisPrefs.githubDiscoveredModels(app)
+    );
+    String model = "";
+    String provider = "";
+    String activeSlotEmit = activeSlot;
     boolean autoSwitchUsed = false;
 
-    boolean useSecondarySlot = (GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) || primaryKey.isEmpty()) && !secondaryKey.isEmpty();
-    if (useSecondarySlot) {
+    if (JarvisPrefs.SLOT_AUTO.equals(activeSlot) && !liveAutoPlan.isEmpty()) {
+      OmniRouteEngine.RouteTarget top = liveAutoPlan.get(0);
+      key = top.apiKey;
+      provider = top.provider;
+      model = top.model;
+      activeSlotEmit = JarvisPrefs.SLOT_AUTO;
+      autoSwitchUsed = true;
+    } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(activeSlot) && !openRouterKey.isEmpty()) {
+      key = openRouterKey;
+      provider = GeminiAccess.PROVIDER_OPENROUTER;
+      activeSlotEmit = GeminiAccess.PROVIDER_OPENROUTER;
+      autoSwitchUsed = JarvisPrefs.openrouterAutoSwitch(app);
+      String savedOrModel = JarvisPrefs.openrouterModel(app);
+      model = (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, savedOrModel))
+        ? GeminiAccess.pickSmartOpenRouterModel(task.prompt, JarvisPrefs.openrouterDiscoveredModels(app), coding, math, image != null)
+        : savedOrModel;
+    } else if ((GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) || (primaryKey.isEmpty() && openRouterKey.isEmpty())) && !secondaryKey.isEmpty()) {
       key = secondaryKey;
-      provider = GeminiAccess.detectProvider(key, "");
+      activeSlotEmit = GeminiAccess.PROVIDER_GITHUB;
+      provider = GeminiAccess.detectProvider(key, "", customEndpoint);
       if (GeminiAccess.PROVIDER_GROQ.equals(provider)) {
         autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app) || JarvisPrefs.geminiAutoSwitch(app);
         String savedSecModel = JarvisPrefs.dualBrainModel(app);
         model = (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, savedSecModel))
           ? GeminiAccess.pickSmartGroqModel(task.prompt, JarvisPrefs.geminiDiscoveredModels(app), coding, math, image != null)
           : savedSecModel;
-      } else if (GeminiAccess.PROVIDER_GROK.equals(provider)) {
+      } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(provider) || GeminiAccess.PROVIDER_CUSTOM.equals(provider)) {
+        autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app) || JarvisPrefs.geminiAutoSwitch(app);
+        String savedSecModel = JarvisPrefs.dualBrainModel(app);
+        model = (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, savedSecModel))
+          ? GeminiAccess.pickSmartOpenRouterModel(task.prompt, JarvisPrefs.geminiDiscoveredModels(app), coding, math, image != null)
+          : savedSecModel;
+      } else if (GeminiAccess.PROVIDER_GROK.equals(provider) || GeminiAccess.PROVIDER_OPENAI.equals(provider)
+          || GeminiAccess.PROVIDER_DEEPSEEK.equals(provider) || GeminiAccess.PROVIDER_MISTRAL.equals(provider)) {
         String savedSecModel = JarvisPrefs.dualBrainModel(app);
         model = GeminiAccess.isProviderModelMatch(provider, savedSecModel)
           ? savedSecModel
@@ -201,14 +232,24 @@ final class AiAgent {
           ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
           : savedSecModel;
       }
+    } else if (primaryKey.isEmpty() && !openRouterKey.isEmpty()) {
+      key = openRouterKey;
+      provider = GeminiAccess.PROVIDER_OPENROUTER;
+      activeSlotEmit = GeminiAccess.PROVIDER_OPENROUTER;
+      autoSwitchUsed = JarvisPrefs.openrouterAutoSwitch(app);
+      String savedOrModel = JarvisPrefs.openrouterModel(app);
+      model = (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, savedOrModel))
+        ? GeminiAccess.pickSmartOpenRouterModel(task.prompt, JarvisPrefs.openrouterDiscoveredModels(app), coding, math, image != null)
+        : savedOrModel;
     } else {
       key = primaryKey;
+      activeSlotEmit = GeminiAccess.PROVIDER_GEMINI;
       model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim();
       if ("gemini-3.5-flash".equalsIgnoreCase(model)) {
         model = GeminiAccess.DEFAULT_GEMINI_MODEL;
         prefs.edit().putString("model", model).apply();
       }
-      provider = GeminiAccess.detectProvider(key, model);
+      provider = GeminiAccess.detectProvider(key, model, customEndpoint);
       if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
         autoSwitchUsed = JarvisPrefs.geminiAutoSwitch(app);
         if (autoSwitchUsed) {
@@ -222,6 +263,12 @@ final class AiAgent {
           List<String> discovered = JarvisPrefs.geminiDiscoveredModels(app);
           model = GeminiAccess.pickSmartGroqModel(task.prompt, discovered, coding, math, image != null);
         }
+      } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(provider) || GeminiAccess.PROVIDER_CUSTOM.equals(provider)) {
+        autoSwitchUsed = JarvisPrefs.geminiAutoSwitch(app);
+        if (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, model)) {
+          List<String> discovered = JarvisPrefs.geminiDiscoveredModels(app);
+          model = GeminiAccess.pickSmartOpenRouterModel(task.prompt, discovered, coding, math, image != null);
+        }
       } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
         autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app);
         model = autoSwitchUsed
@@ -229,10 +276,18 @@ final class AiAgent {
           : JarvisPrefs.dualBrainModel(app);
       }
       if (!GeminiAccess.isProviderModelMatch(provider, model)) {
-        if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
+        OmniRouteEngine.RouteTarget cross = OmniRouteEngine.resolveTargetForModel(model, primaryKey, customEndpoint, openRouterKey, secondaryKey);
+        if (cross != null) {
+          provider = cross.provider;
+          key = cross.apiKey;
+          model = cross.model;
+          activeSlotEmit = cross.slot;
+        } else if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
           model = GeminiAccess.DEFAULT_GEMINI_MODEL;
         } else if (GeminiAccess.PROVIDER_GROQ.equals(provider)) {
           model = GeminiAccess.pickSmartGroqModel(task.prompt, JarvisPrefs.geminiDiscoveredModels(app), coding, math, image != null);
+        } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(provider) || GeminiAccess.PROVIDER_CUSTOM.equals(provider)) {
+          model = GeminiAccess.pickSmartOpenRouterModel(task.prompt, JarvisPrefs.geminiDiscoveredModels(app), coding, math, image != null);
         } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
           model = GeminiAccess.isProviderModelMatch(provider, JarvisPrefs.dualBrainModel(app))
             ? JarvisPrefs.dualBrainModel(app)
@@ -240,7 +295,7 @@ final class AiAgent {
         } else {
           try {
             GeminiAccess.VerificationResult detected = new GeminiAccess(connections::open)
-              .verifyAndDetectModel(key, "", listener::connection);
+              .verifyAndDetectModel(key, "", customEndpoint, listener::connection);
             provider = detected.provider;
             model = detected.model;
           } catch (Exception ignored) {
@@ -250,11 +305,11 @@ final class AiAgent {
         prefs.edit().putString("model", model).putString("provider", provider).apply();
       }
     }
-    if (!model.matches("[A-Za-z0-9._/-]{1,120}")) throw new GeminiAccess.Failure("MODEL_FORMAT_INVALID", 0, "Enter a valid model identifier in Settings.");
+    if (!model.matches("[A-Za-z0-9._:/-]{1,120}")) throw new GeminiAccess.Failure("MODEL_FORMAT_INVALID", 0, "Enter a valid model identifier in Settings.");
     listener.event(json(
       "type", "model-active",
       "id", taskId,
-      "slot", useSecondarySlot ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
+      "slot", activeSlotEmit,
       "provider", provider,
       "model", model,
       "label", GeminiAccess.shortModelLabel(provider, model),
@@ -423,6 +478,31 @@ final class AiAgent {
       if (primaryError instanceof InterruptedException) throw primaryError;
       int errStatus = (primaryError instanceof GeminiAccess.Failure) ? ((GeminiAccess.Failure) primaryError).status : 0;
       boolean isHardAuthError = compactProvider && (errStatus == 401 || errStatus == 403);
+      if (!recovery && !liveAutoPlan.isEmpty()) {
+        for (OmniRouteEngine.RouteTarget alt : liveAutoPlan) {
+          if (alt.provider.equals(provider) && alt.model.equalsIgnoreCase(model)) continue;
+          if (isHardAuthError && alt.provider.equals(provider)) continue;
+          try {
+            listener.event(json("type", "model-active", "id", taskId, "slot", JarvisPrefs.SLOT_AUTO,
+              "provider", alt.provider, "model", alt.model,
+              "label", GeminiAccess.shortModelLabel(alt.provider, alt.model), "auto", true));
+            listener.event(json("type", "capability", "tools", true,
+              "message", "Live server auto-switched → " + GeminiAccess.shortModelLabel(alt.provider, alt.model) + "."));
+            String compactSys = DualBrainRouter.buildCompactChatSystemPrompt(instruction);
+            String altAnswer = GeminiAccess.PROVIDER_GEMINI.equals(alt.provider)
+              ? runGeminiLoop(alt.apiKey, alt.model, alt.model, true, prefs, instruction, contents, task, effectivePrompt, recovery, research, writingOrCoding, coding, math, inlineCalc)
+              : runOpenAi(alt.provider, alt.apiKey, alt.model, prefs, compactSys, history, task, effectivePrompt, image, recovery, writingOrCoding, coding, math);
+            if (altAnswer != null && !altAnswer.trim().isEmpty()) {
+              OmniRouteEngine.recordSuccess(alt.provider, alt.model);
+              return altAnswer.trim();
+            }
+          } catch (InterruptedException ie) {
+            throw ie;
+          } catch (GeminiAccess.Failure altFail) {
+            OmniRouteEngine.recordFailure(alt.provider, alt.model, altFail.status);
+          } catch (Exception ignored) { }
+        }
+      }
       if (hasSecondaryBrain && (JarvisPrefs.dualBrainFailover(app) || compactProvider) && !isHardAuthError && !recovery) {
         try {
           String ghModel = GeminiAccess.PROVIDER_GROQ.equals(provider)
@@ -431,7 +511,7 @@ final class AiAgent {
               ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
               : JarvisPrefs.dualBrainModel(app));
           String fbProvider = GeminiAccess.PROVIDER_GROQ.equals(provider) ? GeminiAccess.PROVIDER_GROQ : GeminiAccess.PROVIDER_GITHUB;
-          listener.event(json("type", "model-active", "id", taskId, "slot", useSecondarySlot ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
+          listener.event(json("type", "model-active", "id", taskId, "slot", activeSlotEmit,
             "provider", fbProvider, "model", ghModel,
             "label", GeminiAccess.shortModelLabel(fbProvider, ghModel), "auto", true));
           if (!compactProvider) {
@@ -634,7 +714,13 @@ final class AiAgent {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     boolean compactBudget = isGroq || isGithub;
+    boolean compressionOn = JarvisPrefs.omniCompression(app);
     String systemTextForOpenAi = compactBudget ? DualBrainRouter.trimForGithubFreeTier(instruction, 3600) : instruction;
+    if (compressionOn && systemTextForOpenAi.length() > 3600) {
+      OmniRouteEngine.CompressionResult sysCmp = OmniRouteEngine.compressPromptText(systemTextForOpenAi, 0);
+      systemTextForOpenAi = sysCmp.text;
+      OmniRouteEngine.recordTokensSaved(app, sysCmp.estimatedTokensSaved);
+    }
     String userTextForModel = compactBudget ? DualBrainRouter.trimForGithubFreeTier(effectivePrompt, 5000) : effectivePrompt;
     JSONArray messages = new JSONArray();
     messages.put(json("role", "system", "content", systemTextForOpenAi));
@@ -658,15 +744,13 @@ final class AiAgent {
     } else {
       messages.put(json("role", "user", "content", userTextForModel));
     }
-    JSONArray openAiTools = compactBudget ? MobileTools.compactOpenAiTools() : MobileTools.openAiTools();
-    List<String> groqFallbacks = new ArrayList<>();
-    if (isGroq) {
-      groqFallbacks.addAll(GeminiAccess.groqFallbackCandidates(model));
-    } else if (isGithub) {
-      for (String gm : GeminiAccess.PREFERRED_GITHUB_MODELS) {
-        if (!gm.equalsIgnoreCase(model)) groqFallbacks.add(gm);
-      }
+    if (compressionOn && messages.length() > 5) {
+      OmniRouteEngine.MessagesCompressionResult msgCmp = OmniRouteEngine.compressOpenAiMessages(messages, compactBudget ? 260 : 520);
+      messages = msgCmp.messages;
+      OmniRouteEngine.recordTokensSaved(app, msgCmp.estimatedTokensSaved);
     }
+    JSONArray openAiTools = compactBudget ? MobileTools.compactOpenAiTools() : MobileTools.openAiTools();
+    List<String> groqFallbacks = GeminiAccess.providerFallbackCandidates(provider, model);
     int groqFallbackIdx = 0;
     StringBuilder visible = new StringBuilder();
     boolean suppressFunctions = recovery;
@@ -687,11 +771,13 @@ final class AiAgent {
         if (useStream && received.text.length() == 0 && received.calls.length() == 0) {
           received = streamOpenAi(provider, key, model, messages, suppressFunctions ? null : openAiTools, false, coding || writingOrCoding || math, openAiMaxTokens);
         }
-        if (received.text.length() == 0 && received.calls.length() == 0 && (isGroq || isGithub) && groqFallbackIdx < groqFallbacks.size()) {
+        if (received.text.length() == 0 && received.calls.length() == 0 && groqFallbackIdx < groqFallbacks.size()) {
           throw new GeminiAccess.Failure("EMPTY_RESPONSE", 502, "Model returned an empty response.");
         }
+        OmniRouteEngine.recordSuccess(provider, model);
       } catch (GeminiAccess.Failure failure) {
         int code = failure.status;
+        OmniRouteEngine.recordFailure(provider, model, code);
         // 1. Salvage Groq's tool_use_failed XML/JSON function calls directly if present!
         if (code == 400 && !suppressFunctions && !failure.failedGeneration.isEmpty()) {
           JSONArray salvaged = parseFailedGenerationToolCalls(failure.failedGeneration);
@@ -701,15 +787,15 @@ final class AiAgent {
           }
         }
         if (received == null) {
-          // 2. Strip image attachment if the selected Groq/Grok/GitHub model is text-only.
+          // 2. Strip image attachment if the selected Groq/Grok/GitHub/OpenAI model is text-only.
           if (!imageStripped && round == 0 && visible.length() == 0 && (code == 400 || code == 413 || code == 422)) {
             imageStripped = true;
             messages.put(userMsgIndex, json("role", "user", "content", userTextForModel));
             round--;
             continue;
           }
-          // 3. On Groq or GitHub Models, if tools caused 400/413/422/5xx, retry current model without tools & with compact system prompt BEFORE rotating models.
-          if (compactBudget && !suppressFunctions && (code == 400 || code == 413 || code == 422 || code >= 500)) {
+          // 3. If tools caused 400/413/422/5xx on compact tier or reasoning models, retry current model without tools BEFORE rotating models.
+          if ((compactBudget || OmniRouteEngine.isReasoningModel(model)) && !suppressFunctions && (code == 400 || code == 413 || code == 422 || code >= 500)) {
             suppressFunctions = true;
             messages.put(0, json("role", "system", "content", DualBrainRouter.buildCompactChatSystemPrompt(instruction)));
             openAiMaxTokens = Math.min(openAiMaxTokens, 1536);
@@ -736,7 +822,7 @@ final class AiAgent {
             autoDetectTried = true;
             try {
               GeminiAccess.VerificationResult detected = new GeminiAccess(connections::open)
-                .verifyAndDetectModel(key, "", listener::connection);
+                .verifyAndDetectModel(key, "", JarvisPrefs.omniEndpoint(app), listener::connection);
               if (!detected.model.isEmpty() && !detected.model.equalsIgnoreCase(model)) {
                 provider = detected.provider;
                 model = detected.model;
@@ -746,15 +832,15 @@ final class AiAgent {
               }
             } catch (Exception ignored) { }
           }
-          // 6. Rotate across active Groq or GitHub Models fallback candidates on 400/404/413/422/429/5xx.
-          if ((isGroq || isGithub) && groqFallbackIdx < groqFallbacks.size()
+          // 6. Quota-aware OmniRoute Combo failover across healthy provider candidates on 400/404/413/422/429/5xx.
+          if (groqFallbackIdx < groqFallbacks.size()
               && (code == 400 || code == 404 || code == 413 || code == 422 || code == 429 || code >= 500)) {
             model = groqFallbacks.get(groqFallbackIdx++);
             listener.event(json("type", "model-active", "id", taskId,
               "slot", isGithub ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI,
               "provider", provider, "model", model,
               "label", GeminiAccess.shortModelLabel(provider, model), "auto", true));
-            if (isGroq && code == 404) {
+            if ((isGroq || GeminiAccess.PROVIDER_OPENROUTER.equals(provider)) && code == 404) {
               prefs.edit().putString("model", model).apply();
             }
             round--;
@@ -851,7 +937,8 @@ final class AiAgent {
   private Round streamOpenAi(String provider, String key, String model, JSONArray messages, JSONArray tools, boolean useStream, boolean highPrecision, int maxTokens) throws Exception {
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     if (!isGithub) {
-      return streamOpenAiAtEndpoint(provider, GeminiAccess.endpointForProvider(provider), false, key, model, messages, tools, useStream, highPrecision, maxTokens);
+      String endpoint = OmniRouteEngine.resolveEndpoint(app, provider);
+      return streamOpenAiAtEndpoint(provider, endpoint, false, key, model, messages, tools, useStream, highPrecision, maxTokens);
     }
     String[] endpoints = new String[] { GeminiAccess.GITHUB_PRIMARY_ENDPOINT, GeminiAccess.GITHUB_AZURE_ENDPOINT };
     Exception lastErr = null;
@@ -875,8 +962,9 @@ final class AiAgent {
 
   private Round streamOpenAiAtEndpoint(String provider, String baseEndpoint, boolean azureEndpoint, String key, String model, JSONArray messages, JSONArray tools, boolean useStream, boolean highPrecision, int maxTokens) throws Exception {
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+    boolean isOpenRouter = GeminiAccess.PROVIDER_OPENROUTER.equals(provider);
     String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
-    boolean isReasoning = lowM.contains("deepseek-r1") || lowM.contains("/o1") || lowM.contains("/o3") || lowM.contains("/o4");
+    boolean isReasoning = OmniRouteEngine.isReasoningModel(model);
     boolean isDeepSeek = lowM.contains("deepseek");
     int effectiveMaxTokens = (isGithub && isReasoning) ? Math.min(1536, maxTokens) : maxTokens;
     JSONObject request = json(
@@ -909,6 +997,9 @@ final class AiAgent {
         connection.setRequestProperty("Accept-Encoding", "identity");
         if (isGithub && !azureEndpoint) {
           connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+        } else if (isOpenRouter) {
+          connection.setRequestProperty("HTTP-Referer", OmniRouteEngine.OPENROUTER_REFERER);
+          connection.setRequestProperty("X-Title", OmniRouteEngine.OPENROUTER_TITLE);
         }
         connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
         connection.setRequestProperty("Authorization", "Bearer " + key);

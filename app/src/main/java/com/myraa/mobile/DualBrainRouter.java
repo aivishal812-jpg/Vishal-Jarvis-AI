@@ -53,12 +53,20 @@ final class DualBrainRouter {
     if (CredentialVault.hasGithubToken(prefs) && !GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs)).isEmpty()) {
       return true;
     }
+    if (CredentialVault.hasOpenRouterToken(prefs) && !GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs)).isEmpty()) {
+      return true;
+    }
     try {
       String primary = GeminiAccess.sanitizeKey(CredentialVault.read(prefs));
-      String pProv = GeminiAccess.detectProvider(primary, "");
+      String pProv = GeminiAccess.detectProvider(primary, "", JarvisPrefs.omniEndpoint(context));
       return !primary.isEmpty() && (GeminiAccess.PROVIDER_GITHUB.equals(pProv)
         || GeminiAccess.PROVIDER_GROQ.equals(pProv)
-        || GeminiAccess.PROVIDER_GROK.equals(pProv));
+        || GeminiAccess.PROVIDER_GROK.equals(pProv)
+        || GeminiAccess.PROVIDER_OPENROUTER.equals(pProv)
+        || GeminiAccess.PROVIDER_OPENAI.equals(pProv)
+        || GeminiAccess.PROVIDER_DEEPSEEK.equals(pProv)
+        || GeminiAccess.PROVIDER_MISTRAL.equals(pProv)
+        || GeminiAccess.PROVIDER_CUSTOM.equals(pProv));
     } catch (Exception ignored) {
       return false;
     }
@@ -105,51 +113,64 @@ final class DualBrainRouter {
     return trimForGithubFreeTier(compact.toString(), 2200);
   }
 
-  /** Calls the configured Secondary Brain (GitHub Models or Groq LPU) with automatic model fallback and free-tier token safety. */
+  /** Calls the configured Secondary Brain (GitHub Models, OpenRouter, OpenAI, DeepSeek, Mistral, Groq, Grok, or Custom OmniRoute) with cooldown routing. */
   static String callSecondaryBrain(Context context, String systemPrompt, String userPrompt, int maxTokens,
       AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
     SharedPreferences prefs = JarvisPrefs.get(context);
+    String customEndpoint = JarvisPrefs.omniEndpoint(context);
     String ghToken = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
+    if (ghToken.isEmpty()) {
+      ghToken = GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs));
+    }
     if (ghToken.isEmpty()) {
       try {
         String primaryKey = GeminiAccess.sanitizeKey(CredentialVault.read(prefs));
-        String pProv = GeminiAccess.detectProvider(primaryKey, "");
-        if (GeminiAccess.PROVIDER_GITHUB.equals(pProv)
-            || GeminiAccess.PROVIDER_GROQ.equals(pProv)
-            || GeminiAccess.PROVIDER_GROK.equals(pProv)) {
+        String pProv = GeminiAccess.detectProvider(primaryKey, "", customEndpoint);
+        if (GeminiAccess.isOpenAiStyleProvider(pProv)) {
           ghToken = primaryKey;
         }
       } catch (Exception ignored) { }
     }
     if (ghToken.isEmpty()) {
-      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token or Groq API key in Settings.");
+      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub PAT, OpenRouter (sk-or-…), OpenAI, or Groq API key in Settings.");
     }
-    String secProvider = GeminiAccess.detectProvider(ghToken, "");
-    String preferred = JarvisPrefs.dualBrainModel(context);
+    String secProvider = GeminiAccess.detectProvider(ghToken, "", customEndpoint);
+    String resolvedEndpoint = OmniRouteEngine.resolveEndpoint(context, secProvider);
+    String preferred = GeminiAccess.PROVIDER_OPENROUTER.equals(secProvider)
+      ? JarvisPrefs.openrouterModel(context)
+      : JarvisPrefs.dualBrainModel(context);
     List<String> candidates = new ArrayList<>();
     if (preferred != null && !preferred.isEmpty() && GeminiAccess.isProviderModelMatch(secProvider, preferred)) {
       candidates.add(preferred);
     }
-    String[] fallbackPool = GeminiAccess.PROVIDER_GROQ.equals(secProvider) ? GeminiAccess.PREFERRED_GROQ_MODELS
-      : GeminiAccess.PROVIDER_GROK.equals(secProvider) ? GeminiAccess.PREFERRED_GROK_MODELS
-      : GeminiAccess.PREFERRED_GITHUB_MODELS;
-    for (String m : fallbackPool) {
+    for (String m : GeminiAccess.preferredModelsForProvider(secProvider)) {
       if (!candidates.contains(m)) candidates.add(m);
     }
+    candidates = OmniRouteEngine.orderAvailableCandidates(secProvider, candidates);
 
     String safeSys = buildCompactChatSystemPrompt(systemPrompt);
-    String safeUser = trimForGithubFreeTier(userPrompt, 5000);
+    String rawUser = userPrompt == null ? "" : userPrompt;
+    String safeUser = trimForGithubFreeTier(rawUser, 5000);
+    if (JarvisPrefs.omniCompression(context)) {
+      OmniRouteEngine.CompressionResult compressed = OmniRouteEngine.compressPromptText(safeUser, 4600);
+      safeUser = compressed.text;
+      OmniRouteEngine.recordTokensSaved(context, compressed.estimatedTokensSaved);
+    }
     int safeMaxTokens = Math.max(256, Math.min(2048, maxTokens));
 
     Exception lastErr = null;
     for (String model : candidates) {
       try {
-        String out = callGitHubModelOnce(ghToken, model, safeSys, safeUser, safeMaxTokens, conn, connSink);
-        if (out != null && !out.trim().isEmpty()) return out;
+        String out = callGitHubModelOnce(secProvider, resolvedEndpoint, ghToken, model, safeSys, safeUser, safeMaxTokens, conn, connSink);
+        if (out != null && !out.trim().isEmpty()) {
+          OmniRouteEngine.recordSuccess(secProvider, model);
+          return out;
+        }
       } catch (InterruptedException ie) {
         throw ie;
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
+        OmniRouteEngine.recordFailure(secProvider, model, f.status);
         if (f.status == 401 || f.status == 403) throw f;
       } catch (Exception e) {
         lastErr = e;
@@ -165,38 +186,40 @@ final class DualBrainRouter {
     return text.substring(0, maxChars) + "\n<!-- trimmed to fit GitHub Models free-tier token limit -->";
   }
 
-  /** Streaming Secondary Brain caller (GitHub Models or Groq LPU) for live code visibility, 4096-token free-tier safety, and automatic non-streaming fallback. */
+  /** Streaming Secondary Brain caller with OmniRoute multi-provider support, cooldown skipping, and non-streaming fallback. */
   static String callSecondaryBrainStream(Context context, String systemPrompt, String userPrompt, int maxTokens,
       AiAgent.Connections conn, CodeArchitectEngine.CancelCheck cancel, CodeArchitectEngine.ConnSink connSink,
       CodeArchitectEngine.StreamObserver observer) throws Exception {
     SharedPreferences prefs = JarvisPrefs.get(context);
+    String customEndpoint = JarvisPrefs.omniEndpoint(context);
     String ghToken = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
+    if (ghToken.isEmpty()) {
+      ghToken = GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs));
+    }
     if (ghToken.isEmpty()) {
       try {
         String primaryKey = GeminiAccess.sanitizeKey(CredentialVault.read(prefs));
-        String pProv = GeminiAccess.detectProvider(primaryKey, "");
-        if (GeminiAccess.PROVIDER_GITHUB.equals(pProv)
-            || GeminiAccess.PROVIDER_GROQ.equals(pProv)
-            || GeminiAccess.PROVIDER_GROK.equals(pProv)) {
+        String pProv = GeminiAccess.detectProvider(primaryKey, "", customEndpoint);
+        if (GeminiAccess.isOpenAiStyleProvider(pProv)) {
           ghToken = primaryKey;
         }
       } catch (Exception ignored) { }
     }
     if (ghToken.isEmpty()) {
-      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token or Groq API key in Settings.");
+      throw new GeminiAccess.Failure("GITHUB_TOKEN_MISSING", 0, "Add a GitHub Personal Access Token, OpenRouter (sk-or-…), or Groq API key in Settings.");
     }
-    String secProvider = GeminiAccess.detectProvider(ghToken, "");
-    String preferred = JarvisPrefs.dualBrainModel(context);
+    String secProvider = GeminiAccess.detectProvider(ghToken, "", customEndpoint);
+    String resolvedEndpoint = OmniRouteEngine.resolveEndpoint(context, secProvider);
+    String preferred = GeminiAccess.PROVIDER_OPENROUTER.equals(secProvider)
+      ? JarvisPrefs.openrouterModel(context)
+      : JarvisPrefs.dualBrainModel(context);
     List<String> candidates = new ArrayList<>();
     if (preferred != null && !preferred.isEmpty()
         && GeminiAccess.isProviderModelMatch(secProvider, preferred)
-        && !preferred.toLowerCase(Locale.ROOT).contains("deepseek-r1")) {
+        && !OmniRouteEngine.isReasoningModel(preferred)) {
       candidates.add(preferred);
     }
-    String[] fallbackPool = GeminiAccess.PROVIDER_GROQ.equals(secProvider) ? GeminiAccess.PREFERRED_GROQ_MODELS
-      : GeminiAccess.PROVIDER_GROK.equals(secProvider) ? GeminiAccess.PREFERRED_GROK_MODELS
-      : GeminiAccess.PREFERRED_GITHUB_MODELS;
-    for (String m : fallbackPool) {
+    for (String m : GeminiAccess.preferredModelsForProvider(secProvider)) {
       if (!candidates.contains(m)) candidates.add(m);
     }
     if (preferred != null && !preferred.isEmpty()
@@ -204,35 +227,44 @@ final class DualBrainRouter {
         && !candidates.contains(preferred)) {
       candidates.add(preferred);
     }
+    candidates = OmniRouteEngine.orderAvailableCandidates(secProvider, candidates);
     int safeMaxTokens = Math.max(512, Math.min(4096, maxTokens));
     String safeSys = trimForGithubFreeTier(systemPrompt, 4200);
     String safeUser = trimForGithubFreeTier(userPrompt, 12000);
+    if (JarvisPrefs.omniCompression(context)) {
+      OmniRouteEngine.CompressionResult compressed = OmniRouteEngine.compressPromptText(safeUser, 11000);
+      safeUser = compressed.text;
+      OmniRouteEngine.recordTokensSaved(context, compressed.estimatedTokensSaved);
+    }
     Exception lastErr = null;
     for (String model : candidates) {
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
       if (observer != null) {
-        observer.onStatus("writing", (GeminiAccess.PROVIDER_GROQ.equals(secProvider) ? "Groq LPU (" : "GitHub Models (") + model + ") streaming live…");
+        observer.onStatus("writing", GeminiAccess.shortModelLabel(secProvider, model) + " streaming live…");
       }
       try {
         String streamed = CodeArchitectEngine.callOpenAiStreamOnce(
-          secProvider, ghToken, model, safeSys, safeUser,
+          secProvider, resolvedEndpoint, ghToken, model, safeSys, safeUser,
           safeMaxTokens, conn, cancel, connSink, observer);
         String cleaned = AiAgent.stripReasoningTags(streamed).trim();
         if (!cleaned.isEmpty() && cleaned.contains("<")) {
+          OmniRouteEngine.recordSuccess(secProvider, model);
           return streamed;
         }
         // Fallback: if SSE stream yielded empty/non-HTML, retry once non-streaming
-        String nonStream = callGitHubModelOnce(ghToken, model, safeSys, safeUser, safeMaxTokens, conn, connSink);
+        String nonStream = callGitHubModelOnce(secProvider, resolvedEndpoint, ghToken, model, safeSys, safeUser, safeMaxTokens, conn, connSink);
         String nonStreamClean = AiAgent.stripReasoningTags(nonStream).trim();
         if (!nonStreamClean.isEmpty() && nonStreamClean.contains("<")) {
+          OmniRouteEngine.recordSuccess(secProvider, model);
           if (observer != null) observer.onChunk(nonStreamClean, nonStreamClean);
           return nonStreamClean;
         }
-        lastErr = new GeminiAccess.Failure("GITHUB_EMPTY_HTML", 502, "GitHub model " + model + " returned empty code.");
+        lastErr = new GeminiAccess.Failure("GITHUB_EMPTY_HTML", 502, "Model " + model + " returned empty code.");
       } catch (InterruptedException ie) {
         throw ie;
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
+        OmniRouteEngine.recordFailure(secProvider, model, f.status);
         if (f.status == 401 || f.status == 403) {
           throw f;
         }
@@ -240,18 +272,19 @@ final class DualBrainRouter {
         if ((f.status == 400 || f.status == 413) && safeUser.length() > 3500) {
           try {
             String compactUser = trimForGithubFreeTier(safeUser, 3000);
-            String compactOut = callGitHubModelOnce(ghToken, model, trimForGithubFreeTier(safeSys, 2400), compactUser, 3072, conn, connSink);
+            String compactOut = callGitHubModelOnce(secProvider, resolvedEndpoint, ghToken, model, trimForGithubFreeTier(safeSys, 2400), compactUser, 3072, conn, connSink);
             String compactClean = AiAgent.stripReasoningTags(compactOut).trim();
             if (!compactClean.isEmpty() && compactClean.contains("<")) {
+              OmniRouteEngine.recordSuccess(secProvider, model);
               if (observer != null) observer.onChunk(compactClean, compactClean);
               return compactClean;
             }
           } catch (Exception ignoredCompact) { }
         }
       } catch (Exception e) {
-        // Never abort the entire GitHub Models fallback loop on a single model's JSON/socket error
+        // Never abort the entire fallback loop on a single model's JSON/socket error
         lastErr = new GeminiAccess.Failure("GITHUB_MODEL_ERROR", 502,
-          "GitHub Models (" + model + "): " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+          "AI Gateway (" + model + "): " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
       }
     }
     if (lastErr != null) throw lastErr;
@@ -347,24 +380,31 @@ final class DualBrainRouter {
   static String callGitHubModelOnce(String rawToken, String model, String systemPrompt, String userPrompt,
       int maxTokens, AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
     String token = GeminiAccess.sanitizeKey(rawToken);
-    String tokenProv = GeminiAccess.detectProvider(token, "");
-    boolean isGroqOrGrok = GeminiAccess.PROVIDER_GROQ.equals(tokenProv) || GeminiAccess.PROVIDER_GROK.equals(tokenProv);
+    String tokenProv = GeminiAccess.detectProvider(token, model);
+    return callGitHubModelOnce(tokenProv, GeminiAccess.endpointForProvider(tokenProv), token, model, systemPrompt, userPrompt, maxTokens, conn, connSink);
+  }
+
+  static String callGitHubModelOnce(String tokenProv, String baseEndpointOverride, String rawToken, String model, String systemPrompt, String userPrompt,
+      int maxTokens, AiAgent.Connections conn, CodeArchitectEngine.ConnSink connSink) throws Exception {
+    String token = GeminiAccess.sanitizeKey(rawToken);
+    boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(tokenProv);
+    boolean isOpenRouter = GeminiAccess.PROVIDER_OPENROUTER.equals(tokenProv);
     String effectiveModel = model;
-    if (isGroqOrGrok && !GeminiAccess.isProviderModelMatch(tokenProv, effectiveModel)) {
+    if (!isGithub && !GeminiAccess.isProviderModelMatch(tokenProv, effectiveModel)) {
       effectiveModel = GeminiAccess.pickBestOpenAiModel(tokenProv, "", java.util.Collections.emptyList());
     }
-    String lowM = effectiveModel == null ? "" : effectiveModel.toLowerCase(Locale.ROOT);
-    boolean isReasoning = lowM.contains("deepseek-r1") || lowM.contains("/o1") || lowM.contains("/o3") || lowM.contains("/o4");
+    boolean isReasoning = OmniRouteEngine.isReasoningModel(effectiveModel);
     String boundedSys = trimForGithubFreeTier(buildCompactChatSystemPrompt(systemPrompt), isReasoning ? 1600 : 3600);
     String boundedUser = trimForGithubFreeTier(userPrompt == null ? "" : userPrompt, isReasoning ? 3200 : 8000);
     int boundedMaxTokens = Math.max(256, Math.min(isReasoning ? 1536 : 3072, maxTokens));
     JSONArray messages = new JSONArray()
       .put(new JSONObject().put("role", "system").put("content", boundedSys))
       .put(new JSONObject().put("role", "user").put("content", boundedUser));
-    String[] endpoints = isGroqOrGrok
-      ? new String[] { GeminiAccess.endpointForProvider(tokenProv) }
-      : new String[] { GeminiAccess.GITHUB_PRIMARY_ENDPOINT, GeminiAccess.GITHUB_AZURE_ENDPOINT };
-    String errProvider = isGroqOrGrok ? tokenProv : GeminiAccess.PROVIDER_GITHUB;
+    String[] endpoints = isGithub
+      ? new String[] { GeminiAccess.GITHUB_PRIMARY_ENDPOINT, GeminiAccess.GITHUB_AZURE_ENDPOINT }
+      : new String[] { (baseEndpointOverride == null || baseEndpointOverride.trim().isEmpty())
+          ? GeminiAccess.endpointForProvider(tokenProv) : baseEndpointOverride.trim() };
+    String errProvider = isGithub ? GeminiAccess.PROVIDER_GITHUB : tokenProv;
     Exception lastErr = null;
 
     for (String baseEndpoint : endpoints) {
@@ -394,10 +434,13 @@ final class DualBrainRouter {
           connection.setReadTimeout(95000);
           connection.setDoOutput(true);
           connection.setRequestProperty("Content-Type", "application/json");
-          connection.setRequestProperty("Accept", (isGroqOrGrok || azureEndpoint) ? "application/json" : "application/vnd.github+json");
+          connection.setRequestProperty("Accept", (isGithub && !azureEndpoint) ? "application/vnd.github+json" : "application/json");
           connection.setRequestProperty("Accept-Encoding", "identity");
-          if (!isGroqOrGrok && !azureEndpoint) {
+          if (isGithub && !azureEndpoint) {
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+          } else if (isOpenRouter) {
+            connection.setRequestProperty("HTTP-Referer", OmniRouteEngine.OPENROUTER_REFERER);
+            connection.setRequestProperty("X-Title", OmniRouteEngine.OPENROUTER_TITLE);
           }
           connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
           connection.setRequestProperty("Authorization", "Bearer " + token);

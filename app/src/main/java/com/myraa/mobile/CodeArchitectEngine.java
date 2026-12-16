@@ -100,46 +100,80 @@ final class CodeArchitectEngine {
       AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     Context app = context.getApplicationContext();
     SharedPreferences prefs = app.getSharedPreferences("myraa.mobile.v1", Context.MODE_PRIVATE);
-    String key = "";
-    try { key = GeminiAccess.sanitizeKey(CredentialVault.read(prefs)); } catch (Exception ignored) { key = ""; }
+    String primaryKey = "";
+    try { primaryKey = GeminiAccess.sanitizeKey(CredentialVault.read(prefs)); } catch (Exception ignored) { primaryKey = ""; }
+    String openRouterKey = GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs));
+    String githubKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
+    String key = !primaryKey.isEmpty() ? primaryKey : (!openRouterKey.isEmpty() ? openRouterKey : githubKey);
     boolean hasGhBrain = DualBrainRouter.hasSecondaryBrain(app);
     if (key.isEmpty() && !hasGhBrain) {
-      throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add your Gemini, Grok, Groq API key or GitHub Models PAT in Settings.");
+      throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add 1 free OpenRouter key, GitHub token, or Gemini/Groq API key in Settings.");
     }
     String activeSlot = JarvisPrefs.activeSlot(app);
-    boolean preferGithubSlot = GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) && hasGhBrain;
+    String customEndpoint = JarvisPrefs.omniEndpoint(app);
+    boolean preferGithubSlot = GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) && !githubKey.isEmpty();
     String model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim().replaceFirst("^models/", "");
     if ("gemini-3.5-flash".equalsIgnoreCase(model) || model.isEmpty()) {
       model = GeminiAccess.DEFAULT_GEMINI_MODEL;
       prefs.edit().putString("model", model).apply();
     }
-    String provider = GeminiAccess.detectProvider(key, model);
-    if (preferGithubSlot) {
-      String secKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
-      String secProv = GeminiAccess.detectProvider(secKey, "");
-      if (GeminiAccess.PROVIDER_GROQ.equals(secProv) || GeminiAccess.PROVIDER_GROK.equals(secProv)) {
-        key = secKey;
+    String provider = GeminiAccess.detectProvider(key, model, customEndpoint);
+    if (JarvisPrefs.SLOT_AUTO.equals(activeSlot)) {
+      List<OmniRouteEngine.RouteTarget> plan = OmniRouteEngine.buildLiveAutoPlan(
+        userSpec, true, false, false,
+        primaryKey, customEndpoint, JarvisPrefs.geminiDiscoveredModels(app),
+        openRouterKey, JarvisPrefs.openrouterDiscoveredModels(app),
+        githubKey, JarvisPrefs.githubDiscoveredModels(app)
+      );
+      if (!plan.isEmpty()) {
+        OmniRouteEngine.RouteTarget best = plan.get(0);
+        key = best.apiKey;
+        provider = best.provider;
+        model = best.model;
+        preferGithubSlot = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+      }
+    } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(activeSlot) && !openRouterKey.isEmpty()) {
+      key = openRouterKey;
+      provider = GeminiAccess.PROVIDER_OPENROUTER;
+      preferGithubSlot = false;
+      String savedOr = JarvisPrefs.openrouterModel(app);
+      model = (JarvisPrefs.openrouterAutoSwitch(app) || !GeminiAccess.isProviderModelMatch(provider, savedOr))
+        ? GeminiAccess.pickSmartOpenRouterModel(userSpec, JarvisPrefs.openrouterDiscoveredModels(app), true, false, false)
+        : savedOr;
+    } else if (preferGithubSlot) {
+      String secProv = GeminiAccess.detectProvider(githubKey, "", customEndpoint);
+      if (GeminiAccess.isOpenAiStyleProvider(secProv) && !GeminiAccess.PROVIDER_GITHUB.equals(secProv)) {
+        key = githubKey;
         provider = secProv;
         preferGithubSlot = false;
       }
-    }
-    if (!preferGithubSlot && !key.isEmpty()) {
+    } else if (!key.isEmpty()) {
       if (GeminiAccess.PROVIDER_GEMINI.equals(provider) && JarvisPrefs.geminiAutoSwitch(app)) {
         String smart = GeminiAccess.pickSmartGeminiModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
         if (!smart.isEmpty()) model = smart;
       } else if (GeminiAccess.PROVIDER_GROQ.equals(provider) && JarvisPrefs.geminiAutoSwitch(app)) {
         String smart = GeminiAccess.pickSmartGroqModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
         if (!smart.isEmpty()) model = smart;
+      } else if ((GeminiAccess.PROVIDER_OPENROUTER.equals(provider) || GeminiAccess.PROVIDER_CUSTOM.equals(provider))
+          && JarvisPrefs.geminiAutoSwitch(app)) {
+        String smart = GeminiAccess.pickSmartOpenRouterModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
+        if (!smart.isEmpty()) model = smart;
       }
       if (!GeminiAccess.isProviderModelMatch(provider, model)) {
-        if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
+        OmniRouteEngine.RouteTarget cross = OmniRouteEngine.resolveTargetForModel(model, primaryKey, customEndpoint, openRouterKey, githubKey);
+        if (cross != null) {
+          provider = cross.provider;
+          key = cross.apiKey;
+          model = cross.model;
+          preferGithubSlot = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+        } else if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
           model = GeminiAccess.DEFAULT_GEMINI_MODEL;
         } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
           model = JarvisPrefs.dualBrainModel(app);
         } else {
           try {
             GeminiAccess.VerificationResult detected = new GeminiAccess(conn::open)
-              .verifyAndDetectModel(key, "", connSink::connection);
+              .verifyAndDetectModel(key, "", customEndpoint, connSink::connection);
             provider = detected.provider;
             model = detected.model;
           } catch (Exception ignored) {
@@ -438,7 +472,7 @@ final class CodeArchitectEngine {
       if (lastErr != null) throw lastErr;
       throw new GeminiAccess.Failure("EMPTY_STREAM", 502, "Could not generate HTML from Gemini.");
     }
-    return callOpenAiStream(provider, key, model, systemPrompt, userPrompt, conn, cancel, connSink, observer);
+    return callOpenAiStream(provider, app, key, model, systemPrompt, userPrompt, conn, cancel, connSink, observer);
   }
 
   private static String callGeminiStream(String key, String model, String systemPrompt, String userPrompt,
@@ -645,58 +679,61 @@ final class CodeArchitectEngine {
     }
   }
 
-  private static String callOpenAiStream(String provider, String key, String model, String systemPrompt, String userPrompt,
+  private static String callOpenAiStream(String provider, Context app, String key, String model, String systemPrompt, String userPrompt,
       AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
+    boolean compactProvider = isGroq || isGithub;
+    String resolvedEndpoint = OmniRouteEngine.resolveEndpoint(app, provider);
     List<String> candidates = new java.util.ArrayList<>();
     String reqModel = model == null ? "" : model.trim();
-    if (!reqModel.isEmpty() && (!isGithub || !reqModel.toLowerCase(Locale.ROOT).contains("deepseek-r1"))) {
+    if (!reqModel.isEmpty() && (!isGithub || !OmniRouteEngine.isReasoningModel(reqModel))) {
       candidates.add(reqModel);
     }
-    if (isGroq) {
-      for (String fb : GeminiAccess.groqFallbackCandidates(reqModel)) {
-        if (!candidates.contains(fb)) candidates.add(fb);
-      }
-    } else if (isGithub) {
-      for (String fb : GeminiAccess.PREFERRED_GITHUB_MODELS) {
-        if (!candidates.contains(fb)) candidates.add(fb);
-      }
-      if (!reqModel.isEmpty() && !candidates.contains(reqModel)) candidates.add(reqModel);
+    for (String fb : GeminiAccess.providerFallbackCandidates(provider, reqModel)) {
+      if (!candidates.contains(fb)) candidates.add(fb);
     }
-    int maxTokens = (isGithub || isGroq) ? 4096 : 12000;
-    String safeSys = (isGithub || isGroq) ? DualBrainRouter.trimForGithubFreeTier(systemPrompt, 4200) : systemPrompt;
-    String safeUser = (isGithub || isGroq) ? DualBrainRouter.trimForGithubFreeTier(userPrompt, 10000) : userPrompt;
+    if (isGithub && !reqModel.isEmpty() && !candidates.contains(reqModel)) candidates.add(reqModel);
+    candidates = OmniRouteEngine.orderAvailableCandidates(provider, candidates);
+    int maxTokens = compactProvider ? 4096 : 12000;
+    String safeSys = compactProvider ? DualBrainRouter.trimForGithubFreeTier(systemPrompt, 4200) : systemPrompt;
+    String safeUser = compactProvider ? DualBrainRouter.trimForGithubFreeTier(userPrompt, 10000) : userPrompt;
     GeminiAccess.Failure lastErr = null;
     for (String candidateModel : candidates) {
       if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
       try {
-        String out = callOpenAiStreamOnce(provider, key, candidateModel, safeSys, safeUser, maxTokens, conn, cancel, connSink, observer);
+        String out = callOpenAiStreamOnce(provider, resolvedEndpoint, key, candidateModel, safeSys, safeUser, maxTokens, conn, cancel, connSink, observer);
         String clean = AiAgent.stripReasoningTags(out).trim();
-        if (!clean.isEmpty() && clean.contains("<")) return out;
+        if (!clean.isEmpty() && clean.contains("<")) {
+          OmniRouteEngine.recordSuccess(provider, candidateModel);
+          return out;
+        }
         // If SSE stream returned empty on GitHub Models or Groq, immediately retry non-streaming JSON
-        if (isGithub || isGroq) {
-          String nonStream = DualBrainRouter.callGitHubModelOnce(key, candidateModel, safeSys, safeUser, maxTokens, conn, connSink);
+        if (compactProvider) {
+          String nonStream = DualBrainRouter.callGitHubModelOnce(provider, resolvedEndpoint, key, candidateModel, safeSys, safeUser, maxTokens, conn, connSink);
           String nonStreamClean = AiAgent.stripReasoningTags(nonStream).trim();
           if (!nonStreamClean.isEmpty() && nonStreamClean.contains("<")) {
+            OmniRouteEngine.recordSuccess(provider, candidateModel);
             if (observer != null) observer.onChunk(nonStreamClean, nonStreamClean);
             return nonStreamClean;
           }
         }
         lastErr = new GeminiAccess.Failure("EMPTY_HTML_STREAM", 502, "Model " + candidateModel + " returned empty HTML.");
-        if (!isGroq && !isGithub) throw lastErr;
+        if (!GeminiAccess.isOpenAiStyleProvider(provider)) throw lastErr;
       } catch (GeminiAccess.Failure f) {
         lastErr = f;
-        if ((!isGroq && !isGithub) || f.status == 401 || f.status == 403) {
+        OmniRouteEngine.recordFailure(provider, candidateModel, f.status);
+        if (f.status == 401 || f.status == 403) {
           throw f;
         }
-        if ((isGithub || isGroq) && (f.status == 400 || f.status == 413) && safeUser.length() > 3500) {
+        if (compactProvider && (f.status == 400 || f.status == 413) && safeUser.length() > 3500) {
           try {
             String compact = DualBrainRouter.callGitHubModelOnce(
-              key, candidateModel, DualBrainRouter.trimForGithubFreeTier(safeSys, 2400),
+              provider, resolvedEndpoint, key, candidateModel, DualBrainRouter.trimForGithubFreeTier(safeSys, 2400),
               DualBrainRouter.trimForGithubFreeTier(safeUser, 3000), 3072, conn, connSink);
             String compactClean = AiAgent.stripReasoningTags(compact).trim();
             if (!compactClean.isEmpty() && compactClean.contains("<")) {
+              OmniRouteEngine.recordSuccess(provider, candidateModel);
               if (observer != null) observer.onChunk(compactClean, compactClean);
               return compactClean;
             }
@@ -710,9 +747,15 @@ final class CodeArchitectEngine {
 
   static String callOpenAiStreamOnce(String provider, String key, String model, String systemPrompt, String userPrompt,
       int maxTokens, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
+    return callOpenAiStreamOnce(provider, GeminiAccess.endpointForProvider(provider), key, model, systemPrompt, userPrompt, maxTokens, conn, cancel, connSink, observer);
+  }
+
+  static String callOpenAiStreamOnce(String provider, String baseEndpointOverride, String key, String model, String systemPrompt, String userPrompt,
+      int maxTokens, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
+    boolean isOpenRouter = GeminiAccess.PROVIDER_OPENROUTER.equals(provider);
     int safeTokens = (isGithub || isGroq)
       ? Math.max(512, Math.min(4096, maxTokens))
       : Math.max(512, Math.min(12000, maxTokens));
@@ -724,13 +767,14 @@ final class CodeArchitectEngine {
       .put("messages", messages)
       .put("stream", true)
       .put("max_tokens", safeTokens);
-    String lowM = model == null ? "" : model.toLowerCase(Locale.ROOT);
-    if (!lowM.contains("deepseek-r1") && !lowM.contains("/o1") && !lowM.contains("/o3") && !lowM.contains("/o4")) {
+    if (!OmniRouteEngine.isReasoningModel(model)) {
       request.put("temperature", 0.3);
     }
     HttpsURLConnection connection = null;
     try {
-      String url = GeminiAccess.endpointForProvider(provider) + "/chat/completions";
+      String base = (baseEndpointOverride == null || baseEndpointOverride.trim().isEmpty())
+        ? GeminiAccess.endpointForProvider(provider) : baseEndpointOverride.trim();
+      String url = base + "/chat/completions";
       connection = conn != null ? conn.open(new URL(url)) : (HttpsURLConnection) new URL(url).openConnection();
       if (connSink != null) connSink.connection(connection);
       connection.setInstanceFollowRedirects(false);
@@ -743,6 +787,9 @@ final class CodeArchitectEngine {
       connection.setRequestProperty("Accept-Encoding", "identity");
       if (isGithub) {
         connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+      } else if (isOpenRouter) {
+        connection.setRequestProperty("HTTP-Referer", OmniRouteEngine.OPENROUTER_REFERER);
+        connection.setRequestProperty("X-Title", OmniRouteEngine.OPENROUTER_TITLE);
       }
       connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
       connection.setRequestProperty("Authorization", "Bearer " + key);

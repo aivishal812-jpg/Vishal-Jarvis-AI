@@ -7,12 +7,17 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-/** Metadata-only credential checks, automatic provider/model detection (Gemini, xAI Grok, Groq Cloud), and safe errors. */
+/** Metadata-only credential checks, automatic provider/model detection (Gemini, OpenRouter, OpenAI, DeepSeek, Mistral, xAI Grok, Groq, GitHub Models, Custom OmniRoute), and safe errors. */
 public final class GeminiAccess {
   public static final String PROVIDER_GEMINI = "gemini";
   public static final String PROVIDER_GROK = "grok";
   public static final String PROVIDER_GROQ = "groq";
   public static final String PROVIDER_GITHUB = "github";
+  public static final String PROVIDER_OPENAI = "openai";
+  public static final String PROVIDER_OPENROUTER = "openrouter";
+  public static final String PROVIDER_DEEPSEEK = "deepseek";
+  public static final String PROVIDER_MISTRAL = "mistral";
+  public static final String PROVIDER_CUSTOM = "custom";
 
   public static final String USER_AGENT = "VishalJarvis/2.1 (Android)";
 
@@ -41,12 +46,48 @@ public final class GeminiAccess {
     "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite",
     "gemini-2.0-flash", "gemini-2.5-pro", "gemini-2.0-flash-lite"
   };
-  /** Curated selective GitHub Models lineup (ChatGPT GPT-4o / 4o-mini + DeepSeek V3 / R1). */
+  /** Curated selective GitHub Models lineup (ChatGPT GPT-4o/4.1, xAI Grok 3, DeepSeek V3/R1 — all via 1 free GitHub PAT). */
   public static final String[] PREFERRED_GITHUB_MODELS = {
     "openai/gpt-4o",
+    "openai/gpt-4.1",
+    "xai/grok-3",
+    "xai/grok-3-mini",
     "deepseek/DeepSeek-V3-0324",
-    "openai/gpt-4o-mini",
-    "deepseek/DeepSeek-R1"
+    "deepseek/DeepSeek-R1",
+    "openai/gpt-4o-mini"
+  };
+  public static final String[] PREFERRED_OPENAI_MODELS = {
+    "gpt-4.1", "gpt-4o", "o4-mini", "gpt-4.1-mini", "gpt-4o-mini", "o3-mini"
+  };
+  /** All-in-one OpenRouter lineup (1 key unlocks Free Auto, Claude Sonnet 4/3.7/Haiku, Grok 3, DeepSeek, GPT-4.1, Gemini, Mistral). */
+  public static final String[] PREFERRED_OPENROUTER_MODELS = {
+    "openrouter/free",
+    "anthropic/claude-sonnet-4",
+    "anthropic/claude-3.7-sonnet",
+    "anthropic/claude-3.5-haiku",
+    "x-ai/grok-3",
+    "x-ai/grok-3-mini",
+    "deepseek/deepseek-chat-v3-0324:free",
+    "deepseek/deepseek-r1:free",
+    "openai/gpt-4.1",
+    "google/gemini-2.5-flash",
+    "mistralai/mistral-large-2411",
+    "openai/gpt-4o-mini"
+  };
+  public static final String[] PREFERRED_DEEPSEEK_MODELS = {
+    "deepseek-chat", "deepseek-reasoner"
+  };
+  public static final String[] PREFERRED_MISTRAL_MODELS = {
+    "mistral-large-latest", "codestral-latest", "mistral-small-latest"
+  };
+  public static final String[] PREFERRED_CUSTOM_MODELS = {
+    "anthropic/claude-sonnet-4",
+    "claude-sonnet-4",
+    "gpt-4.1",
+    "gpt-4o",
+    "deepseek-chat",
+    "gemini-2.5-flash",
+    "mistral-large-latest"
   };
 
   public interface Connections { HttpsURLConnection open(URL url) throws IOException; }
@@ -67,6 +108,11 @@ public final class GeminiAccess {
       this.availableModels = availableModels;
     }
     public String providerLabel() {
+      if (PROVIDER_OPENROUTER.equals(provider)) return "OpenRouter (OmniRoute)";
+      if (PROVIDER_OPENAI.equals(provider)) return "OpenAI";
+      if (PROVIDER_DEEPSEEK.equals(provider)) return "DeepSeek";
+      if (PROVIDER_MISTRAL.equals(provider)) return "Mistral AI";
+      if (PROVIDER_CUSTOM.equals(provider)) return "Custom OmniRoute Gateway";
       if (PROVIDER_GROK.equals(provider)) return "xAI Grok";
       if (PROVIDER_GROQ.equals(provider)) return "Groq";
       if (PROVIDER_GITHUB.equals(provider)) return "GitHub Models";
@@ -145,17 +191,27 @@ public final class GeminiAccess {
    * - Quick short chat -> ChatGPT GPT-4o Mini
    */
   public static String pickSmartGithubModel(String prompt, boolean coding, boolean math, boolean hasImage, boolean htmlBuild) {
-    if (hasImage) return "openai/gpt-4o";
-    if (htmlBuild) return "openai/gpt-4o";
     String p = prompt == null ? "" : prompt.trim();
     String low = p.toLowerCase(Locale.ROOT);
     boolean deepReasoning = math
       || low.contains("prove") || low.contains("derive") || low.contains("reason")
       || low.contains("step by step") || low.contains("প্রমাণ") || low.contains("বিশ্লেষণ");
-    if (deepReasoning && !coding) return "deepseek/DeepSeek-R1";
-    if (coding) return "deepseek/DeepSeek-V3-0324";
-    if (p.length() > 0 && p.length() <= 55) return "openai/gpt-4o-mini";
-    return "openai/gpt-4o";
+    String[] order;
+    if (hasImage || htmlBuild) {
+      order = new String[] { "openai/gpt-4o", "openai/gpt-4.1", "xai/grok-3", "openai/gpt-4o-mini" };
+    } else if (deepReasoning && !coding) {
+      order = new String[] { "deepseek/DeepSeek-R1", "xai/grok-3", "openai/gpt-4.1", "openai/gpt-4o" };
+    } else if (coding) {
+      order = new String[] { "deepseek/DeepSeek-V3-0324", "openai/gpt-4.1", "xai/grok-3", "openai/gpt-4o" };
+    } else if (p.length() > 0 && p.length() <= 55) {
+      order = new String[] { "openai/gpt-4o-mini", "xai/grok-3-mini", "openai/gpt-4o", "deepseek/DeepSeek-V3-0324" };
+    } else {
+      order = PREFERRED_GITHUB_MODELS;
+    }
+    for (String cand : order) {
+      if (!OmniRouteEngine.isCoolingDown(PROVIDER_GITHUB, cand)) return cand;
+    }
+    return order[0];
   }
 
   /**
@@ -209,9 +265,79 @@ public final class GeminiAccess {
     return pickBestOpenAiModel(PROVIDER_GROQ, "", pool);
   }
 
+  public static String[] preferredModelsForProvider(String provider) {
+    if (PROVIDER_OPENROUTER.equals(provider)) return PREFERRED_OPENROUTER_MODELS;
+    if (PROVIDER_OPENAI.equals(provider)) return PREFERRED_OPENAI_MODELS;
+    if (PROVIDER_DEEPSEEK.equals(provider)) return PREFERRED_DEEPSEEK_MODELS;
+    if (PROVIDER_MISTRAL.equals(provider)) return PREFERRED_MISTRAL_MODELS;
+    if (PROVIDER_CUSTOM.equals(provider)) return PREFERRED_CUSTOM_MODELS;
+    if (PROVIDER_GROK.equals(provider)) return PREFERRED_GROK_MODELS;
+    if (PROVIDER_GITHUB.equals(provider)) return PREFERRED_GITHUB_MODELS;
+    if (PROVIDER_GROQ.equals(provider)) return PREFERRED_GROQ_MODELS;
+    return PREFERRED_GEMINI_MODELS;
+  }
+
+  public static boolean isOpenAiStyleProvider(String provider) {
+    return PROVIDER_GROK.equals(provider)
+      || PROVIDER_GROQ.equals(provider)
+      || PROVIDER_GITHUB.equals(provider)
+      || PROVIDER_OPENAI.equals(provider)
+      || PROVIDER_OPENROUTER.equals(provider)
+      || PROVIDER_DEEPSEEK.equals(provider)
+      || PROVIDER_MISTRAL.equals(provider)
+      || PROVIDER_CUSTOM.equals(provider);
+  }
+
+  /** Smart OmniRoute task router across OpenRouter / Custom gateway models (including Free Auto & paid flagship models). */
+  public static String pickSmartOpenRouterModel(String prompt, List<String> discovered, boolean coding, boolean math, boolean hasMedia) {
+    List<String> pool = new ArrayList<>();
+    if (discovered != null) {
+      for (String d : discovered) {
+        if (isProviderModelMatch(PROVIDER_OPENROUTER, d)) pool.add(d);
+      }
+    }
+    if (pool.isEmpty()) pool.addAll(Arrays.asList(PREFERRED_OPENROUTER_MODELS));
+    String p = prompt == null ? "" : prompt.trim();
+    String[] order;
+    if (hasMedia) {
+      order = new String[] { "openai/gpt-4.1", "anthropic/claude-sonnet-4", "google/gemini-2.5-flash", "openai/gpt-4o", "openrouter/free" };
+    } else if (coding) {
+      order = new String[] { "anthropic/claude-sonnet-4", "anthropic/claude-3.7-sonnet", "deepseek/deepseek-chat-v3-0324:free", "deepseek/deepseek-chat-v3-0324", "openai/gpt-4.1", "openrouter/free" };
+    } else if (math) {
+      order = new String[] { "deepseek/deepseek-r1:free", "deepseek/deepseek-r1", "openai/o4-mini", "anthropic/claude-sonnet-4", "openrouter/free" };
+    } else if (p.length() <= 60) {
+      order = new String[] { "openrouter/free", "google/gemini-2.5-flash", "anthropic/claude-3.5-haiku", "x-ai/grok-3-mini", "openai/gpt-4o-mini" };
+    } else {
+      order = PREFERRED_OPENROUTER_MODELS;
+    }
+    for (String pref : order) {
+      for (String avail : pool) {
+        if (avail.equalsIgnoreCase(pref) && !OmniRouteEngine.isCoolingDown(PROVIDER_OPENROUTER, avail)) {
+          return avail;
+        }
+      }
+    }
+    for (String avail : pool) {
+      if (!OmniRouteEngine.isCoolingDown(PROVIDER_OPENROUTER, avail)) return avail;
+    }
+    return pickBestOpenAiModel(PROVIDER_OPENROUTER, "", pool);
+  }
+
+  /** Ordered combo fallback candidates for any OpenAI-compatible provider, respecting OmniRoute cooldowns. */
+  public static List<String> providerFallbackCandidates(String provider, String currentModel) {
+    List<String> out = new ArrayList<>();
+    String[] pool = PROVIDER_GROQ.equals(provider) ? GROQ_FALLBACK_ORDER : preferredModelsForProvider(provider);
+    for (String candidate : pool) {
+      if (currentModel == null || !candidate.equalsIgnoreCase(currentModel.trim())) {
+        out.add(candidate);
+      }
+    }
+    return OmniRouteEngine.orderAvailableCandidates(provider, out);
+  }
+
   /**
    * Extracts a clean API key/token even if the user pasted an .env assignment (`GROQ_API_KEY=gsk_...`,
-   * `API KEY = ...`, `Bearer gsk_...`), surrounding quotes, or invisible whitespace.
+   * `OPENROUTER_API_KEY=sk-or-v1-...`, `Bearer ...`), surrounding quotes, or invisible whitespace.
    */
   public static String sanitizeKey(String rawKey) {
     if (rawKey == null) return "";
@@ -235,7 +361,7 @@ public final class GeminiAccess {
     }
     // If there are still spaces around a known prefix token, extract the token directly
     java.util.regex.Matcher m = java.util.regex.Pattern
-      .compile("(gsk_[A-Za-z0-9._-]{16,260}|github_pat_[A-Za-z0-9._-]{16,260}|gh[po]_[A-Za-z0-9._-]{16,260}|xai-[A-Za-z0-9._-]{16,260}|AIza[A-Za-z0-9._-]{20,200})")
+      .compile("(sk-or-v1-[A-Za-z0-9._-]{16,260}|sk-or-[A-Za-z0-9._-]{16,260}|sk-proj-[A-Za-z0-9._-]{16,260}|sk-[A-Za-z0-9._-]{16,260}|gsk_[A-Za-z0-9._-]{16,260}|github_pat_[A-Za-z0-9._-]{16,260}|gh[po]_[A-Za-z0-9._-]{16,260}|xai-[A-Za-z0-9._-]{16,260}|AIza[A-Za-z0-9._-]{20,200})")
       .matcher(s);
     if (m.find()) {
       return m.group(1);
@@ -247,10 +373,27 @@ public final class GeminiAccess {
   public static String shortModelLabel(String provider, String model) {
     String m = model == null ? "" : model.trim();
     String low = m.toLowerCase(Locale.ROOT);
-    if (low.equals("openai/gpt-4o")) return "GPT-4o";
-    if (low.equals("openai/gpt-4o-mini")) return "GPT-4o Mini";
-    if (low.contains("deepseek-v3")) return "DeepSeek V3";
-    if (low.contains("deepseek-r1")) return "DeepSeek R1";
+    if (low.equals("openrouter/free")) return "OpenRouter Free";
+    if (low.contains("claude-sonnet-4") || low.contains("claude-4-sonnet")) return "Claude Sonnet 4";
+    if (low.contains("claude-opus-4")) return "Claude Opus 4";
+    if (low.contains("claude-3.7-sonnet") || low.contains("claude-3-7-sonnet")) return "Claude 3.7";
+    if (low.contains("claude-3.5-sonnet") || low.contains("claude-3-5-sonnet")) return "Claude 3.5";
+    if (low.contains("claude-3.5-haiku") || low.contains("claude-3-5-haiku") || low.contains("claude-haiku")) return "Claude Haiku";
+    if (low.equals("xai/grok-3-mini") || low.equals("x-ai/grok-3-mini") || low.equals("grok-3-mini")) return "Grok 3 Mini";
+    if (low.equals("xai/grok-3") || low.equals("x-ai/grok-3") || low.equals("grok-3")) return "Grok 3";
+    if (low.equals("gpt-4.1") || low.equals("openai/gpt-4.1")) return "GPT-4.1";
+    if (low.equals("gpt-4.1-mini") || low.equals("openai/gpt-4.1-mini")) return "GPT-4.1 Mini";
+    if (low.equals("gpt-4o") || low.equals("openai/gpt-4o")) return "GPT-4o";
+    if (low.equals("gpt-4o-mini") || low.equals("openai/gpt-4o-mini")) return "GPT-4o Mini";
+    if (low.equals("o4-mini") || low.equals("openai/o4-mini")) return "o4-mini";
+    if (low.equals("o3-mini") || low.equals("openai/o3-mini")) return "o3-mini";
+    if (low.equals("deepseek-chat")) return "DeepSeek Chat";
+    if (low.equals("deepseek-reasoner")) return "DeepSeek R1";
+    if (low.contains("deepseek-v3")) return low.endsWith(":free") ? "DeepSeek V3 Free" : "DeepSeek V3";
+    if (low.contains("deepseek-r1")) return low.endsWith(":free") ? "DeepSeek R1 Free" : "DeepSeek R1";
+    if (low.contains("mistral-large")) return "Mistral Large";
+    if (low.contains("codestral")) return "Codestral";
+    if (low.contains("mistral-small")) return "Mistral Small";
     if (low.equals("llama-3.3-70b-versatile")) return "Llama 3.3 70B";
     if (low.equals("llama-3.1-8b-instant")) return "Llama 3.1 8B";
     if (low.contains("llama-4-scout")) return "Llama 4 Scout";
@@ -276,6 +419,11 @@ public final class GeminiAccess {
     }
     if (m.contains("/")) return m.substring(m.indexOf('/') + 1);
     if (m.isEmpty()) {
+      if (PROVIDER_OPENROUTER.equals(provider)) return "OpenRouter Free";
+      if (PROVIDER_OPENAI.equals(provider)) return "GPT-4.1";
+      if (PROVIDER_DEEPSEEK.equals(provider)) return "DeepSeek Chat";
+      if (PROVIDER_MISTRAL.equals(provider)) return "Mistral Large";
+      if (PROVIDER_CUSTOM.equals(provider)) return "OmniRoute Gateway";
       if (PROVIDER_GITHUB.equals(provider)) return "GPT-4o";
       if (PROVIDER_GROQ.equals(provider)) return "Llama 3.3 70B";
       if (PROVIDER_GROK.equals(provider)) return "Grok 3 Mini";
@@ -284,20 +432,44 @@ public final class GeminiAccess {
     return m;
   }
 
-  /** Detect provider ("gemini", "grok", "groq", or "github") from the API key prefix or model name. */
+  /** Detect provider from the API key prefix or model name. */
   public static String detectProvider(String key, String model) {
+    return detectProvider(key, model, "");
+  }
+
+  /** Detect provider from key prefix, optional Custom OmniRoute endpoint URL, and model name. */
+  public static String detectProvider(String key, String model, String customEndpoint) {
     String k = sanitizeKey(key);
     if (k.startsWith("xai-")) return PROVIDER_GROK;
     if (k.startsWith("gsk_")) return PROVIDER_GROQ;
     if (k.startsWith("ghp_") || k.startsWith("github_pat_") || k.startsWith("gho_")) return PROVIDER_GITHUB;
     if (k.startsWith("AIza") || k.startsWith("AQ.") || k.startsWith("AQ")) return PROVIDER_GEMINI;
+    if (k.startsWith("sk-or-")) return PROVIDER_OPENROUTER;
+
+    String custom = customEndpoint == null ? "" : customEndpoint.trim();
     String m = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
+    if (!custom.isEmpty() && !k.isEmpty()) {
+      return PROVIDER_CUSTOM;
+    }
+    if (k.startsWith("sk-proj-")) return PROVIDER_OPENAI;
+    if (k.startsWith("sk-")) {
+      if (m.equals("deepseek-chat") || m.equals("deepseek-reasoner") || m.startsWith("deepseek-coder")) {
+        return PROVIDER_DEEPSEEK;
+      }
+      return PROVIDER_OPENAI;
+    }
     if (m.startsWith("grok-")) return PROVIDER_GROK;
-    if (m.startsWith("openai/gpt-4") || m.startsWith("deepseek/deepseek-") || m.startsWith("meta/llama-") || m.startsWith("microsoft/phi-")) return PROVIDER_GITHUB;
+    if (m.equals("openrouter/free") || m.endsWith(":free") || m.startsWith("anthropic/") || m.startsWith("google/") || m.startsWith("mistralai/") || m.startsWith("x-ai/") || m.startsWith("claude-")) {
+      return !custom.isEmpty() ? PROVIDER_CUSTOM : PROVIDER_OPENROUTER;
+    }
+    if (m.equals("deepseek-chat") || m.equals("deepseek-reasoner")) return PROVIDER_DEEPSEEK;
+    if (m.startsWith("mistral") || m.startsWith("codestral") || m.startsWith("pixtral")) return PROVIDER_MISTRAL;
+    if (m.startsWith("gpt-4") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("chatgpt-")) return PROVIDER_OPENAI;
+    if (m.startsWith("openai/gpt-4") || m.startsWith("xai/") || m.startsWith("deepseek/deepseek-v") || m.startsWith("deepseek/deepseek-r") || m.startsWith("meta/llama-") || m.startsWith("microsoft/phi-")) return PROVIDER_GITHUB;
     if (m.startsWith("llama-") || m.startsWith("meta-llama/") || m.startsWith("mixtral-")
         || m.startsWith("qwen") || m.startsWith("deepseek-") || m.startsWith("gemma2-")
         || m.startsWith("openai/gpt-oss")) return PROVIDER_GROQ;
-    return PROVIDER_GEMINI;
+    return !custom.isEmpty() ? PROVIDER_CUSTOM : PROVIDER_GEMINI;
   }
 
   public static boolean isProviderModelMatch(String provider, String model) {
@@ -305,12 +477,32 @@ public final class GeminiAccess {
     String m = model.trim().toLowerCase(Locale.ROOT);
     if (PROVIDER_GEMINI.equals(provider)) return m.startsWith("gemini-");
     if (PROVIDER_GROK.equals(provider)) return m.startsWith("grok-");
-    if (PROVIDER_GITHUB.equals(provider)) {
-      if (m.startsWith("gemini-") || m.startsWith("grok-")) return false;
+    if (PROVIDER_OPENAI.equals(provider)) {
+      if (m.contains("/")) return false;
+      return (m.startsWith("gpt-") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("chatgpt-"))
+        && isSupportedOpenAiChatModel(m);
+    }
+    if (PROVIDER_DEEPSEEK.equals(provider)) {
+      return m.startsWith("deepseek-") && !m.contains("/");
+    }
+    if (PROVIDER_MISTRAL.equals(provider)) {
+      return (m.startsWith("mistral") || m.startsWith("codestral") || m.startsWith("pixtral") || m.startsWith("ministral"))
+        && !m.contains("/");
+    }
+    if (PROVIDER_OPENROUTER.equals(provider) || PROVIDER_CUSTOM.equals(provider)) {
       return isSupportedOpenAiChatModel(m);
     }
+    if (PROVIDER_GITHUB.equals(provider)) {
+      if (m.startsWith("gemini-") || m.startsWith("grok-")
+          || m.startsWith("x-ai/") || m.startsWith("anthropic/")
+          || m.startsWith("google/") || m.startsWith("mistralai/")
+          || m.startsWith("openrouter/") || m.endsWith(":free")) {
+        return false;
+      }
+      return m.contains("/") && isSupportedOpenAiChatModel(m);
+    }
     if (PROVIDER_GROQ.equals(provider)) {
-      if (m.startsWith("gemini-") || m.startsWith("grok-") || m.startsWith("openai/gpt-4") || m.startsWith("deepseek/")) return false;
+      if (m.startsWith("gemini-") || m.startsWith("grok-") || m.startsWith("openai/gpt-4") || m.startsWith("deepseek/") || m.startsWith("xai/")) return false;
       return isSupportedOpenAiChatModel(m);
     }
     return false;
@@ -322,13 +514,18 @@ public final class GeminiAccess {
     return !(lower.contains("whisper") || lower.contains("tts") || lower.contains("embed")
       || lower.contains("guard") || lower.contains("playai") || lower.contains("image")
       || lower.contains("orpheus") || lower.contains("compound") || lower.contains("allam")
-      || lower.contains("safeguard") || lower.contains("vision-preview") || lower.contains("distil-"));
+      || lower.contains("safeguard") || lower.contains("vision-preview") || lower.contains("distil-")
+      || lower.contains("moderation") || lower.contains("dall-e") || lower.contains("sora"));
   }
 
   public static final String GITHUB_PRIMARY_ENDPOINT = "https://models.github.ai/inference";
   public static final String GITHUB_AZURE_ENDPOINT = "https://models.inference.ai.azure.com";
 
   public static String endpointForProvider(String provider) {
+    if (PROVIDER_OPENROUTER.equals(provider)) return "https://openrouter.ai/api/v1";
+    if (PROVIDER_OPENAI.equals(provider)) return "https://api.openai.com/v1";
+    if (PROVIDER_DEEPSEEK.equals(provider)) return "https://api.deepseek.com";
+    if (PROVIDER_MISTRAL.equals(provider)) return "https://api.mistral.ai/v1";
     if (PROVIDER_GROK.equals(provider)) return "https://api.x.ai/v1";
     if (PROVIDER_GROQ.equals(provider)) return "https://api.groq.com/openai/v1";
     if (PROVIDER_GITHUB.equals(provider)) return GITHUB_PRIMARY_ENDPOINT;
@@ -459,7 +656,12 @@ public final class GeminiAccess {
   }
 
   public static Failure failure(String provider, int status, String payload) {
-    String label = PROVIDER_GROK.equals(provider) ? "xAI Grok"
+    String label = PROVIDER_OPENROUTER.equals(provider) ? "OpenRouter"
+      : PROVIDER_OPENAI.equals(provider) ? "OpenAI"
+      : PROVIDER_DEEPSEEK.equals(provider) ? "DeepSeek"
+      : PROVIDER_MISTRAL.equals(provider) ? "Mistral AI"
+      : PROVIDER_CUSTOM.equals(provider) ? "OmniRoute Gateway"
+      : PROVIDER_GROK.equals(provider) ? "xAI Grok"
       : PROVIDER_GROQ.equals(provider) ? "Groq"
       : PROVIDER_GITHUB.equals(provider) ? "GitHub Models" : "Google";
     if (status == 408 || status == 409) return new Failure("PROVIDER_BUSY", status, label + " was busy or the request timed out. Your key and conversation were kept. Try again.");
@@ -543,47 +745,90 @@ public final class GeminiAccess {
   }
 
   /**
-   * Verifies the API key (Gemini, xAI Grok, or Groq) and automatically detects the best working model
-   * for the key whenever the model field is blank, belongs to another provider, or is unavailable.
+   * Verifies the API key across Gemini, OpenRouter, OpenAI, DeepSeek, Mistral, Grok, Groq, GitHub Models,
+   * or a custom HTTPS OmniRoute `/v1` gateway and auto-detects the best working model.
    */
   public VerificationResult verifyAndDetectModel(String rawKey, String requestedModel, ConnectionObserver observer) throws Exception {
+    return verifyAndDetectModel(rawKey, requestedModel, "", observer);
+  }
+
+  public VerificationResult verifyAndDetectModel(String rawKey, String requestedModel, String customEndpoint, ConnectionObserver observer) throws Exception {
     String key = sanitizeKey(rawKey);
-    if (key.isEmpty() || !key.matches("[A-Za-z0-9._-]{16,300}")) {
-      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini, Grok (xai-…), Groq (gsk_…) or GitHub Models (ghp_…/github_pat_…) token without spaces.");
+    if (key.isEmpty() || !key.matches("[A-Za-z0-9._-]{12,300}")) {
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a complete Gemini, OpenRouter (sk-or-…), OpenAI (sk-…), DeepSeek, Mistral, Grok, Groq or GitHub token without spaces.");
+    }
+    String safeCustom = "";
+    if (customEndpoint != null && !customEndpoint.trim().isEmpty()) {
+      try {
+        safeCustom = OmniRouteEngine.validateCustomEndpoint(customEndpoint);
+      } catch (IllegalArgumentException bad) {
+        throw new Failure("OMNI_ENDPOINT_INVALID", 0, bad.getMessage());
+      }
     }
     String reqModel = requestedModel == null ? "" : requestedModel.trim();
-    String provider = detectProvider(key, reqModel);
+    String provider = detectProvider(key, reqModel, safeCustom);
 
     if (PROVIDER_GITHUB.equals(provider)) {
       return verifyGitHubModels(key, reqModel, observer);
     }
-    // If the key doesn't have a standard prefix (not AIza/AQ/xai-/gsk_/ghp_), probe Grok & Groq if Gemini fails.
-    boolean knownPrefix = key.startsWith("xai-") || key.startsWith("gsk_") || key.startsWith("AIza") || key.startsWith("AQ")
-      || key.startsWith("ghp_") || key.startsWith("github_pat_") || key.startsWith("gho_");
-    if (PROVIDER_GROK.equals(provider) || PROVIDER_GROQ.equals(provider)) {
-      return verifyOpenAiCompatible(provider, key, reqModel, observer);
+    if (PROVIDER_CUSTOM.equals(provider)) {
+      return verifyOpenAiCompatible(PROVIDER_CUSTOM, safeCustom, key, reqModel, observer);
     }
+    if (PROVIDER_OPENROUTER.equals(provider) || PROVIDER_DEEPSEEK.equals(provider)
+        || PROVIDER_MISTRAL.equals(provider) || PROVIDER_GROK.equals(provider) || PROVIDER_GROQ.equals(provider)) {
+      return verifyOpenAiCompatible(provider, endpointForProvider(provider), key, reqModel, observer);
+    }
+    if (PROVIDER_OPENAI.equals(provider)) {
+      try {
+        return verifyOpenAiCompatible(PROVIDER_OPENAI, endpointForProvider(PROVIDER_OPENAI), key, reqModel, observer);
+      } catch (Failure openAiErr) {
+        // Both OpenAI and DeepSeek use `sk-...` keys; auto-probe DeepSeek cleanly if bare `sk-` fails auth.
+        if (!key.startsWith("sk-proj-") && (openAiErr.status == 401 || openAiErr.status == 403 || openAiErr.status == 404)) {
+          try {
+            return verifyOpenAiCompatible(PROVIDER_DEEPSEEK, endpointForProvider(PROVIDER_DEEPSEEK), key, "", observer);
+          } catch (Exception ignored) { }
+        }
+        throw openAiErr;
+      }
+    }
+
+    // If the key doesn't have a Google prefix, probe OpenAI-compatible providers if Gemini fails.
+    boolean knownGoogle = key.startsWith("AIza") || key.startsWith("AQ");
     try {
       return verifyGemini(key, reqModel, observer);
     } catch (Failure geminiErr) {
-      if (!knownPrefix && (geminiErr.status == 400 || geminiErr.status == 401 || geminiErr.status == 403)) {
-        try { return verifyOpenAiCompatible(PROVIDER_GROQ, key, reqModel, observer); } catch (Exception ignored) {}
-        try { return verifyOpenAiCompatible(PROVIDER_GROK, key, reqModel, observer); } catch (Exception ignored) {}
+      if (!knownGoogle && (geminiErr.status == 400 || geminiErr.status == 401 || geminiErr.status == 403)) {
+        try { return verifyOpenAiCompatible(PROVIDER_GROQ, endpointForProvider(PROVIDER_GROQ), key, reqModel, observer); } catch (Exception ignored) {}
+        try { return verifyOpenAiCompatible(PROVIDER_MISTRAL, endpointForProvider(PROVIDER_MISTRAL), key, reqModel, observer); } catch (Exception ignored) {}
+        try { return verifyOpenAiCompatible(PROVIDER_OPENROUTER, endpointForProvider(PROVIDER_OPENROUTER), key, reqModel, observer); } catch (Exception ignored) {}
+        try { return verifyOpenAiCompatible(PROVIDER_GROK, endpointForProvider(PROVIDER_GROK), key, reqModel, observer); } catch (Exception ignored) {}
+        try { return verifyOpenAiCompatible(PROVIDER_DEEPSEEK, endpointForProvider(PROVIDER_DEEPSEEK), key, reqModel, observer); } catch (Exception ignored) {}
       }
       throw geminiErr;
     }
   }
 
-  /** Verifies an official GitHub Personal Access Token (or Groq/Grok/Gemini key entered in Dual-Brain) against its provider API. */
+  /** Verifies an official GitHub Personal Access Token (or Groq/Grok/OpenRouter/OpenAI/Gemini key entered in Dual-Brain) against its provider API. */
   public VerificationResult verifyGitHubModels(String token, String requestedModel, ConnectionObserver observer) throws Exception {
     String trimmedToken = sanitizeKey(token);
-    if (trimmedToken.isEmpty() || !trimmedToken.matches("[A-Za-z0-9._-]{16,300}")) {
-      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a valid GitHub Personal Access Token (ghp_… or github_pat_…) or Groq API key (gsk_…).");
+    if (trimmedToken.isEmpty() || !trimmedToken.matches("[A-Za-z0-9._-]{12,300}")) {
+      throw new Failure("KEY_FORMAT_INVALID", 0, "Enter a valid GitHub Personal Access Token (ghp_… or github_pat_…), OpenRouter (sk-or-…), OpenAI or Groq API key.");
     }
     String tokenProv = detectProvider(trimmedToken, "");
-    if (PROVIDER_GROQ.equals(tokenProv) || PROVIDER_GROK.equals(tokenProv)) {
+    if (PROVIDER_GROQ.equals(tokenProv) || PROVIDER_GROK.equals(tokenProv) || PROVIDER_OPENROUTER.equals(tokenProv)
+        || PROVIDER_OPENAI.equals(tokenProv) || PROVIDER_DEEPSEEK.equals(tokenProv) || PROVIDER_MISTRAL.equals(tokenProv)) {
       String req = isProviderModelMatch(tokenProv, requestedModel) ? requestedModel : "";
-      return verifyOpenAiCompatible(tokenProv, trimmedToken, req, observer);
+      if (PROVIDER_OPENAI.equals(tokenProv) && !trimmedToken.startsWith("sk-proj-")) {
+        try {
+          return verifyOpenAiCompatible(PROVIDER_OPENAI, endpointForProvider(PROVIDER_OPENAI), trimmedToken, req, observer);
+        } catch (Failure f) {
+          if (f.status == 401 || f.status == 403) {
+            return verifyOpenAiCompatible(PROVIDER_DEEPSEEK, endpointForProvider(PROVIDER_DEEPSEEK), trimmedToken, "", observer);
+          }
+          throw f;
+        }
+      }
+      return verifyOpenAiCompatible(tokenProv, endpointForProvider(tokenProv), trimmedToken, req, observer);
     }
     if (PROVIDER_GEMINI.equals(tokenProv) && (trimmedToken.startsWith("AIza") || trimmedToken.startsWith("AQ"))) {
       String req = isProviderModelMatch(PROVIDER_GEMINI, requestedModel) ? requestedModel : "";
@@ -663,7 +908,9 @@ public final class GeminiAccess {
             }
             continue;
           }
-          return new VerificationResult(PROVIDER_GITHUB, chosen, requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen), Arrays.asList(PREFERRED_GITHUB_MODELS));
+          List<String> catalog = listGithubCatalogModels(trimmedToken, observer);
+          if (catalog.isEmpty()) catalog = Arrays.asList(PREFERRED_GITHUB_MODELS);
+          return new VerificationResult(PROVIDER_GITHUB, chosen, requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen), catalog);
         } catch (JSONException badJson) {
           lastJsonFailure = new Failure("GITHUB_INVALID_JSON", 502, "GitHub Models returned a non-JSON response. Check your network or token permissions (models:read).");
         } finally {
@@ -675,6 +922,48 @@ public final class GeminiAccess {
     if (lastHttpFailure != null) throw lastHttpFailure;
     if (lastJsonFailure != null) throw lastJsonFailure;
     throw new Failure("GITHUB_VERIFY_FAILED", 502, "Could not verify GitHub Models token.");
+  }
+
+  /** Fetches the live GitHub Models catalog (`https://models.github.ai/catalog/models`) for selective multi-provider switching. */
+  public List<String> listGithubCatalogModels(String token, ConnectionObserver observer) {
+    List<String> out = new ArrayList<>();
+    String trimmed = sanitizeKey(token);
+    if (trimmed.isEmpty()) return out;
+    HttpsURLConnection connection = null;
+    try {
+      connection = connections.open(new URL("https://models.github.ai/catalog/models"));
+      if (observer != null) observer.opened(connection);
+      connection.setInstanceFollowRedirects(false);
+      connection.setRequestMethod("GET");
+      connection.setConnectTimeout(9000);
+      connection.setReadTimeout(12000);
+      connection.setRequestProperty("Accept", "application/vnd.github+json");
+      connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+      connection.setRequestProperty("Accept-Encoding", "identity");
+      connection.setRequestProperty("User-Agent", USER_AGENT);
+      connection.setRequestProperty("Authorization", "Bearer " + trimmed);
+      if (connection.getResponseCode() != 200) return out;
+      String raw = read(openBodyStream(connection, false), 524288).trim();
+      JSONArray arr = raw.startsWith("[") ? new JSONArray(raw) : new JSONObject(raw).optJSONArray("data");
+      if (arr != null) {
+        for (int i = 0; i < arr.length(); i++) {
+          JSONObject obj = arr.optJSONObject(i);
+          if (obj == null) continue;
+          String id = obj.optString("id", "").trim();
+          if (id.isEmpty() || !isSupportedOpenAiChatModel(id)) continue;
+          String low = id.toLowerCase(Locale.ROOT);
+          if (low.startsWith("openai/") || low.startsWith("xai/") || low.startsWith("deepseek/")
+              || low.startsWith("mistral-ai/") || low.startsWith("meta/")) {
+            if (!out.contains(id)) out.add(id);
+          }
+        }
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (connection != null) connection.disconnect();
+      if (observer != null) observer.opened(null);
+    }
+    return out;
   }
 
   /**
@@ -697,13 +986,13 @@ public final class GeminiAccess {
     return buffered;
   }
 
-  private VerificationResult verifyOpenAiCompatible(String provider, String rawKey, String requestedModel, ConnectionObserver observer) throws Exception {
+  private VerificationResult verifyOpenAiCompatible(String provider, String baseUrl, String rawKey, String requestedModel, ConnectionObserver observer) throws Exception {
     String key = sanitizeKey(rawKey);
-    String baseUrl = endpointForProvider(provider);
+    String effectiveBase = (baseUrl == null || baseUrl.trim().isEmpty()) ? endpointForProvider(provider) : baseUrl.trim();
     HttpsURLConnection connection = null;
     List<String> models = new ArrayList<>();
     try {
-      connection = connections.open(new URL(baseUrl + "/models"));
+      connection = connections.open(new URL(effectiveBase + "/models"));
       if (observer != null) observer.opened(connection);
       connection.setInstanceFollowRedirects(false);
       connection.setRequestMethod("GET");
@@ -712,9 +1001,17 @@ public final class GeminiAccess {
       connection.setRequestProperty("Accept", "application/json");
       connection.setRequestProperty("Accept-Encoding", "identity");
       connection.setRequestProperty("User-Agent", USER_AGENT);
+      if (PROVIDER_OPENROUTER.equals(provider)) {
+        connection.setRequestProperty("HTTP-Referer", OmniRouteEngine.OPENROUTER_REFERER);
+        connection.setRequestProperty("X-Title", OmniRouteEngine.OPENROUTER_TITLE);
+      }
       connection.setRequestProperty("Authorization", "Bearer " + key);
       int status = connection.getResponseCode();
       if (status < 200 || status >= 300) {
+        if (PROVIDER_CUSTOM.equals(provider) && (status == 404 || status == 405)) {
+          // Some lightweight OmniRoute proxies skip GET /models; verify with a minimal chat ping instead.
+          return verifyCustomPing(effectiveBase, key, requestedModel, observer);
+        }
         throw failure(provider, status, read(openBodyStream(connection, true), 65536));
       }
       String rawBody = read(openBodyStream(connection, false), 524288);
@@ -726,12 +1023,48 @@ public final class GeminiAccess {
     }
 
     if (models.isEmpty()) {
-      String[] defaults = PROVIDER_GROK.equals(provider) ? PREFERRED_GROK_MODELS : PREFERRED_GROQ_MODELS;
-      models = new ArrayList<>(Arrays.asList(defaults));
+      models = new ArrayList<>(Arrays.asList(preferredModelsForProvider(provider)));
     }
     String chosen = pickBestOpenAiModel(provider, requestedModel, models);
     boolean autoDetected = requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen);
     return new VerificationResult(provider, chosen, autoDetected, models);
+  }
+
+  private VerificationResult verifyCustomPing(String baseUrl, String key, String requestedModel, ConnectionObserver observer) throws Exception {
+    String chosen = (requestedModel != null && !requestedModel.trim().isEmpty())
+      ? requestedModel.trim() : PREFERRED_CUSTOM_MODELS[0];
+    HttpsURLConnection connection = null;
+    try {
+      connection = connections.open(new URL(baseUrl + "/chat/completions"));
+      if (observer != null) observer.opened(connection);
+      connection.setInstanceFollowRedirects(false);
+      connection.setRequestMethod("POST");
+      connection.setConnectTimeout(10000);
+      connection.setReadTimeout(18000);
+      connection.setDoOutput(true);
+      connection.setRequestProperty("Content-Type", "application/json");
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("Accept-Encoding", "identity");
+      connection.setRequestProperty("User-Agent", USER_AGENT);
+      connection.setRequestProperty("Authorization", "Bearer " + key);
+      byte[] ping = new JSONObject()
+        .put("model", chosen)
+        .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "OK")))
+        .put("stream", false)
+        .put("max_tokens", 8)
+        .toString().getBytes(StandardCharsets.UTF_8);
+      try (OutputStream out = connection.getOutputStream()) {
+        out.write(ping);
+      }
+      int status = connection.getResponseCode();
+      if (status < 200 || status >= 300) {
+        throw failure(PROVIDER_CUSTOM, status, read(openBodyStream(connection, true), 65536));
+      }
+      return new VerificationResult(PROVIDER_CUSTOM, chosen, requestedModel == null || requestedModel.trim().isEmpty(), Arrays.asList(PREFERRED_CUSTOM_MODELS));
+    } finally {
+      if (connection != null) connection.disconnect();
+      if (observer != null) observer.opened(null);
+    }
   }
 
   public static List<String> parseOpenAiModels(JSONObject payload) {
@@ -758,8 +1091,7 @@ public final class GeminiAccess {
         if (m.equalsIgnoreCase(req)) return m;
       }
     }
-    String[] preferred = PROVIDER_GROK.equals(provider) ? PREFERRED_GROK_MODELS
-      : PROVIDER_GITHUB.equals(provider) ? PREFERRED_GITHUB_MODELS : PREFERRED_GROQ_MODELS;
+    String[] preferred = preferredModelsForProvider(provider);
     if (available != null && !available.isEmpty()) {
       for (String pref : preferred) {
         for (String avail : available) {

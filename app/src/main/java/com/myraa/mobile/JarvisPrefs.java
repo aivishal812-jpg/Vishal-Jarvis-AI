@@ -22,8 +22,17 @@ final class JarvisPrefs {
   static final String ACTIVE_SLOT = "pro.activeSlot";
   static final String GEMINI_AUTO_SWITCH = "pro.geminiAutoSwitch";
   static final String GITHUB_AUTO_SWITCH = "pro.githubAutoSwitch";
+  static final String OPENROUTER_AUTO_SWITCH = "pro.openrouterAutoSwitch";
+  static final String OPENROUTER_MODEL = "pro.openrouterModel";
   static final String GEMINI_DISCOVERED_MODELS = "pro.geminiDiscoveredModels";
+  static final String GITHUB_DISCOVERED_MODELS = "pro.githubDiscoveredModels";
+  static final String OPENROUTER_DISCOVERED_MODELS = "pro.openrouterDiscoveredModels";
+  static final String OMNI_ENDPOINT = "pro.omniEndpoint";
+  static final String OMNI_COMPRESSION = "pro.omniCompression";
+  static final String OMNI_TOKENS_SAVED = "pro.omniTokensSaved";
+  static final String SLOT_AUTO = "auto";
   static final String DEFAULT_DUAL_BRAIN_MODEL = "openai/gpt-4o";
+  static final String DEFAULT_OPENROUTER_MODEL = "openrouter/free";
   static final String DEFAULT_BUSY_REPLY = "আমি এখন একটু ব্যস্ত আছি, একটু পরে কথা বলছি।";
   static final String EXTRA_FROM_WAKE = "com.myraa.mobile.FROM_WAKE";
   static final String EXTRA_AUTO_VOICE = "com.myraa.mobile.AUTO_VOICE";
@@ -37,16 +46,55 @@ final class JarvisPrefs {
   static boolean proactiveMode(Context c) { return get(c).getBoolean(PROACTIVE_MODE, true); }
   static boolean dualBrainMoa(Context c) { return get(c).getBoolean(DUAL_BRAIN_MOA, true); }
   static boolean dualBrainFailover(Context c) { return get(c).getBoolean(DUAL_BRAIN_FAILOVER, true); }
+  static boolean omniCompression(Context c) { return get(c).getBoolean(OMNI_COMPRESSION, true); }
+  static String omniEndpoint(Context c) {
+    if (c == null) return "";
+    String v = get(c).getString(OMNI_ENDPOINT, "");
+    return v == null ? "" : v.trim();
+  }
+  static long omniTokensSaved(Context c) { return c == null ? 0L : Math.max(0L, get(c).getLong(OMNI_TOKENS_SAVED, 0L)); }
+  static void addOmniTokensSaved(Context c, int delta) {
+    if (c == null || delta <= 0) return;
+    long next = Math.min(100_000_000L, omniTokensSaved(c) + delta);
+    get(c).edit().putLong(OMNI_TOKENS_SAVED, next).apply();
+  }
   static String activeSlot(Context c) {
     String s = get(c).getString(ACTIVE_SLOT, GeminiAccess.PROVIDER_GEMINI);
-    return GeminiAccess.PROVIDER_GITHUB.equalsIgnoreCase(s) ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI;
+    if (SLOT_AUTO.equalsIgnoreCase(s)) return SLOT_AUTO;
+    if (GeminiAccess.PROVIDER_GITHUB.equalsIgnoreCase(s)) return GeminiAccess.PROVIDER_GITHUB;
+    if (GeminiAccess.PROVIDER_OPENROUTER.equalsIgnoreCase(s)) return GeminiAccess.PROVIDER_OPENROUTER;
+    return GeminiAccess.PROVIDER_GEMINI;
   }
   static boolean geminiAutoSwitch(Context c) { return get(c).getBoolean(GEMINI_AUTO_SWITCH, true); }
   static boolean githubAutoSwitch(Context c) { return get(c).getBoolean(GITHUB_AUTO_SWITCH, true); }
+  static boolean openrouterAutoSwitch(Context c) { return get(c).getBoolean(OPENROUTER_AUTO_SWITCH, true); }
+  static String openrouterModel(Context c) {
+    String v = get(c).getString(OPENROUTER_MODEL, DEFAULT_OPENROUTER_MODEL);
+    return v == null || !v.matches("[A-Za-z0-9._:/-]{2,120}") ? DEFAULT_OPENROUTER_MODEL : v.trim();
+  }
   static java.util.List<String> geminiDiscoveredModels(Context c) {
+    return readModelList(c, GEMINI_DISCOVERED_MODELS);
+  }
+  static void saveGeminiDiscoveredModels(Context c, java.util.List<String> models) {
+    saveModelList(c, GEMINI_DISCOVERED_MODELS, models);
+  }
+  static java.util.List<String> githubDiscoveredModels(Context c) {
+    return readModelList(c, GITHUB_DISCOVERED_MODELS);
+  }
+  static void saveGithubDiscoveredModels(Context c, java.util.List<String> models) {
+    saveModelList(c, GITHUB_DISCOVERED_MODELS, models);
+  }
+  static java.util.List<String> openrouterDiscoveredModels(Context c) {
+    return readModelList(c, OPENROUTER_DISCOVERED_MODELS);
+  }
+  static void saveOpenrouterDiscoveredModels(Context c, java.util.List<String> models) {
+    saveModelList(c, OPENROUTER_DISCOVERED_MODELS, models);
+  }
+  private static java.util.List<String> readModelList(Context c, String key) {
     java.util.List<String> out = new java.util.ArrayList<>();
+    if (c == null) return out;
     try {
-      org.json.JSONArray arr = new org.json.JSONArray(get(c).getString(GEMINI_DISCOVERED_MODELS, "[]"));
+      org.json.JSONArray arr = new org.json.JSONArray(get(c).getString(key, "[]"));
       for (int i = 0; i < arr.length(); i++) {
         String m = arr.optString(i, "").trim();
         if (!m.isEmpty() && !out.contains(m)) out.add(m);
@@ -54,7 +102,7 @@ final class JarvisPrefs {
     } catch (Exception ignored) { }
     return out;
   }
-  static void saveGeminiDiscoveredModels(Context c, java.util.List<String> models) {
+  private static void saveModelList(Context c, String key, java.util.List<String> models) {
     if (c == null || models == null || models.isEmpty()) return;
     org.json.JSONArray arr = new org.json.JSONArray();
     java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
@@ -62,7 +110,7 @@ final class JarvisPrefs {
       if (m != null && !m.trim().isEmpty() && seen.add(m.trim())) arr.put(m.trim());
     }
     if (arr.length() > 0) {
-      get(c).edit().putString(GEMINI_DISCOVERED_MODELS, arr.toString()).apply();
+      get(c).edit().putString(key, arr.toString()).apply();
     }
   }
   static String dualBrainModel(Context c) {
