@@ -30,10 +30,24 @@ public final class LiveVoiceService extends Service {
 
   public static volatile boolean running, overlayVisible, paused, liveSessionClaimed;
   public static volatile boolean appInForeground = true;
+  private static final java.util.concurrent.atomic.AtomicInteger SESSION_SEQ = new java.util.concurrent.atomic.AtomicInteger();
 
+  private int instanceSessionSeq;
   private long callStartTimeMs;
   private Bitmap activeOrbBitmap;
   private Bitmap mutedOrbBitmap;
+
+  /** Marks that an explicit live voice call is starting so WakeWordService yields cleanly. */
+  public static void claimSession() {
+    SESSION_SEQ.incrementAndGet();
+    liveSessionClaimed = true;
+  }
+
+  /** Releases the live session claim after an explicit hangup or end of call. */
+  public static void releaseClaim() {
+    SESSION_SEQ.incrementAndGet();
+    liveSessionClaimed = false;
+  }
 
   /** Notifies the running LiveVoiceService whether Vishal Jarvis is currently on screen. */
   public static void setAppForeground(Context context, boolean inForeground) {
@@ -84,6 +98,8 @@ public final class LiveVoiceService extends Service {
     if (intent != null && intent.hasExtra(EXTRA_FOREGROUND)) {
       appInForeground = intent.getBooleanExtra(EXTRA_FOREGROUND, true);
     }
+    instanceSessionSeq = SESSION_SEQ.get();
+    liveSessionClaimed = true;
     if (!running || callStartTimeMs <= 0L) {
       callStartTimeMs = System.currentTimeMillis();
     }
@@ -291,7 +307,7 @@ public final class LiveVoiceService extends Service {
 
   private void end() {
     running = false;
-    liveSessionClaimed = false;
+    releaseClaim();
     overlayVisible = false;
     paused = false;
     callStartTimeMs = 0L;
@@ -306,7 +322,9 @@ public final class LiveVoiceService extends Service {
 
   @Override public void onDestroy() {
     running = false;
-    liveSessionClaimed = false;
+    if (instanceSessionSeq == SESSION_SEQ.get()) {
+      liveSessionClaimed = false;
+    }
     overlayVisible = false;
     paused = false;
     callStartTimeMs = 0L;

@@ -1449,6 +1449,50 @@ public class AiAgentTest {
     assertTrue(salvagedCanvas.optString("query").contains("3D car racing"));
   }
 
+  @Test public void nativeVoiceRoutingLanguageFallbackAndWavHeader() {
+    java.util.List<OmniRouteEngine.RouteTarget> geminiFirst = java.util.Collections.singletonList(
+      new OmniRouteEngine.RouteTarget(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.PROVIDER_GEMINI, "AIzaTest1234", "gemini-2.5-flash")
+    );
+    java.util.List<OmniRouteEngine.RouteTarget> openRouterFirst = java.util.Collections.singletonList(
+      new OmniRouteEngine.RouteTarget(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.PROVIDER_OPENROUTER, "sk-or-test", "openrouter/free")
+    );
+
+    // Explicit OpenRouter / GitHub slots always use native voice loop even when primary key is Gemini
+    assertTrue(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.PROVIDER_GEMINI, true, false, geminiFirst));
+    assertTrue(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_GITHUB, GeminiAccess.PROVIDER_GEMINI, true, false, geminiFirst));
+    // AUTO slot strictly mirrors the top healthy server in buildLiveAutoPlan
+    assertFalse(OmniRouteEngine.shouldUseNativeVoice(JarvisPrefs.SLOT_AUTO, GeminiAccess.PROVIDER_GEMINI, true, false, geminiFirst));
+    assertTrue(OmniRouteEngine.shouldUseNativeVoice(JarvisPrefs.SLOT_AUTO, GeminiAccess.PROVIDER_GEMINI, true, false, openRouterFirst));
+    // Primary non-Gemini provider (e.g. Groq / Grok) uses native voice
+    assertTrue(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.PROVIDER_GROQ, true, false, java.util.Collections.emptyList()));
+    // Primary Gemini uses Gemini Live unless forceNative
+    assertFalse(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.PROVIDER_GEMINI, true, false, java.util.Collections.emptyList()));
+    assertTrue(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.PROVIDER_GEMINI, true, true, java.util.Collections.emptyList()));
+
+    // Language fallback steps bn-IN -> en-IN -> en-US on service/language errors
+    assertEquals("en-IN", OmniRouteEngine.nextNativeSpeechLanguage(null, "bn-IN", 12));
+    assertEquals("en-US", OmniRouteEngine.nextNativeSpeechLanguage("en-IN", "bn-IN", 5));
+    assertEquals("en-US", OmniRouteEngine.nextNativeSpeechLanguage("en-US", "bn-IN", 11));
+    assertEquals("bn-IN", OmniRouteEngine.nextNativeSpeechLanguage(null, "bn-IN", 7));
+
+    // RIFF/WAVE PCM16 mono 16kHz header verification
+    byte[] pcm = new byte[] { 1, 2, 3, 4, 5, 6 };
+    byte[] wav = OmniRouteEngine.encodePcm16ToWav(pcm, 16000);
+    assertEquals(44 + pcm.length, wav.length);
+    assertEquals('R', wav[0]);
+    assertEquals('I', wav[1]);
+    assertEquals('F', wav[2]);
+    assertEquals('F', wav[3]);
+    assertEquals('W', wav[8]);
+    assertEquals('A', wav[9]);
+    assertEquals('V', wav[10]);
+    assertEquals('E', wav[11]);
+    assertEquals(16000 & 0xff, wav[24] & 0xff);
+    assertEquals((16000 >> 8) & 0xff, wav[25] & 0xff);
+    assertEquals(pcm.length, wav[40] & 0xff);
+    assertEquals(5, wav[48]);
+  }
+
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
     final java.util.Map<String, String> reqHeaders = new java.util.LinkedHashMap<>();
     final java.io.ByteArrayOutputStream reqOut = new java.io.ByteArrayOutputStream();

@@ -63,7 +63,7 @@ interface AppState {
     dualBrainModel?: string; openrouterModel?: string; mem0ProfileCount?: number;
     omniEndpoint?: string; omniCompression?: boolean; omniTokensSaved?: number;
     activeSlot?: string; geminiAutoSwitch?: boolean; githubAutoSwitch?: boolean; openrouterAutoSwitch?: boolean;
-    geminiModels?: string[]; githubModels?: string[]; openrouterModels?: string[]; activeModelLabel?: string;
+    geminiModels?: string[]; githubModels?: string[]; openrouterModels?: string[]; activeModelLabel?: string; effectiveProvider?: string;
   };
 }
 interface Bridge {
@@ -947,6 +947,13 @@ function normalizeSlotName(raw?: string): 'auto' | 'openrouter' | 'github' | 'ge
 function syncModelFromState() {
   const slot = normalizeSlotName(state.pro?.activeSlot);
   const slot1Prov = (state.provider || 'gemini').toLowerCase();
+  const effectiveProv = slot === 'openrouter'
+    ? 'openrouter'
+    : slot === 'github'
+      ? 'github'
+      : slot === 'auto'
+        ? (state.pro?.effectiveProvider || slot1Prov).toLowerCase()
+        : slot1Prov;
   const model = slot === 'openrouter'
     ? (state.pro?.openrouterModel || 'openrouter/free')
     : slot === 'github'
@@ -962,9 +969,9 @@ function syncModelFromState() {
   if (!busy) {
     liveModelInfo = {
       slot,
-      provider: slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot1Prov,
+      provider: effectiveProv,
       model,
-      label: state.pro?.activeModelLabel || shortModelLabel(slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot1Prov, model),
+      label: state.pro?.activeModelLabel || shortModelLabel(effectiveProv, model),
       auto,
     };
   }
@@ -2149,14 +2156,21 @@ function initOrb() {
   if (foreground && !document.hidden) orb.start();
 }
 
-function liveState(value: LiveState) {
+function liveState(value: LiveState | 'thinking') {
   if (value === 'listening' || value === 'speaking') liveHadConnected = true;
   else if (value === 'disconnected') liveHadConnected = false;
   const active = value !== 'disconnected';
   el('voice').setAttribute('aria-pressed', String(active));
-  setStageState(value === 'speaking' ? 'speaking' : value === 'listening' ? 'listening' : value === 'connecting' ? 'thinking' : 'idle');
+  const stage: StageActivityState = value === 'speaking'
+    ? 'speaking'
+    : value === 'listening'
+      ? 'listening'
+      : (value === 'connecting' || value === 'thinking')
+        ? 'thinking'
+        : 'idle';
+  setStageState(stage);
   orb?.setFrameInput({
-    activity: value === 'speaking' ? 'talking' : value === 'listening' ? 'listening' : value === 'connecting' ? 'thinking' : 'idle',
+    activity: stage === 'speaking' ? 'talking' : stage,
     outputAnalyser: liveSession?.outputAnalyser ?? null,
     inputAnalyser: liveSession?.inputAnalyser ?? null,
   });
@@ -2440,7 +2454,7 @@ window.MyraaEvents = event => {
       toast(String(event.text), 4000);
     }
     if (event.state) {
-      const st = event.state as LiveState;
+      const st = event.state as LiveState | 'thinking';
       nativeLiveActive = st !== 'disconnected';
       liveState(st);
     }
@@ -2448,6 +2462,15 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'live-token') backgroundLive = !!event.backgroundLive;
   if (event.type === 'live-token' || event.type === 'live-error') {
+    if (event.type === 'live-token' && nativeLiveActive && !liveSession) {
+      if (bridge?.startLiveNative) {
+        bridge.startLiveNative(String(event.id || crypto.randomUUID()));
+      } else {
+        nativeLiveActive = false;
+        liveState('disconnected');
+      }
+      return;
+    }
     if (event.type === 'live-error' && nativeLiveActive) {
       nativeLiveActive = false;
       liveState('disconnected');
@@ -2593,14 +2616,12 @@ function toggleVoiceMic() {
   liveHadConnected = false;
   triedNativeFallback = false;
   const activeSlot = normalizeSlotName(state.pro?.activeSlot || liveModelInfo.slot);
-  const activeProv = (liveModelInfo.provider || state.provider || '').toLowerCase();
+  const effectiveProv = (state.pro?.effectiveProvider || liveModelInfo.provider || state.provider || '').toLowerCase();
+  const slot1Prov = (state.provider || 'gemini').toLowerCase();
   const isNonGemini = activeSlot === 'github'
     || activeSlot === 'openrouter'
-    || (activeSlot === 'auto' && activeProv !== 'gemini')
-    || activeProv === 'grok' || activeProv === 'groq' || activeProv === 'github' || activeProv === 'openrouter'
-    || activeProv === 'openai' || activeProv === 'deepseek' || activeProv === 'mistral' || activeProv === 'custom'
-    || (!state.keyConfigured && (!!state.pro?.hasGithubToken || !!state.pro?.hasOpenRouterToken))
-    || (state.model && !state.model.toLowerCase().startsWith('gemini'));
+    || (activeSlot === 'auto' ? effectiveProv !== 'gemini' : slot1Prov !== 'gemini')
+    || (!state.keyConfigured && (!!state.pro?.hasGithubToken || !!state.pro?.hasOpenRouterToken));
   if (isNonGemini) {
     nativeLiveActive = true;
     liveState('connecting');

@@ -57,8 +57,10 @@ public class MainActivity extends Activity {
   private SpeechRecognizer liveRecognizer;
   private String liveRecognizerId = "";
   private int liveRecognizerGen = -1;
+  private static final long AUDIO_SETTLE_DELAY_MS = 420L;
   private Runnable pendingNativeListenTask;
   private int nativeRecErrors;
+  private int nativeRapidEmptyErrors;
   private String nativeSpeechLang;
   private boolean nativeListeningUiSynced;
   private boolean nativeSpeechStarted;
@@ -66,6 +68,14 @@ public class MainActivity extends Activity {
   private boolean pendingWakeHandoffDelay;
   private volatile boolean nativeLiveActive;
   private volatile boolean nativeLiveThinking;
+  private volatile boolean nativeVadMode;
+  private volatile boolean nativeVadSpeechActive;
+  private int nativeVadSpeechFrames;
+  private int nativeVadSilenceFrames;
+  private volatile long nativeVadBargeInHoldUntil;
+  private final ArrayDeque<byte[]> nativeVadPreRoll = new ArrayDeque<>();
+  private final ByteArrayOutputStream nativeVadUtterance = new ByteArrayOutputStream();
+  private Runnable ttsWatchdogTask;
   private volatile long ttsBargeInStartedAt;
   private volatile int ttsBargeInFrames;
   private volatile boolean ttsBargeInTriggered;
@@ -201,32 +211,54 @@ public class MainActivity extends Activity {
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
         @Override public void onStart(String id) { AiTaskEvents.speaking = true; emit(json("type", "speech", "active", true)); }
         @Override public void onDone(String id) {
+          cancelTtsWatchdog();
           AiTaskEvents.speaking = false;
           emit(json("type", "speech", "active", false));
           if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null && !livePaused) {
             final String activeId = currentLiveId;
             final int gen = liveGeneration.get();
             mainHandler.post(() -> {
-              if (audioCapture != null) audioCapture.stop();
               if (ttsBargeInTriggered) return;
+              if (nativeVadMode) {
+                nativeVadBargeInHoldUntil = System.currentTimeMillis() + 360L;
+                resetNativeVadBuffer();
+                if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && liveGeneration.get() == gen && !nativeLiveThinking) {
+                  listenNativeVoice(activeId, gen);
+                }
+                return;
+              }
+              if (audioCapture != null && audioCapture.isRunning()) audioCapture.stop();
               mainHandler.postDelayed(() -> {
-                if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
-              }, 260);
+                if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && liveGeneration.get() == gen && !nativeLiveThinking) {
+                  listenNativeVoice(activeId, gen);
+                }
+              }, AUDIO_SETTLE_DELAY_MS);
             });
           }
         }
         @Override public void onError(String id) {
+          cancelTtsWatchdog();
           AiTaskEvents.speaking = false;
           emit(json("type", "speech", "active", false));
           if ("myraa-live-voice".equals(id) && nativeLiveActive && currentLiveId != null && !livePaused) {
             final String activeId = currentLiveId;
             final int gen = liveGeneration.get();
             mainHandler.post(() -> {
-              if (audioCapture != null) audioCapture.stop();
               if (ttsBargeInTriggered) return;
+              if (nativeVadMode) {
+                nativeVadBargeInHoldUntil = System.currentTimeMillis() + 360L;
+                resetNativeVadBuffer();
+                if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && liveGeneration.get() == gen && !nativeLiveThinking) {
+                  listenNativeVoice(activeId, gen);
+                }
+                return;
+              }
+              if (audioCapture != null && audioCapture.isRunning()) audioCapture.stop();
               mainHandler.postDelayed(() -> {
-                if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && !nativeLiveThinking) listenNativeVoice(activeId, gen);
-              }, 260);
+                if (nativeLiveActive && !livePaused && !ttsBargeInTriggered && activeId.equals(currentLiveId) && liveGeneration.get() == gen && !nativeLiveThinking) {
+                  listenNativeVoice(activeId, gen);
+                }
+              }, AUDIO_SETTLE_DELAY_MS);
             });
           } else {
             error("tts", "The installed speech engine could not speak. Text remains available.", null);
@@ -992,6 +1024,7 @@ public class MainActivity extends Activity {
         "githubModels", githubArr,
         "openrouterModels", openRouterArr,
         "activeModelLabel", shownLabel,
+        "effectiveProvider", shownProv,
         "mem0ProfileCount", SemanticMemoryEngine.profileCount(this)));
     } catch (JSONException ignored) { }
 
@@ -1427,12 +1460,12 @@ public class MainActivity extends Activity {
     private void startLiveInternal(String id, boolean forceNative) {
       if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
       runOnUiThread(() -> {
-        LiveVoiceService.liveSessionClaimed = true;
+        LiveVoiceService.claimSession();
         boolean wakeWasActive = WakeWordService.pauseForLive();
-        cancelLive(false);
+        cancelLive(false, false);
         pendingWakeHandoffDelay = wakeWasActive;
         if (!foreground) {
-          LiveVoiceService.liveSessionClaimed = false;
+          LiveVoiceService.releaseClaim();
           emit(json("type", "live-error", "id", id, "message", "Open Vishal Jarvis to start live voice."));
           return;
         }
@@ -2730,6 +2763,79 @@ public class MainActivity extends Activity {
     });
   }
 
+  private String[] resolveTranscriptionTarget() {
+    String pKey = "";
+    try { pKey = CredentialVault.hasValidPrimaryKey(prefs) ? GeminiAccess.sanitizeKey(readKey()) : ""; } catch (Exception ignored) { }
+    if (!pKey.isEmpty()) {
+      String pProv = GeminiAccess.detectProvider(pKey, "", JarvisPrefs.omniEndpoint(this));
+      if (GeminiAccess.PROVIDER_GROQ.equals(pProv)
+          || GeminiAccess.PROVIDER_OPENAI.equals(pProv)
+          || GeminiAccess.PROVIDER_GEMINI.equals(pProv)) {
+        return new String[] { pProv, pKey };
+      }
+    }
+    return null;
+  }
+
+  private void resetNativeVadBuffer() {
+    synchronized (nativeVadUtterance) {
+      nativeVadSpeechActive = false;
+      nativeVadSpeechFrames = 0;
+      nativeVadSilenceFrames = 0;
+      nativeVadPreRoll.clear();
+      nativeVadUtterance.reset();
+    }
+  }
+
+  private void cancelTtsWatchdog() {
+    if (ttsWatchdogTask != null) {
+      mainHandler.removeCallbacks(ttsWatchdogTask);
+      ttsWatchdogTask = null;
+    }
+  }
+
+  private void scheduleTtsWatchdog(final String id, final int mine, int charLen) {
+    cancelTtsWatchdog();
+    long timeoutMs = Math.max(5000L, Math.min(45000L, charLen * 95L + 3500L));
+    ttsWatchdogTask = () -> {
+      ttsWatchdogTask = null;
+      if (!AiTaskEvents.speaking || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
+      AiTaskEvents.speaking = false;
+      emit(json("type", "speech", "active", false));
+      if (!nativeVadMode && audioCapture != null && audioCapture.isRunning()) {
+        audioCapture.stop();
+        mainHandler.postDelayed(() -> {
+          if (nativeLiveActive && !livePaused && id.equals(currentLiveId) && liveGeneration.get() == mine && !nativeLiveThinking) {
+            listenNativeVoice(id, mine);
+          }
+        }, AUDIO_SETTLE_DELAY_MS);
+        return;
+      }
+      if (nativeVadMode) {
+        nativeVadBargeInHoldUntil = System.currentTimeMillis() + 360L;
+        resetNativeVadBuffer();
+      }
+      if (!livePaused && !nativeLiveThinking) listenNativeVoice(id, mine);
+    };
+    mainHandler.postDelayed(ttsWatchdogTask, timeoutMs);
+  }
+
+  private void setBestTtsLanguage(String preferredTag) {
+    if (tts == null) return;
+    String[] tags = new String[] {
+      preferredTag == null || preferredTag.isEmpty() ? "bn-IN" : preferredTag,
+      "en-IN",
+      "en-US"
+    };
+    for (String tag : tags) {
+      try {
+        int res = tts.setLanguage(Locale.forLanguageTag(tag));
+        if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) return;
+      } catch (RuntimeException ignored) { }
+    }
+    try { tts.setLanguage(Locale.getDefault()); } catch (RuntimeException ignored) { }
+  }
+
   private void emitNativeAudio(byte[] pcm, boolean speech) {
     if (livePaused || web == null || isFinishing()) return;
     if (nativeLiveActive) {
@@ -2745,23 +2851,84 @@ public class MainActivity extends Activity {
               final int gen = liveGeneration.get();
               runOnUiThread(() -> {
                 if (!nativeLiveActive || livePaused || !activeId.equals(currentLiveId)) return;
+                cancelTtsWatchdog();
                 if (tts != null) {
                   try { tts.stop(); } catch (RuntimeException ignored) { }
                 }
                 AiTaskEvents.speaking = false;
-                if (audioCapture != null) audioCapture.stop();
                 emit(json("type", "speech", "active", false));
+                if (nativeVadMode) {
+                  nativeVadBargeInHoldUntil = System.currentTimeMillis() + 260L;
+                  resetNativeVadBuffer();
+                  emit(json("type", "live-native", "id", activeId, "state", "listening", "backgroundLive", allowBackgroundLive));
+                  return;
+                }
+                if (audioCapture != null) audioCapture.stop();
                 mainHandler.postDelayed(() -> {
-                  if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && liveGeneration.get() == gen) {
+                  if (nativeLiveActive && !livePaused && activeId.equals(currentLiveId) && liveGeneration.get() == gen && !nativeLiveThinking) {
                     listenNativeVoice(activeId, gen);
                   }
-                }, 280);
+                }, AUDIO_SETTLE_DELAY_MS);
               });
             }
           } else {
             ttsBargeInFrames = Math.max(0, ttsBargeInFrames - 1);
           }
         }
+        return;
+      }
+      if (!nativeVadMode || nativeLiveThinking || currentLiveId == null) return;
+      if (System.currentTimeMillis() < nativeVadBargeInHoldUntil) return;
+      double rms = pcmRms(pcm);
+      boolean voiced = speech || rms >= 0.022;
+      byte[] finishedPcm = null;
+      synchronized (nativeVadUtterance) {
+        if (!nativeVadSpeechActive) {
+          while (nativeVadPreRoll.size() >= 20) nativeVadPreRoll.poll();
+          nativeVadPreRoll.add(pcm);
+          if (voiced) {
+            nativeVadSpeechFrames++;
+            if (nativeVadSpeechFrames >= 3) {
+              nativeVadSpeechActive = true;
+              nativeVadSilenceFrames = 0;
+              nativeVadUtterance.reset();
+              while (!nativeVadPreRoll.isEmpty()) {
+                byte[] pre = nativeVadPreRoll.poll();
+                nativeVadUtterance.write(pre, 0, pre.length);
+              }
+            }
+          } else {
+            nativeVadSpeechFrames = 0;
+          }
+        } else {
+          nativeVadUtterance.write(pcm, 0, pcm.length);
+          if (voiced) {
+            nativeVadSilenceFrames = 0;
+          } else {
+            nativeVadSilenceFrames++;
+          }
+          int maxBytes = 16000 * 2 * 14;
+          if (nativeVadSilenceFrames >= 42 || nativeVadUtterance.size() >= maxBytes) {
+            int size = nativeVadUtterance.size();
+            if (size >= 16000 * 2 / 4) {
+              finishedPcm = nativeVadUtterance.toByteArray();
+            }
+            nativeVadSpeechActive = false;
+            nativeVadSpeechFrames = 0;
+            nativeVadSilenceFrames = 0;
+            nativeVadPreRoll.clear();
+            nativeVadUtterance.reset();
+          }
+        }
+      }
+      if (finishedPcm != null) {
+        final byte[] utterancePcm = finishedPcm;
+        final String activeId = currentLiveId;
+        final int activeGen = liveGeneration.get();
+        runOnUiThread(() -> {
+          if (!nativeLiveActive || livePaused || nativeLiveThinking || !activeId.equals(currentLiveId) || liveGeneration.get() != activeGen) return;
+          transcribeAndHandleNativeUtterance(activeId, activeGen, utterancePcm);
+        });
       }
       return;
     }
@@ -2783,6 +2950,8 @@ public class MainActivity extends Activity {
     if (pause) clearPendingAudioQueue();
     runOnUiThread(() -> {
       if (pause) {
+        cancelTtsWatchdog();
+        resetNativeVadBuffer();
         if (pendingNativeListenTask != null) {
           mainHandler.removeCallbacks(pendingNativeListenTask);
           pendingNativeListenTask = null;
@@ -2806,28 +2975,35 @@ public class MainActivity extends Activity {
       safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:pause-live',{detail:{paused:" + (pause ? "true" : "false") + "}}))");
     });
   }
-  private void cancelLive() { cancelLive(true); }
-  private void cancelLive(boolean restartWakeWord) {
+  private void cancelLive() { cancelLive(true, true); }
+  private void cancelLive(boolean restartWakeWord) { cancelLive(restartWakeWord, true); }
+  private void cancelLive(boolean restartWakeWord, boolean stopVoiceService) {
     pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false; livePaused = false;
-    nativeRecErrors = 0; nativeSpeechLang = null; nativeListeningUiSynced = false; nativeSpeechStarted = false; nativeListenStartedAt = 0L;
+    nativeVadMode = false;
+    nativeRecErrors = 0; nativeRapidEmptyErrors = 0; nativeSpeechLang = null; nativeListeningUiSynced = false; nativeSpeechStarted = false; nativeListenStartedAt = 0L;
+    resetNativeVadBuffer();
     if (restartWakeWord) pendingWakeHandoffDelay = false;
     clearPendingAudioQueue();
-    liveGeneration.incrementAndGet(); allowBackgroundLive = false;
-    if (restartWakeWord) LiveVoiceService.liveSessionClaimed = false;
+    liveGeneration.incrementAndGet();
+    if (stopVoiceService) allowBackgroundLive = false;
+    if (restartWakeWord) LiveVoiceService.releaseClaim();
     runOnUiThread(() -> {
+      cancelTtsWatchdog();
       if (pendingNativeListenTask != null) {
         mainHandler.removeCallbacks(pendingNativeListenTask);
         pendingNativeListenTask = null;
       }
-      syncLiveBackCallback(false);
+      if (stopVoiceService) syncLiveBackCallback(false);
       stopNativeRecognizer();
-      BeepMuter.unmuteLater(300);
+      BeepMuter.unmuteNow();
       if (tts != null && AiTaskEvents.speaking) {
         try { tts.stop(); } catch (RuntimeException ignored) { }
         AiTaskEvents.speaking = false;
       }
     });
-    stopService(new Intent(this, LiveVoiceService.class));
+    if (stopVoiceService) {
+      stopService(new Intent(this, LiveVoiceService.class));
+    }
     if (audioCapture != null) audioCapture.stop();
     HttpsURLConnection connection = liveConnection; liveConnection = null; if (connection != null) connection.disconnect();
     if (restartWakeWord) WakeWordService.poke(this);
@@ -2885,11 +3061,16 @@ public class MainActivity extends Activity {
         if (key.isEmpty() && !hasSecondary) throw new IOException("Missing key");
         String activeModel = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
         String activeProvider = key.isEmpty() ? "" : GeminiAccess.detectProvider(key, activeModel, JarvisPrefs.omniEndpoint(MainActivity.this));
-        boolean useNativeDirectly = forceNative
-          || GeminiAccess.PROVIDER_GITHUB.equals(activeSlot)
-          || GeminiAccess.PROVIDER_OPENROUTER.equals(activeSlot)
-          || key.isEmpty()
-          || !GeminiAccess.PROVIDER_GEMINI.equals(activeProvider);
+        List<OmniRouteEngine.RouteTarget> liveAutoPlan = JarvisPrefs.SLOT_AUTO.equals(activeSlot)
+          ? OmniRouteEngine.buildLiveAutoPlan(
+              "", false, false, false,
+              key, JarvisPrefs.omniEndpoint(MainActivity.this), JarvisPrefs.geminiDiscoveredModels(MainActivity.this),
+              CredentialVault.readOpenRouterToken(prefs), JarvisPrefs.openrouterDiscoveredModels(MainActivity.this),
+              CredentialVault.readGithubToken(prefs), JarvisPrefs.githubDiscoveredModels(MainActivity.this))
+          : Collections.emptyList();
+        boolean useNativeDirectly = OmniRouteEngine.shouldUseNativeVoice(
+          activeSlot, activeProvider, !key.isEmpty(), forceNative, liveAutoPlan
+        );
         if (useNativeDirectly) {
           runOnUiThread(() -> startNativeVoiceSession(id, mine));
           return;
@@ -2909,7 +3090,8 @@ public class MainActivity extends Activity {
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
           boolean hasBackupOrRec = DualBrainRouter.hasSecondaryBrain(MainActivity.this)
-            || SpeechRecognizer.isRecognitionAvailable(MainActivity.this);
+            || SpeechRecognizer.isRecognitionAvailable(MainActivity.this)
+            || resolveTranscriptionTarget() != null;
           boolean pureMissingKey = (error instanceof IOException && "Missing key".equals(error.getMessage()));
           if (!pureMissingKey && hasBackupOrRec) {
             // Seamlessly fall back to native SpeechRecognizer + AiAgent + TTS voice loop whenever Gemini Live token/model fails!
@@ -2932,22 +3114,92 @@ public class MainActivity extends Activity {
 
   private void startNativeVoiceSession(String id, int mine) {
     if (liveGeneration.get() != mine || (!foreground && !allowBackgroundLive)) return;
-    if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+    boolean hasRecognizer = SpeechRecognizer.isRecognitionAvailable(this);
+    String[] sttBackup = resolveTranscriptionTarget();
+    if (!hasRecognizer && sttBackup == null) {
       cancelLive();
       emit(json("type", "live-error", "id", id, "message", "No speech recognizer is installed on this phone."));
       return;
     }
     nativeLiveActive = true;
     nativeLiveThinking = false;
+    nativeVadMode = !hasRecognizer;
     nativeRecErrors = 0;
+    nativeRapidEmptyErrors = 0;
     nativeSpeechLang = null;
     nativeListeningUiSynced = false;
+    resetNativeVadBuffer();
     if (pendingWakeHandoffDelay) {
       pendingWakeHandoffDelay = false;
-      scheduleNativeListen(id, mine, false, 260L);
+      scheduleNativeListen(id, mine, false, AUDIO_SETTLE_DELAY_MS);
     } else {
       listenNativeVoice(id, mine, false);
     }
+  }
+
+  private void startContinuousVadListening(String id, int mine) {
+    if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
+    stopNativeRecognizer();
+    nativeVadMode = true;
+    nativeListeningUiSynced = true;
+    emit(json("type", "live-native", "id", id, "state", "listening", "backgroundLive", allowBackgroundLive));
+    resetNativeVadBuffer();
+    if (audioCapture != null && !audioCapture.isRunning()
+        && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+      if (!audioCapture.start(false)) {
+        cancelLive();
+        emit(json("type", "live-error", "id", id, "message", "Microphone capture could not start on this device."));
+      }
+    }
+  }
+
+  private void transcribeAndHandleNativeUtterance(String id, int mine, byte[] pcm16) {
+    String[] target = resolveTranscriptionTarget();
+    if (target == null) {
+      nativeVadMode = false;
+      listenNativeVoice(id, mine, false);
+      return;
+    }
+    nativeLiveThinking = true;
+    nativeListeningUiSynced = false;
+    emit(json("type", "live-native", "id", id, "state", "thinking", "backgroundLive", allowBackgroundLive));
+    final String sttProvider = target[0];
+    final String sttKey = target[1];
+    final String langHint = prefs.getString("language", "bn-IN");
+    liveNetwork.execute(() -> {
+      try {
+        byte[] wav = OmniRouteEngine.encodePcm16ToWav(pcm16, SpeechEnhancer.SAMPLE_RATE);
+        String transcript = provider.transcribeWavAudio(sttKey, sttProvider, wav, langHint, c -> {
+          if (liveGeneration.get() != mine) { if (c != null) c.disconnect(); }
+          else liveConnection = c;
+        });
+        runOnUiThread(() -> {
+          if (!nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId) || livePaused) return;
+          String clean = transcript == null ? "" : transcript.trim();
+          if (clean.length() < 2) {
+            nativeLiveThinking = false;
+            nativeListeningUiSynced = true;
+            emit(json("type", "live-native", "id", id, "state", "listening", "backgroundLive", allowBackgroundLive));
+            return;
+          }
+          String cleanVoice = clean.replaceAll("[.!?।]+$", "").trim();
+          if (cleanVoice.matches("(?iu)^(?:mute(?:\\s+(?:yourself|mic|microphone|voice))?|মিউট(?:\\s*(?:করো|কর|হও|করে\\s*দাও))?|নিজেকে\\s*মিউট\\s*(?:করো|কর)?|মাইক\\s*মিউট\\s*(?:করো|কর)?)$")) {
+            nativeLiveThinking = false;
+            LiveVoiceService.setMuted(MainActivity.this, true);
+            setLivePaused(true);
+            return;
+          }
+          handleNativeVoiceTurn(id, mine, clean);
+        });
+      } catch (Exception err) {
+        runOnUiThread(() -> {
+          if (!nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId) || livePaused) return;
+          nativeLiveThinking = false;
+          nativeListeningUiSynced = true;
+          emit(json("type", "live-native", "id", id, "state", "listening", "backgroundLive", allowBackgroundLive));
+        });
+      }
+    });
   }
 
   private void scheduleNativeListen(final String id, final int mine, final boolean silentRetry, long delayMs) {
@@ -2970,10 +3222,14 @@ public class MainActivity extends Activity {
   private void listenNativeVoice(String id, int mine, boolean silentRetry) {
     if (livePaused || !nativeLiveActive || liveGeneration.get() != mine || !id.equals(currentLiveId)) return;
     if (!foreground && !allowBackgroundLive) { cancelLive(); return; }
+    if (nativeVadMode) {
+      startContinuousVadListening(id, mine);
+      return;
+    }
     if (audioCapture != null && audioCapture.isRunning()) {
       audioCapture.stop();
       // Let AudioRecord release the hardware mic cleanly before SpeechRecognizer binds.
-      scheduleNativeListen(id, mine, silentRetry, 240L);
+      scheduleNativeListen(id, mine, silentRetry, AUDIO_SETTLE_DELAY_MS);
       return;
     }
     liveRecognizerId = id;
@@ -2988,17 +3244,16 @@ public class MainActivity extends Activity {
       liveRecognizer.setRecognitionListener(new RecognitionListener() {
         @Override public void onReadyForSpeech(Bundle params) {
           nativeRecErrors = 0;
-          BeepMuter.unmuteLater(550);
+          nativeRapidEmptyErrors = 0;
         }
         @Override public void onBeginningOfSpeech() {
           nativeRecErrors = 0;
+          nativeRapidEmptyErrors = 0;
           nativeSpeechStarted = true;
         }
         @Override public void onRmsChanged(float rmsdB) { }
         @Override public void onBufferReceived(byte[] buffer) { }
-        @Override public void onEndOfSpeech() {
-          if (nativeSpeechStarted) BeepMuter.mute(MainActivity.this);
-        }
+        @Override public void onEndOfSpeech() { }
         @Override public void onPartialResults(Bundle partialResults) {
           if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen) return;
           String text = bestSpeechResult(partialResults);
@@ -3006,7 +3261,6 @@ public class MainActivity extends Activity {
         }
         @Override public void onEvent(int eventType, Bundle params) { }
         @Override public void onError(int err) {
-          BeepMuter.unmuteLater(400);
           if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen || !liveRecognizerId.equals(currentLiveId)) return;
           if (err == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             cancelLive();
@@ -3014,29 +3268,38 @@ public class MainActivity extends Activity {
             return;
           }
           long elapsed = android.os.SystemClock.elapsedRealtime() - nativeListenStartedAt;
-          if ((err == SpeechRecognizer.ERROR_NO_MATCH || err == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) && elapsed >= 550L) {
-            // Keep existing SpeechRecognizer alive instead of tearing down & reopening the hardware mic every 1.4s.
-            nativeRecErrors = 0;
-            scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, 350L);
+          if (err == SpeechRecognizer.ERROR_NO_MATCH || err == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+            if (elapsed >= 350L) {
+              nativeRecErrors = 0;
+              nativeRapidEmptyErrors = 0;
+              scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, 320L);
+              return;
+            }
+            nativeRapidEmptyErrors++;
+            stopNativeRecognizer();
+            String configuredLang = prefs.getString("language", "bn-IN");
+            nativeSpeechLang = OmniRouteEngine.nextNativeSpeechLanguage(nativeSpeechLang, configuredLang, 12);
+            if (nativeRapidEmptyErrors >= 2 && resolveTranscriptionTarget() != null) {
+              startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
+              return;
+            }
+            scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, 650L);
             return;
           }
           stopNativeRecognizer();
           nativeRecErrors++;
-          if (err == 12 || err == 13) {
-            if (nativeSpeechLang == null || nativeSpeechLang.startsWith("bn")) nativeSpeechLang = "en-IN";
-            else if (!"en-US".equals(nativeSpeechLang)) nativeSpeechLang = "en-US";
-          }
-          if (nativeRecErrors >= 10) {
-            cancelLive();
-            emit(json("type", "live-error", "id", liveRecognizerId, "message", "Voice recognition stopped. Tap the orb to resume."));
+          String configuredLang = prefs.getString("language", "bn-IN");
+          nativeSpeechLang = OmniRouteEngine.nextNativeSpeechLanguage(nativeSpeechLang, configuredLang, err);
+          if (nativeRecErrors >= 2 && resolveTranscriptionTarget() != null) {
+            startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
             return;
           }
-          long backoffMs = (err == 12 || err == 13) ? 450L : Math.min(4000L, 650L * nativeRecErrors);
+          long backoffMs = (err == 12 || err == 13) ? 480L : Math.min(2400L, 650L * nativeRecErrors);
           scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, backoffMs);
         }
         @Override public void onResults(Bundle results) {
           nativeRecErrors = 0;
-          BeepMuter.unmuteLater(300);
+          nativeRapidEmptyErrors = 0;
           if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen || !liveRecognizerId.equals(currentLiveId)) return;
           String text = bestSpeechResult(results);
           if (text.isEmpty()) {
@@ -3065,21 +3328,18 @@ public class MainActivity extends Activity {
       .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
       .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
       .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 10000L)
+      .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try {
-      if (!silentRetry) BeepMuter.mute(this);
       nativeListenStartedAt = android.os.SystemClock.elapsedRealtime();
       liveRecognizer.startListening(intent);
     } catch (RuntimeException e) {
       stopNativeRecognizer();
       nativeRecErrors++;
-      if (nativeRecErrors >= 10) {
-        cancelLive();
-        emit(json("type", "live-error", "id", id, "message", "Microphone could not start."));
+      if (nativeRecErrors >= 2 && resolveTranscriptionTarget() != null) {
+        startContinuousVadListening(id, mine);
       } else {
-        scheduleNativeListen(id, mine, true, Math.min(4000L, 650L * nativeRecErrors));
+        scheduleNativeListen(id, mine, true, Math.min(2400L, 650L * nativeRecErrors));
       }
     }
   }
@@ -3107,7 +3367,7 @@ public class MainActivity extends Activity {
     }
     nativeLiveThinking = true;
     nativeListeningUiSynced = false;
-    emit(json("type", "live-native", "id", id, "state", "connecting", "backgroundLive", allowBackgroundLive));
+    emit(json("type", "live-native", "id", id, "state", "thinking", "backgroundLive", allowBackgroundLive));
     final String prompt = text;
     liveNetwork.execute(() -> {
       String taskId = "live-" + UUID.randomUUID();
@@ -3161,22 +3421,27 @@ public class MainActivity extends Activity {
       if (!ttsReady || tts == null || clean.isEmpty()) {
         mainHandler.postDelayed(() -> {
           if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
-        }, 1200);
+        }, 500);
         return;
       }
       ttsBargeInStartedAt = System.currentTimeMillis();
       ttsBargeInFrames = 0;
       ttsBargeInTriggered = false;
-      tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "bn-IN")));
+      setBestTtsLanguage(prefs.getString("language", "bn-IN"));
       tts.setSpeechRate(1.12f);
       String limited = clean.substring(0, Math.min(clean.length(), TextToSpeech.getMaxSpeechInputLength()));
       if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, ttsParams(), "myraa-live-voice") == TextToSpeech.ERROR) {
+        cancelTtsWatchdog();
         mainHandler.postDelayed(() -> {
           if (!livePaused && nativeLiveActive && liveGeneration.get() == mine && !nativeLiveThinking) listenNativeVoice(id, mine);
-        }, 1200);
-      } else if (audioCapture != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-        // Run AEC-backed microphone monitor while TTS is speaking so the user can interrupt mid-sentence (barge-in).
-        audioCapture.start();
+        }, 500);
+      } else {
+        scheduleTtsWatchdog(id, mine, limited.length());
+        if (audioCapture != null && !audioCapture.isRunning()
+            && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+          // Non-communication capture mode avoids audio HAL switching glitches when resuming recognition.
+          audioCapture.start(false);
+        }
       }
     });
   }

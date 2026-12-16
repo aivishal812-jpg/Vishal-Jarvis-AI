@@ -109,7 +109,7 @@ public final class VoiceCommandActivity extends Activity {
               AiTaskEvents.speaking = false;
               if (bargeInCapture != null) bargeInCapture.stop();
               followUps++;
-              ui.postDelayed(() -> { if (!closed) listen(); }, 280);
+              ui.postDelayed(() -> { if (!closed) listen(); }, 420);
             });
           }
         } else {
@@ -373,7 +373,7 @@ public final class VoiceCommandActivity extends Activity {
     if (limited.isEmpty() || tts.speak(limited, TextToSpeech.QUEUE_FLUSH, params, "jarvis-voice") == TextToSpeech.ERROR) {
       ui.postDelayed(this::afterSpeech, 1500);
     } else if (bargeInCapture != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-      bargeInCapture.start();
+      bargeInCapture.start(false);
     }
   }
 

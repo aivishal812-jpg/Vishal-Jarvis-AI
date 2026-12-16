@@ -1252,6 +1252,103 @@ public final class GeminiAccess {
     } finally { if (connection != null) connection.disconnect(); observer.opened(null); }
   }
 
+  /** Transcribes short 16kHz WAV speech clips via Groq Whisper, OpenAI Whisper, or Gemini Flash audio input. */
+  public String transcribeWavAudio(String key, String provider, byte[] wavBytes, String langHint, ConnectionObserver observer) throws Exception {
+    String cleanKey = sanitizeKey(key);
+    if (cleanKey.isEmpty() || wavBytes == null || wavBytes.length <= 44) return "";
+    String cleanLang = langHint == null ? "bn" : langHint.split("[-_]")[0].trim().toLowerCase(Locale.ROOT);
+    if (cleanLang.length() != 2) cleanLang = "bn";
+
+    if (PROVIDER_GROQ.equals(provider) || PROVIDER_OPENAI.equals(provider)) {
+      String endpoint = PROVIDER_GROQ.equals(provider)
+        ? "https://api.groq.com/openai/v1/audio/transcriptions"
+        : "https://api.openai.com/v1/audio/transcriptions";
+      String sttModel = PROVIDER_GROQ.equals(provider) ? "whisper-large-v3-turbo" : "whisper-1";
+      String boundary = "----JarvisWav" + Long.toHexString(System.nanoTime());
+      HttpsURLConnection connection = null;
+      try {
+        connection = connections.open(new URL(endpoint));
+        if (observer != null) observer.opened(connection);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestMethod("POST");
+        connection.setConnectTimeout(10000);
+        connection.setReadTimeout(20000);
+        connection.setDoOutput(true);
+        connection.setRequestProperty("Authorization", "Bearer " + cleanKey);
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("User-Agent", USER_AGENT);
+        connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+        ByteArrayOutputStream form = new ByteArrayOutputStream();
+        writeFormField(form, boundary, "model", sttModel);
+        writeFormField(form, boundary, "language", cleanLang);
+        writeFormField(form, boundary, "response_format", "json");
+        form.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        form.write(wavBytes);
+        form.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        try (OutputStream out = connection.getOutputStream()) {
+          out.write(form.toByteArray());
+        }
+        int status = connection.getResponseCode();
+        if (status < 200 || status >= 300) {
+          throw failure(provider, status, read(openBodyStream(connection, true), 65536));
+        }
+        JSONObject root = new JSONObject(read(openBodyStream(connection, false), 65536));
+        return root.optString("text", "").trim();
+      } finally {
+        if (connection != null) connection.disconnect();
+        if (observer != null) observer.opened(null);
+      }
+    }
+
+    // Gemini inline WAV transcription fallback
+    HttpsURLConnection connection = null;
+    try {
+      connection = connections.open(new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"));
+      if (observer != null) observer.opened(connection);
+      connection.setInstanceFollowRedirects(false);
+      connection.setRequestMethod("POST");
+      connection.setConnectTimeout(10000);
+      connection.setReadTimeout(20000);
+      connection.setDoOutput(true);
+      connection.setRequestProperty("Content-Type", "application/json");
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("x-goog-api-key", cleanKey);
+      String audioB64 = java.util.Base64.getEncoder().encodeToString(wavBytes);
+      JSONArray parts = new JSONArray()
+        .put(new JSONObject().put("inline_data", new JSONObject().put("mime_type", "audio/wav").put("data", audioB64)))
+        .put(new JSONObject().put("text", "Transcribe the exact spoken words verbatim in their original language (Bengali, Hindi, or English). Output ONLY the transcript text with no quotes or notes. If only silence or background noise, output an empty string."));
+      JSONObject body = new JSONObject()
+        .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", parts)))
+        .put("generationConfig", new JSONObject().put("temperature", 0.0).put("maxOutputTokens", 180));
+      try (OutputStream out = connection.getOutputStream()) {
+        out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+      }
+      int status = connection.getResponseCode();
+      if (status < 200 || status >= 300) {
+        throw failure(PROVIDER_GEMINI, status, read(openBodyStream(connection, true), 65536));
+      }
+      JSONObject root = new JSONObject(read(openBodyStream(connection, false), 131072));
+      JSONArray cands = root.optJSONArray("candidates");
+      if (cands == null || cands.length() == 0) return "";
+      JSONObject content = cands.optJSONObject(0) != null ? cands.optJSONObject(0).optJSONObject("content") : null;
+      JSONArray outParts = content != null ? content.optJSONArray("parts") : null;
+      if (outParts == null || outParts.length() == 0) return "";
+      StringBuilder sb = new StringBuilder();
+      for (int i = 0; i < outParts.length(); i++) {
+        JSONObject p = outParts.optJSONObject(i);
+        if (p != null && p.has("text")) sb.append(p.optString("text", ""));
+      }
+      return sb.toString().trim();
+    } finally {
+      if (connection != null) connection.disconnect();
+      if (observer != null) observer.opened(null);
+    }
+  }
+
+  private static void writeFormField(ByteArrayOutputStream out, String boundary, String name, String value) throws IOException {
+    out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n").getBytes(StandardCharsets.UTF_8));
+  }
+
   private static String read(InputStream input, int limit) throws IOException {
     if (input == null) return "";
     try (InputStream source = input; ByteArrayOutputStream out = new ByteArrayOutputStream()) {

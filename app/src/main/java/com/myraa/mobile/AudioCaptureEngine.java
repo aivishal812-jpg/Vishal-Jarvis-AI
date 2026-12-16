@@ -104,9 +104,13 @@ public final class AudioCaptureEngine {
   }
 
   public synchronized boolean start() {
+    return start(true);
+  }
+
+  public synchronized boolean start(boolean communicationMode) {
     if (running.get()) return true;
     audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-    if (audioManager != null) {
+    if (communicationMode && audioManager != null) {
       // Engage communication mode for hardware echo cancellation, AND explicitly route
       // playback to the built-in loudspeaker when no headset/Bluetooth is connected so
       // Android never traps voice output in the quiet top earpiece speaker.
@@ -114,20 +118,28 @@ public final class AudioCaptureEngine {
       try { audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION); modeChanged = true; }
       catch (RuntimeException ignored) { modeChanged = false; }
       routeToLoudspeakerIfNeeded(audioManager);
+    } else {
+      modeChanged = false;
+      speakerForced = false;
     }
     try {
-      if (audioManager != null) {
+      if (communicationMode && audioManager != null) {
         focusListener = new AudioManager.OnAudioFocusChangeListener() {
           public void onAudioFocusChange(int change) { /* ducking only; capture stays up */ }
         };
         audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
       }
     } catch (RuntimeException ignored) {}
-    int[] sources = new int[]{
-      MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-      MediaRecorder.AudioSource.VOICE_RECOGNITION,
-      MediaRecorder.AudioSource.MIC
-    };
+    int[] sources = communicationMode
+      ? new int[]{
+          MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+          MediaRecorder.AudioSource.VOICE_RECOGNITION,
+          MediaRecorder.AudioSource.MIC
+        }
+      : new int[]{
+          MediaRecorder.AudioSource.VOICE_RECOGNITION,
+          MediaRecorder.AudioSource.MIC
+        };
     int[] rates = new int[]{16000, 48000, 44100, 8000};
     AudioRecord created = null;
     int rate = 16000;

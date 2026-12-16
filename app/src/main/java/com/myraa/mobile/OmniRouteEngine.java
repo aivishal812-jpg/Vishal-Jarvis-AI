@@ -542,4 +542,78 @@ public final class OmniRouteEngine {
     healthy.addAll(cooling);
     return healthy;
   }
+
+  /**
+   * Determines whether Live Voice must use the native STT -> AiAgent -> TTS loop instead of
+   * Gemini Live WebSocket. Keeps AUTO-route synchronized with buildLiveAutoPlan's top server.
+   */
+  public static boolean shouldUseNativeVoice(
+      String activeSlot,
+      String activeProvider,
+      boolean hasPrimaryKey,
+      boolean forceNative,
+      List<RouteTarget> liveAutoPlan) {
+    if (forceNative || !hasPrimaryKey) return true;
+    String slot = activeSlot == null ? "" : activeSlot.trim().toLowerCase(Locale.ROOT);
+    String prov = activeProvider == null ? "" : activeProvider.trim().toLowerCase(Locale.ROOT);
+    if (GeminiAccess.PROVIDER_GITHUB.equals(slot) || GeminiAccess.PROVIDER_OPENROUTER.equals(slot)) {
+      return true;
+    }
+    if (JarvisPrefs.SLOT_AUTO.equals(slot)) {
+      if (liveAutoPlan != null && !liveAutoPlan.isEmpty()) {
+        return !GeminiAccess.PROVIDER_GEMINI.equals(liveAutoPlan.get(0).provider);
+      }
+      return !GeminiAccess.PROVIDER_GEMINI.equals(prov);
+    }
+    return !GeminiAccess.PROVIDER_GEMINI.equals(prov);
+  }
+
+  /** Steps SpeechRecognizer language across bn-IN -> en-IN -> en-US on language/service errors. */
+  public static String nextNativeSpeechLanguage(String currentLang, String configuredLang, int errorCode) {
+    boolean langSensitive = errorCode == 12 || errorCode == 13 || errorCode == 5 || errorCode == 11 || errorCode == 2;
+    String cur = currentLang != null && !currentLang.isEmpty()
+      ? currentLang
+      : (configuredLang == null || configuredLang.trim().isEmpty() ? "bn-IN" : configuredLang.trim());
+    if (!langSensitive) return cur;
+    if (cur.toLowerCase(Locale.ROOT).startsWith("bn")) return "en-IN";
+    if (!"en-US".equalsIgnoreCase(cur)) return "en-US";
+    return "en-US";
+  }
+
+  /** Encodes 16-bit mono PCM audio into a standard 44-byte RIFF/WAVE container. */
+  public static byte[] encodePcm16ToWav(byte[] pcm16, int sampleRate) {
+    if (pcm16 == null) pcm16 = new byte[0];
+    int rate = sampleRate > 0 ? sampleRate : 16000;
+    int dataLen = pcm16.length;
+    int totalDataLen = dataLen + 36;
+    int byteRate = rate * 2;
+    byte[] out = new byte[44 + dataLen];
+    out[0] = 'R'; out[1] = 'I'; out[2] = 'F'; out[3] = 'F';
+    out[4] = (byte) (totalDataLen & 0xff);
+    out[5] = (byte) ((totalDataLen >> 8) & 0xff);
+    out[6] = (byte) ((totalDataLen >> 16) & 0xff);
+    out[7] = (byte) ((totalDataLen >> 24) & 0xff);
+    out[8] = 'W'; out[9] = 'A'; out[10] = 'V'; out[11] = 'E';
+    out[12] = 'f'; out[13] = 'm'; out[14] = 't'; out[15] = ' ';
+    out[16] = 16; out[17] = 0; out[18] = 0; out[19] = 0;
+    out[20] = 1; out[21] = 0;
+    out[22] = 1; out[23] = 0;
+    out[24] = (byte) (rate & 0xff);
+    out[25] = (byte) ((rate >> 8) & 0xff);
+    out[26] = (byte) ((rate >> 16) & 0xff);
+    out[27] = (byte) ((rate >> 24) & 0xff);
+    out[28] = (byte) (byteRate & 0xff);
+    out[29] = (byte) ((byteRate >> 8) & 0xff);
+    out[30] = (byte) ((byteRate >> 16) & 0xff);
+    out[31] = (byte) ((byteRate >> 24) & 0xff);
+    out[32] = 2; out[33] = 0;
+    out[34] = 16; out[35] = 0;
+    out[36] = 'd'; out[37] = 'a'; out[38] = 't'; out[39] = 'a';
+    out[40] = (byte) (dataLen & 0xff);
+    out[41] = (byte) ((dataLen >> 8) & 0xff);
+    out[42] = (byte) ((dataLen >> 16) & 0xff);
+    out[43] = (byte) ((dataLen >> 24) & 0xff);
+    if (dataLen > 0) System.arraycopy(pcm16, 0, out, 44, dataLen);
+    return out;
+  }
 }
