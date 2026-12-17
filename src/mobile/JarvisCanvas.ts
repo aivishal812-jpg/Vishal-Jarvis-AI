@@ -347,7 +347,7 @@ export class JarvisCanvas {
       const label = s.stage === 'fixing' ? 'AUTO-FIXING'
         : s.stage === 'auditing' ? 'AUDITING'
         : s.stage === 'repairing' ? 'SELF-REPAIR'
-        : s.stage === 'failover' ? 'DUAL-BRAIN SWITCH'
+        : s.stage === 'failover' ? 'GEMINI MODEL SWITCH'
         : s.stage === 'error' ? 'ERROR'
         : s.stage === 'stopped' ? 'STOPPED'
         : 'LIVE CODING';

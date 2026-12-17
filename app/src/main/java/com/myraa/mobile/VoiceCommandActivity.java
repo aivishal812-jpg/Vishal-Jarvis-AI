@@ -151,8 +151,11 @@ public final class VoiceCommandActivity extends Activity {
   @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); if (!working) { followUps = 0; start(intent); } }
 
   private void start(Intent intent) {
-    if (!CredentialVault.hasValidPrimaryKey(JarvisPrefs.get(this)) && !DualBrainRouter.hasSecondaryBrain(this)) {
-      say("আগে Jarvis অ্যাপের Settings-এ আপনার API key দিন।", "Add your Gemini, Grok, Groq or GitHub API key in the Jarvis app first.");
+    JarvisPrefs.normalizeGeminiOnly(this);
+    String savedKey = "";
+    try { savedKey = GeminiAccess.sanitizeKey(CredentialVault.read(JarvisPrefs.get(this))); } catch (Exception ignored) { }
+    if (!GeminiAccess.isGeminiKey(savedKey)) {
+      say("আগে Jarvis অ্যাপের Settings-এ আপনার Gemini API key দিন।", "Add your Gemini API key in the Jarvis app Settings first.");
       return;
     }
     String command = intent == null ? "" : intent.getStringExtra(EXTRA_COMMAND);

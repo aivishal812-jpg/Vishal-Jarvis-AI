@@ -93,114 +93,26 @@ final class CodeArchitectEngine {
 
   /**
    * Builds, fixes, or upgrades a complete, verified, single-file HTML5 game, 3D studio, or web app
-   * with real-time SSE token-by-token streaming to `observer`, surgical fast-fix prompts, and
-   * automatic secondary-brain failover so long builds/fixes never silently freeze or die.
+   * with real-time SSE token-by-token streaming to `observer` and surgical fast-fix prompts.
+   * Gemini-only: runs solely on the main Gemini API key, falling back only
+   * among Gemini models.
    */
   static String buildHtml(Context context, String title, String userSpec, String existingDraft, String mode,
       AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     Context app = context.getApplicationContext();
+    JarvisPrefs.normalizeGeminiOnly(app);
     SharedPreferences prefs = app.getSharedPreferences("myraa.mobile.v1", Context.MODE_PRIVATE);
-    String primaryKey = "";
-    try { primaryKey = GeminiAccess.sanitizeKey(CredentialVault.read(prefs)); } catch (Exception ignored) { primaryKey = ""; }
-    String openRouterKey = GeminiAccess.sanitizeKey(CredentialVault.readOpenRouterToken(prefs));
-    String githubKey = GeminiAccess.sanitizeKey(CredentialVault.readGithubToken(prefs));
-    String key = !primaryKey.isEmpty() ? primaryKey : (!openRouterKey.isEmpty() ? openRouterKey : githubKey);
-    boolean hasGhBrain = DualBrainRouter.hasSecondaryBrain(app);
-    if (key.isEmpty() && !hasGhBrain) {
-      throw new GeminiAccess.Failure("KEY_MISSING", 0, "Add 1 free OpenRouter key, GitHub token, or Gemini/Groq API key in Settings.");
+    String key = "";
+    try { key = GeminiAccess.sanitizeKey(CredentialVault.read(prefs)); } catch (Exception ignored) { key = ""; }
+    if (!GeminiAccess.isGeminiKey(key)) {
+      throw new GeminiAccess.Failure("GEMINI_KEY_REQUIRED", 0,
+        "Gemini API Key সেভ করা নেই। Settings (⚙️)-এ Google AI Studio থেকে নেওয়া Gemini API Key (AIza… বা AQ.… দিয়ে শুরু) পেস্ট করে Save চাপো। "
+        + "Add your Gemini API key from Google AI Studio in Settings.");
     }
-    String activeSlot = JarvisPrefs.activeSlot(app);
-    String customEndpoint = JarvisPrefs.omniEndpoint(app);
-    boolean preferGithubSlot = GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) && !githubKey.isEmpty();
-    String model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim().replaceFirst("^models/", "");
-    if ("gemini-3.5-flash".equalsIgnoreCase(model) || model.isEmpty()) {
-      model = GeminiAccess.DEFAULT_GEMINI_MODEL;
-      prefs.edit().putString("model", model).apply();
-    }
-    String provider = GeminiAccess.detectProvider(key, model, customEndpoint);
-    List<OmniRouteEngine.RouteTarget> autoPlan = OmniRouteEngine.buildLiveAutoPlan(
-      userSpec, true, false, false,
-      primaryKey, customEndpoint, JarvisPrefs.geminiDiscoveredModels(app),
-      openRouterKey, JarvisPrefs.openrouterDiscoveredModels(app),
-      githubKey, JarvisPrefs.githubDiscoveredModels(app)
-    );
-    if (JarvisPrefs.SLOT_AUTO.equals(activeSlot)) {
-      if (!autoPlan.isEmpty()) {
-        OmniRouteEngine.RouteTarget best = autoPlan.get(0);
-        key = best.apiKey;
-        provider = best.provider;
-        model = best.model;
-        preferGithubSlot = GeminiAccess.PROVIDER_GITHUB.equals(provider);
-      }
-    } else if (GeminiAccess.PROVIDER_OPENROUTER.equals(activeSlot) && !openRouterKey.isEmpty()) {
-      key = openRouterKey;
-      provider = GeminiAccess.PROVIDER_OPENROUTER;
-      preferGithubSlot = false;
-      String savedOr = JarvisPrefs.openrouterModel(app);
-      model = (JarvisPrefs.openrouterAutoSwitch(app) || !GeminiAccess.isProviderModelMatch(provider, savedOr))
-        ? GeminiAccess.pickSmartOpenRouterModel(userSpec, JarvisPrefs.openrouterDiscoveredModels(app), true, false, false)
-        : savedOr;
-    } else if (GeminiAccess.PROVIDER_OPENAI.equals(activeSlot) && !githubKey.isEmpty()
-        && GeminiAccess.PROVIDER_OPENAI.equals(GeminiAccess.detectProvider(githubKey, "", customEndpoint))
-        && !GeminiAccess.PROVIDER_OPENAI.equals(GeminiAccess.detectProvider(primaryKey, "", customEndpoint))) {
-      key = githubKey;
-      provider = GeminiAccess.PROVIDER_OPENAI;
-      preferGithubSlot = false;
-      String savedSec = JarvisPrefs.dualBrainModel(app);
-      model = GeminiAccess.isProviderModelMatch(provider, savedSec)
-        ? savedSec
-        : GeminiAccess.pickBestOpenAiModel(provider, "", JarvisPrefs.geminiDiscoveredModels(app));
-    } else if (preferGithubSlot) {
-      String secProv = GeminiAccess.detectProvider(githubKey, "", customEndpoint);
-      if (GeminiAccess.isOpenAiStyleProvider(secProv) && !GeminiAccess.PROVIDER_GITHUB.equals(secProv)) {
-        key = githubKey;
-        provider = secProv;
-        preferGithubSlot = false;
-      } else {
-        key = githubKey;
-        provider = GeminiAccess.PROVIDER_GITHUB;
-        String savedSec = JarvisPrefs.dualBrainModel(app);
-        model = (JarvisPrefs.githubAutoSwitch(app) || !GeminiAccess.isProviderModelMatch(provider, savedSec))
-          ? GeminiAccess.pickSmartGithubModel(userSpec, JarvisPrefs.githubDiscoveredModels(app), true, false, false, true)
-          : savedSec;
-      }
-    } else if (!key.isEmpty()) {
-      if (GeminiAccess.PROVIDER_GEMINI.equals(provider) && JarvisPrefs.geminiAutoSwitch(app)) {
-        String smart = GeminiAccess.pickSmartGeminiModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
-        if (!smart.isEmpty()) model = smart;
-      } else if (GeminiAccess.PROVIDER_GROQ.equals(provider) && JarvisPrefs.geminiAutoSwitch(app)) {
-        String smart = GeminiAccess.pickSmartGroqModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
-        if (!smart.isEmpty()) model = smart;
-      } else if ((GeminiAccess.PROVIDER_OPENROUTER.equals(provider) || GeminiAccess.PROVIDER_CUSTOM.equals(provider))
-          && JarvisPrefs.geminiAutoSwitch(app)) {
-        String smart = GeminiAccess.pickSmartOpenRouterModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
-        if (!smart.isEmpty()) model = smart;
-      }
-      if (!GeminiAccess.isProviderModelMatch(provider, model)) {
-        OmniRouteEngine.RouteTarget cross = JarvisPrefs.SLOT_AUTO.equals(activeSlot)
-          ? OmniRouteEngine.resolveTargetForModel(model, primaryKey, customEndpoint, openRouterKey, githubKey)
-          : null;
-        if (cross != null) {
-          provider = cross.provider;
-          key = cross.apiKey;
-          model = cross.model;
-          preferGithubSlot = GeminiAccess.PROVIDER_GITHUB.equals(provider);
-        } else if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
-          model = GeminiAccess.DEFAULT_GEMINI_MODEL;
-        } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
-          model = JarvisPrefs.dualBrainModel(app);
-        } else {
-          try {
-            GeminiAccess.VerificationResult detected = new GeminiAccess(conn::open)
-              .verifyAndDetectModel(key, "", customEndpoint, connSink::connection);
-            provider = detected.provider;
-            model = detected.model;
-          } catch (Exception ignored) {
-            model = GeminiAccess.pickBestOpenAiModel(provider, "", java.util.Collections.emptyList());
-          }
-        }
-        prefs.edit().putString("model", model).putString("provider", provider).apply();
-      }
+    String model = JarvisPrefs.normalizeModelName(prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL));
+    if (JarvisPrefs.geminiAutoSwitch(app)) {
+      String smart = GeminiAccess.pickSmartGeminiModel(userSpec, JarvisPrefs.geminiDiscoveredModels(app), true, false, false);
+      if (!smart.isEmpty()) model = smart;
     }
 
     boolean isFix = "fix".equalsIgnoreCase(mode)
@@ -231,68 +143,33 @@ final class CodeArchitectEngine {
     }
     userMsg.append("\nReturn ONLY the complete raw HTML starting with <!doctype html> and ending with </html>. No markdown fences or prose.");
 
-    String initialLabel = GeminiAccess.shortModelLabel(provider, model);
+    String initialLabel = GeminiAccess.shortModelLabel(model);
     if (observer != null) {
       observer.onStatus(isFix ? "fixing" : "writing",
         (isFix ? "Surgical Auto-Fix" : (isModify ? "Applying AI upgrade" : "Connecting")) + " · " + initialLabel + "…");
     }
 
     String raw = "";
-    boolean usedSecondaryAsPrimary = preferGithubSlot;
     Exception lastFailure = null;
     int fastThinkingBudget = isFix ? 512 : 1024;
-    boolean explicitNonGeminiSlot = GeminiAccess.PROVIDER_GITHUB.equals(activeSlot)
-      || GeminiAccess.PROVIDER_OPENROUTER.equals(activeSlot)
-      || GeminiAccess.PROVIDER_OPENAI.equals(activeSlot);
-    boolean allowCrossFailover = JarvisPrefs.SLOT_AUTO.equals(activeSlot)
-      || (!explicitNonGeminiSlot && JarvisPrefs.dualBrainFailover(app));
-
-    // Execute primary chosen gateway first, then cascade across remaining unique gateways (Gemini <-> OpenRouter <-> GitHub) cleanly.
-    List<OmniRouteEngine.RouteTarget> gateways = new java.util.ArrayList<>();
-    java.util.HashSet<String> seenGateways = new java.util.HashSet<>();
-    if (!key.isEmpty()) {
-      seenGateways.add(provider + "|" + key);
-      gateways.add(new OmniRouteEngine.RouteTarget(activeSlot, provider, key, model));
-    }
-    if (allowCrossFailover) {
-      for (OmniRouteEngine.RouteTarget t : autoPlan) {
-        if (t.apiKey.isEmpty() || t.model.isEmpty()) continue;
-        String gk = t.provider + "|" + t.apiKey;
-        if (seenGateways.add(gk)) {
-          gateways.add(t);
-        }
-      }
-    }
-
-    for (int gIdx = 0; gIdx < gateways.size(); gIdx++) {
-      if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
-      OmniRouteEngine.RouteTarget gw = gateways.get(gIdx);
-      if (gIdx > 0 && observer != null) {
-        observer.onStatus("failover", "Switching gateway → " + GeminiAccess.shortModelLabel(gw.provider, gw.model) + "…");
-      }
-      try {
-        String candidateRaw = generateRawStream(
-          gw.provider, gw.apiKey, gw.model, systemPrompt, userMsg.toString(),
-          fastThinkingBudget, conn, cancel, connSink, app, observer);
-        String probe = extractHtmlDocument(candidateRaw);
-        if (!probe.isEmpty() && probe.toLowerCase(Locale.ROOT).contains("<")) {
-          raw = candidateRaw;
-          provider = gw.provider;
-          key = gw.apiKey;
-          model = gw.model;
-          usedSecondaryAsPrimary = GeminiAccess.PROVIDER_GITHUB.equals(gw.provider);
-          break;
-        }
+    try {
+      String candidateRaw = generateRawStream(
+        key, model, systemPrompt, userMsg.toString(),
+        fastThinkingBudget, conn, cancel, connSink, app, observer);
+      String probe = extractHtmlDocument(candidateRaw);
+      if (!probe.isEmpty() && probe.toLowerCase(Locale.ROOT).contains("<")) {
+        raw = candidateRaw;
+      } else {
         lastFailure = new GeminiAccess.Failure("EMPTY_HTML_STREAM", 502,
-          GeminiAccess.shortModelLabel(gw.provider, gw.model) + " returned empty HTML.");
-      } catch (Exception err) {
-        if (err instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw err;
-        lastFailure = err;
+          GeminiAccess.shortModelLabel(model) + " returned empty HTML.");
       }
+    } catch (Exception err) {
+      if (err instanceof InterruptedException || (cancel != null && cancel.cancelled())) throw err;
+      lastFailure = err;
     }
     if (raw.isEmpty()) {
       if (lastFailure != null) throw lastFailure;
-      throw new GeminiAccess.Failure("EMPTY_HTML", 502, "Could not generate HTML from any configured model.");
+      throw new GeminiAccess.Failure("EMPTY_HTML", 502, "Could not generate HTML from Gemini.");
     }
 
     if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
@@ -302,35 +179,22 @@ final class CodeArchitectEngine {
 
     // Fast Single-Pass Repair Gate: ONLY run a repair pass if an actual defect was caught!
     // Never waste 30-60s re-writing already-valid, defect-free HTML.
-    boolean moaReady = hasGhBrain && !usedSecondaryAsPrimary && JarvisPrefs.dualBrainMoa(app);
     if (!defect.isEmpty() && (cancel == null || !cancel.cancelled())) {
       if (observer != null) {
         observer.onStatus("repairing", "Fixing detected issue: " + (defect.length() > 90 ? defect.substring(0, 90) + "…" : defect));
       }
-      if (moaReady) {
-        try {
-          String moaHtml = DualBrainRouter.moaUpgradeHtmlStream(app, specHint, userSpec, html, defect, conn, cancel, connSink, observer);
-          String moaDefect = CodeValidator.auditForRequest(specHint, moaHtml);
-          if (moaDefect.isEmpty() || moaHtml.length() > html.length()) {
-            html = moaHtml;
-            defect = moaDefect;
-          }
-        } catch (Exception ignored) { }
-      }
-      if (!defect.isEmpty() && !key.isEmpty() && (cancel == null || !cancel.cancelled())) {
-        String repairPrompt = "Fix ONLY this defect cleanly and return the COMPLETE runnable HTML (`<!doctype html>...</html>`):\n"
-          + "DEFECT: " + defect + "\n\n"
-          + "Current HTML:\n" + (html.length() > 20000 ? html.substring(0, 20000) : html);
-        try {
-          String repairedRaw = generateRawStream(provider, key, model, buildSurgicalFixBlueprint(), repairPrompt, 512, conn, cancel, connSink, app, observer);
-          String repairedHtml = extractHtmlDocument(repairedRaw);
-          String defect2 = CodeValidator.auditForRequest(specHint, repairedHtml);
-          if (defect2.isEmpty() || repairedHtml.length() > html.length()) {
-            html = repairedHtml;
-          }
-        } catch (Exception ignoredRepair) {
-          // Keep Pass 1 HTML if repair attempt encounters a transient error rather than failing completely
+      String repairPrompt = "Fix ONLY this defect cleanly and return the COMPLETE runnable HTML (`<!doctype html>...</html>`):\n"
+        + "DEFECT: " + defect + "\n\n"
+        + "Current HTML:\n" + (html.length() > 20000 ? html.substring(0, 20000) : html);
+      try {
+        String repairedRaw = generateRawStream(key, model, buildSurgicalFixBlueprint(), repairPrompt, 512, conn, cancel, connSink, app, observer);
+        String repairedHtml = extractHtmlDocument(repairedRaw);
+        String defect2 = CodeValidator.auditForRequest(specHint, repairedHtml);
+        if (defect2.isEmpty() || repairedHtml.length() > html.length()) {
+          html = repairedHtml;
         }
+      } catch (Exception ignoredRepair) {
+        // Keep Pass 1 HTML if repair attempt encounters a transient error rather than failing completely
       }
     }
 
@@ -441,74 +305,71 @@ final class CodeArchitectEngine {
     return s.trim();
   }
 
-  private static String generateRawStream(String provider, String key, String model, String systemPrompt,
+  private static String generateRawStream(String key, String model, String systemPrompt,
       String userPrompt, int thinkingBudget, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink,
       Context app, StreamObserver observer) throws Exception {
-    if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
-      List<String> candidates = new java.util.ArrayList<>();
-      if (model != null && !model.trim().isEmpty()) candidates.add(model.trim());
-      String configuredFallback = JarvisPrefs.fallbackModel(app);
-      if (!configuredFallback.isEmpty() && GeminiAccess.isProviderModelMatch(provider, configuredFallback)
-          && !candidates.contains(configuredFallback)) {
-        candidates.add(configuredFallback);
-      }
-      for (String pref : GeminiAccess.geminiFallbackCandidates(model)) {
-        if (!candidates.contains(pref)) candidates.add(pref);
-      }
-
-      GeminiAccess.Failure lastErr = null;
-      boolean saw404 = false;
-      boolean discoveredFromApi = false;
-      for (int i = 0; i < candidates.size(); i++) {
-        if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
-        String candidate = candidates.get(i);
-        if (i > 0 && observer != null) {
-          observer.onStatus("failover", "Switching to available Gemini model (" + candidate + ")…");
-        }
-        try {
-          String res = callGeminiStream(key, candidate, systemPrompt, userPrompt, thinkingBudget, conn, cancel, connSink, observer);
-          if (res != null && !res.trim().isEmpty() && res.contains("<")) {
-            if (i > 0 && saw404 && app != null) {
-              JarvisPrefs.get(app).edit().putString("model", candidate).apply();
-            }
-            return res;
-          }
-          lastErr = new GeminiAccess.Failure("EMPTY_STREAM", 502, "Gemini model " + candidate + " returned empty code.");
-        } catch (GeminiAccess.Failure f) {
-          lastErr = f;
-          if (f.status == 404) {
-            saw404 = true;
-            // Immediately query Google's /v1beta/models list on first 404 so we jump straight to a guaranteed live model for this key!
-            if (!discoveredFromApi && (cancel == null || !cancel.cancelled())) {
-              discoveredFromApi = true;
-              try {
-                if (observer != null) observer.onStatus("failover", "Auto-detecting live Gemini model for your API key…");
-                List<String> liveModels = new GeminiAccess(conn::open).listGeminiModels(
-                  key, connSink == null ? null : connSink::connection);
-                if (app != null && !liveModels.isEmpty()) {
-                  JarvisPrefs.saveGeminiDiscoveredModels(app, liveModels);
-                }
-                String best = GeminiAccess.pickBestGeminiModel(liveModels);
-                if (!best.isEmpty() && !candidates.contains(best)) {
-                  candidates.add(i + 1, best);
-                }
-                for (String lm : liveModels) {
-                  if (!candidates.contains(lm) && candidates.size() < 12) candidates.add(lm);
-                }
-              } catch (Exception ignoredDiscover) { }
-            }
-          }
-          if (!(f.status == 400 || f.status == 404 || f.status == 429 || f.status >= 500)) {
-            throw f;
-          }
-        }
-      }
-      if (lastErr != null) throw lastErr;
-      throw new GeminiAccess.Failure("EMPTY_STREAM", 502, "Could not generate HTML from Gemini.");
+    // Gemini-model fallback only, capped: chosen model + configured
+    // fallback + up to 3 preferred Gemini models.
+    List<String> candidates = new java.util.ArrayList<>();
+    if (GeminiAccess.isGeminiModel(model)) candidates.add(model.trim());
+    String configuredFallback = JarvisPrefs.fallbackModel(app);
+    if (!candidates.contains(configuredFallback)) {
+      candidates.add(configuredFallback);
     }
-    return callOpenAiStream(provider, app, key, model, systemPrompt, userPrompt, conn, cancel, connSink, observer);
-  }
+    for (String pref : GeminiAccess.geminiFallbackCandidates(model)) {
+      if (!candidates.contains(pref)) candidates.add(pref);
+    }
 
+    GeminiAccess.Failure lastErr = null;
+    boolean saw404 = false;
+    boolean discoveredFromApi = false;
+    for (int i = 0; i < candidates.size(); i++) {
+      if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+      String candidate = candidates.get(i);
+      if (i > 0 && observer != null) {
+        observer.onStatus("failover", "Switching to available Gemini model (" + candidate + ")…");
+      }
+      try {
+        String res = callGeminiStream(key, candidate, systemPrompt, userPrompt, thinkingBudget, conn, cancel, connSink, observer);
+        if (res != null && !res.trim().isEmpty() && res.contains("<")) {
+          if (i > 0 && saw404 && app != null) {
+            JarvisPrefs.get(app).edit().putString("model", candidate).apply();
+          }
+          return res;
+        }
+        lastErr = new GeminiAccess.Failure("EMPTY_STREAM", 502, "Gemini model " + candidate + " returned empty code.");
+      } catch (GeminiAccess.Failure f) {
+        lastErr = f;
+        if (f.status == 404) {
+          saw404 = true;
+          // Immediately query Google's /v1beta/models list on first 404 so we jump straight to a guaranteed live model for this key!
+          if (!discoveredFromApi && (cancel == null || !cancel.cancelled())) {
+            discoveredFromApi = true;
+            try {
+              if (observer != null) observer.onStatus("failover", "Auto-detecting live Gemini model for your API key…");
+              List<String> liveModels = new GeminiAccess(conn::open).listGeminiModels(
+                key, connSink == null ? null : connSink::connection);
+              if (app != null && !liveModels.isEmpty()) {
+                JarvisPrefs.saveGeminiDiscoveredModels(app, liveModels);
+              }
+              String best = GeminiAccess.pickBestGeminiModel(liveModels);
+              if (!best.isEmpty() && !candidates.contains(best)) {
+                candidates.add(i + 1, best);
+              }
+              for (String lm : liveModels) {
+                if (GeminiAccess.isGeminiModel(lm) && !candidates.contains(lm) && candidates.size() < 6) candidates.add(lm);
+              }
+            } catch (Exception ignoredDiscover) { }
+          }
+        }
+        if (!(f.status == 400 || f.status == 404 || f.status == 429 || f.status >= 500)) {
+          throw f;
+        }
+      }
+    }
+    if (lastErr != null) throw lastErr;
+    throw new GeminiAccess.Failure("EMPTY_STREAM", 502, "Could not generate HTML from Gemini.");
+  }
   private static String callGeminiStream(String key, String model, String systemPrompt, String userPrompt,
       int thinkingBudget, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
     String low = model == null ? "" : model.toLowerCase(Locale.ROOT);
@@ -601,15 +462,6 @@ final class CodeArchitectEngine {
     return sb.toString();
   }
 
-  static final class OpenAiDelta {
-    final String content;
-    final boolean hasReasoning;
-    OpenAiDelta(String content, boolean hasReasoning) {
-      this.content = content == null ? "" : content;
-      this.hasReasoning = hasReasoning;
-    }
-  }
-
   /**
    * Stateful streaming filter that strips `<think>...</think>` blocks safely even when opening or
    * closing tags are split across consecutive SSE token chunks.
@@ -686,34 +538,6 @@ final class CodeArchitectEngine {
       }
       return 0;
     }
-  }
-
-  /** Extracts both visible content and reasoning presence from an OpenAI-compatible SSE/non-SSE JSON object. */
-  static OpenAiDelta extractOpenAiDelta(JSONObject parsed) {
-    if (parsed == null) return new OpenAiDelta("", false);
-    JSONArray choices = parsed.optJSONArray("choices");
-    JSONObject choice = choices == null ? null : choices.optJSONObject(0);
-    if (choice == null) return new OpenAiDelta("", false);
-    JSONObject delta = choice.optJSONObject("delta");
-    if (delta != null) {
-      String content = safeJsonString(delta, "content");
-      boolean reasoning = !safeJsonString(delta, "reasoning_content").isEmpty()
-        || !safeJsonString(delta, "reasoning").isEmpty();
-      return new OpenAiDelta(content, reasoning);
-    }
-    JSONObject msg = choice.optJSONObject("message");
-    if (msg != null) {
-      String content = safeJsonString(msg, "content");
-      boolean reasoning = !safeJsonString(msg, "reasoning_content").isEmpty()
-        || !safeJsonString(msg, "reasoning").isEmpty();
-      return new OpenAiDelta(content, reasoning);
-    }
-    return new OpenAiDelta("", false);
-  }
-
-  /** Extracts text from an OpenAI-compatible SSE delta or full non-SSE chat completion object. */
-  static String extractOpenAiChunkText(JSONObject parsed) {
-    return extractOpenAiDelta(parsed).content;
   }
 
   private static String callGeminiStreamOnce(String key, String model, String systemPrompt, String userPrompt,
@@ -799,246 +623,6 @@ final class CodeArchitectEngine {
           }
           if (observer != null && acc.length() > 0) {
             observer.onChunk(acc.toString(), acc.toString());
-          }
-        } catch (JSONException ignored) {}
-      } else if (observer != null && batch.length() > 0) {
-        observer.onChunk(batch.toString(), acc.toString());
-      }
-      return acc.toString();
-    } finally {
-      if (connection != null) connection.disconnect();
-      if (connSink != null) connSink.connection(null);
-    }
-  }
-
-  private static String callOpenAiStream(String provider, Context app, String key, String model, String systemPrompt, String userPrompt,
-      AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
-    boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
-    boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
-    boolean isOpenRouter = GeminiAccess.PROVIDER_OPENROUTER.equals(provider);
-    boolean compactProvider = isGroq || isGithub;
-    String resolvedEndpoint = OmniRouteEngine.resolveEndpoint(app, provider);
-    List<String> candidates = new java.util.ArrayList<>();
-    String reqModel = model == null ? "" : model.trim();
-    if (!reqModel.isEmpty() && (!isGithub || !OmniRouteEngine.isReasoningModel(reqModel))) {
-      candidates.add(reqModel);
-    }
-    for (String fb : GeminiAccess.providerFallbackCandidates(provider, reqModel)) {
-      if (!candidates.contains(fb)) candidates.add(fb);
-    }
-    if (isGithub && !reqModel.isEmpty() && !candidates.contains(reqModel)) candidates.add(reqModel);
-    candidates = OmniRouteEngine.orderAvailableCandidates(provider, candidates);
-    int maxTokens = compactProvider ? 4096 : 12000;
-    String safeSys = compactProvider ? DualBrainRouter.trimForGithubFreeTier(systemPrompt, 4200) : systemPrompt;
-    String safeUser = compactProvider ? DualBrainRouter.trimForGithubFreeTier(userPrompt, 10000) : userPrompt;
-    GeminiAccess.Failure lastErr = null;
-    for (int cIdx = 0; cIdx < candidates.size(); cIdx++) {
-      String candidateModel = candidates.get(cIdx);
-      if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
-      if (isOpenRouter && OmniRouteEngine.isOpenRouterCreditLimited() && !OmniRouteEngine.isOpenRouterFreeModel(candidateModel)) {
-        continue;
-      }
-      if (observer != null) {
-        String label = GeminiAccess.shortModelLabel(provider, candidateModel);
-        if (cIdx == 0) {
-          observer.onStatus("writing", label + " streaming live…");
-        } else {
-          observer.onStatus("failover", "Switching to " + label + "…");
-        }
-      }
-      try {
-        String out = callOpenAiStreamOnce(provider, resolvedEndpoint, key, candidateModel, safeSys, safeUser, maxTokens, conn, cancel, connSink, observer);
-        String clean = AiAgent.stripReasoningTags(out).trim();
-        if (!clean.isEmpty() && clean.contains("<")) {
-          OmniRouteEngine.recordSuccess(provider, candidateModel);
-          return out;
-        }
-        // If SSE stream returned empty (or reasoning tokens exhausted before HTML), immediately retry non-streaming JSON
-        if (cancel == null || !cancel.cancelled()) {
-          if (observer != null) {
-            observer.onStatus("writing", GeminiAccess.shortModelLabel(provider, candidateModel) + " retrying direct completion…");
-          }
-          String nonStream = DualBrainRouter.callGitHubModelOnce(provider, resolvedEndpoint, key, candidateModel, safeSys, safeUser, compactProvider ? maxTokens : 8192, conn, connSink);
-          String nonStreamClean = AiAgent.stripReasoningTags(nonStream).trim();
-          if (!nonStreamClean.isEmpty() && nonStreamClean.contains("<")) {
-            OmniRouteEngine.recordSuccess(provider, candidateModel);
-            if (observer != null) observer.onChunk(nonStreamClean, nonStreamClean);
-            return nonStreamClean;
-          }
-        }
-        lastErr = new GeminiAccess.Failure("EMPTY_HTML_STREAM", 502, "Model " + candidateModel + " returned empty HTML.");
-        if (!GeminiAccess.isOpenAiStyleProvider(provider)) throw lastErr;
-      } catch (GeminiAccess.Failure f) {
-        lastErr = f;
-        OmniRouteEngine.recordFailure(provider, candidateModel, f.status);
-        boolean creditErr = f.status == 402 || "INSUFFICIENT_CREDITS".equals(f.code)
-          || (isOpenRouter && f.status == 403);
-        if (creditErr && isOpenRouter) {
-          OmniRouteEngine.markOpenRouterCreditLimited();
-        }
-        if ((f.status == 401 || f.status == 403) && !creditErr) {
-          throw f;
-        }
-        if (compactProvider && (f.status == 400 || f.status == 413) && safeUser.length() > 3500) {
-          try {
-            String compact = DualBrainRouter.callGitHubModelOnce(
-              provider, resolvedEndpoint, key, candidateModel, DualBrainRouter.trimForGithubFreeTier(safeSys, 2400),
-              DualBrainRouter.trimForGithubFreeTier(safeUser, 3000), 3072, conn, connSink);
-            String compactClean = AiAgent.stripReasoningTags(compact).trim();
-            if (!compactClean.isEmpty() && compactClean.contains("<")) {
-              OmniRouteEngine.recordSuccess(provider, candidateModel);
-              if (observer != null) observer.onChunk(compactClean, compactClean);
-              return compactClean;
-            }
-          } catch (Exception ignoredCompact) { }
-        }
-      }
-    }
-    if (lastErr != null) throw lastErr;
-    throw new GeminiAccess.Failure("EMPTY_RESPONSE", 200, "Could not generate HTML.");
-  }
-
-  static String callOpenAiStreamOnce(String provider, String key, String model, String systemPrompt, String userPrompt,
-      int maxTokens, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
-    return callOpenAiStreamOnce(provider, GeminiAccess.endpointForProvider(provider), key, model, systemPrompt, userPrompt, maxTokens, conn, cancel, connSink, observer);
-  }
-
-  static String callOpenAiStreamOnce(String provider, String baseEndpointOverride, String key, String model, String systemPrompt, String userPrompt,
-      int maxTokens, AiAgent.Connections conn, CancelCheck cancel, ConnSink connSink, StreamObserver observer) throws Exception {
-    if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
-    boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
-    boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
-    boolean isOpenRouter = GeminiAccess.PROVIDER_OPENROUTER.equals(provider);
-    int safeTokens = (isGithub || isGroq)
-      ? Math.max(512, Math.min(4096, maxTokens))
-      : Math.max(512, Math.min(12000, maxTokens));
-    JSONArray messages = new JSONArray()
-      .put(new JSONObject().put("role", "system").put("content", systemPrompt))
-      .put(new JSONObject().put("role", "user").put("content", userPrompt));
-    JSONObject request = new JSONObject()
-      .put("model", model)
-      .put("messages", messages)
-      .put("stream", true);
-    GeminiAccess.putTokenLimit(request, provider, model, safeTokens);
-    if (!OmniRouteEngine.isReasoningModel(model) && !GeminiAccess.requiresMaxCompletionTokens(provider, model)) {
-      request.put("temperature", 0.3);
-    }
-    HttpsURLConnection connection = null;
-    try {
-      String base = (baseEndpointOverride == null || baseEndpointOverride.trim().isEmpty())
-        ? GeminiAccess.endpointForProvider(provider) : baseEndpointOverride.trim();
-      String url = base + "/chat/completions";
-      connection = conn != null ? conn.open(new URL(url)) : (HttpsURLConnection) new URL(url).openConnection();
-      if (connSink != null) connSink.connection(connection);
-      connection.setInstanceFollowRedirects(false);
-      connection.setRequestMethod("POST");
-      connection.setConnectTimeout(12000);
-      connection.setReadTimeout(45000);
-      connection.setDoOutput(true);
-      connection.setRequestProperty("Content-Type", "application/json");
-      connection.setRequestProperty("Accept", isGithub ? "application/vnd.github+json" : "text/event-stream, application/json, */*");
-      connection.setRequestProperty("Accept-Encoding", "identity");
-      if (isGithub) {
-        connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-      } else if (isOpenRouter) {
-        connection.setRequestProperty("HTTP-Referer", OmniRouteEngine.OPENROUTER_REFERER);
-        connection.setRequestProperty("X-Title", OmniRouteEngine.OPENROUTER_TITLE);
-      }
-      connection.setRequestProperty("User-Agent", GeminiAccess.USER_AGENT);
-      connection.setRequestProperty("Authorization", "Bearer " + key);
-      try (OutputStream out = connection.getOutputStream()) {
-        out.write(request.toString().getBytes(StandardCharsets.UTF_8));
-      }
-      int status = connection.getResponseCode();
-      if (status < 200 || status >= 300) {
-        InputStream err = GeminiAccess.openBodyStream(connection, true);
-        String body = err == null ? "" : readString(err, 65536);
-        throw GeminiAccess.failure(provider, status, body);
-      }
-      String label = GeminiAccess.shortModelLabel(provider, model);
-      if (observer != null) {
-        observer.onStatus("writing", label + " connected — waiting for first token…");
-      }
-      StringBuilder acc = new StringBuilder(16384);
-      StringBuilder batch = new StringBuilder(512);
-      StringBuilder nonSseBuf = new StringBuilder(1024);
-      boolean sawSse = false;
-      boolean announcedCodeFlow = false;
-      long lastEmitMs = System.currentTimeMillis();
-      long lastStatusPulseMs = 0L;
-      ThinkTagFilter thinkFilter = new ThinkTagFilter();
-      InputStream bodyIn = GeminiAccess.openBodyStream(connection, false);
-      try (BufferedReader reader = new BufferedReader(new InputStreamReader(bodyIn, StandardCharsets.UTF_8), 8192)) {
-        String line;
-        while ((line = reader.readLine()) != null) {
-          if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
-          String trimmed = line.trim();
-          if (trimmed.startsWith(":")) {
-            long nowPulse = System.currentTimeMillis();
-            if (!announcedCodeFlow && observer != null && nowPulse - lastStatusPulseMs >= 1200) {
-              lastStatusPulseMs = nowPulse;
-              observer.onStatus("writing", label + " spinning up upstream server…");
-            }
-            continue;
-          }
-          if (!trimmed.startsWith("data:")) {
-            if (!sawSse && nonSseBuf.length() < 512000 && !trimmed.isEmpty()) nonSseBuf.append(trimmed);
-            continue;
-          }
-          sawSse = true;
-          String data = trimmed.substring(5).trim();
-          if (data.isEmpty() || "[DONE]".equals(data)) continue;
-          try {
-            JSONObject parsed = new JSONObject(data);
-            if (parsed.has("error")) throw GeminiAccess.failure(provider, 500, data);
-            OpenAiDelta delta = extractOpenAiDelta(parsed);
-            if (!delta.content.isEmpty()) {
-              String visiblePiece = thinkFilter.feed(delta.content);
-              if (!visiblePiece.isEmpty()) {
-                acc.append(visiblePiece);
-                batch.append(visiblePiece);
-                if (!announcedCodeFlow && observer != null) {
-                  announcedCodeFlow = true;
-                  observer.onStatus("writing", label + " streaming live code…");
-                }
-              } else if (thinkFilter.isInsideThink() && !announcedCodeFlow && observer != null) {
-                long nowPulse = System.currentTimeMillis();
-                if (nowPulse - lastStatusPulseMs >= 1200) {
-                  lastStatusPulseMs = nowPulse;
-                  observer.onStatus("writing", label + " planning structure… code next");
-                }
-              }
-            } else if (delta.hasReasoning && !announcedCodeFlow && observer != null) {
-              long nowPulse = System.currentTimeMillis();
-              if (nowPulse - lastStatusPulseMs >= 1200) {
-                lastStatusPulseMs = nowPulse;
-                observer.onStatus("writing", label + " reasoning architecture… code next");
-              }
-            }
-          } catch (JSONException ignored) {}
-          long now = System.currentTimeMillis();
-          if (observer != null && batch.length() > 0 && (now - lastEmitMs >= 70 || batch.length() >= 220)) {
-            observer.onChunk(batch.toString(), acc.toString());
-            batch.setLength(0);
-            lastEmitMs = now;
-          }
-          if (acc.length() > 500000) break;
-        }
-      }
-      String tail = thinkFilter.flush();
-      if (!tail.isEmpty()) {
-        acc.append(tail);
-        batch.append(tail);
-      }
-      if (!sawSse && acc.length() == 0 && nonSseBuf.length() > 0) {
-        String rawJson = nonSseBuf.toString().trim();
-        try {
-          JSONObject obj = GeminiAccess.parseOpenAiOrSseJson(rawJson);
-          if (obj.has("error")) throw GeminiAccess.failure(provider, 500, rawJson);
-          String full = AiAgent.stripReasoningTags(extractOpenAiChunkText(obj));
-          if (!full.isEmpty()) {
-            acc.append(full);
-            if (observer != null) observer.onChunk(full, full);
           }
         } catch (JSONException ignored) {}
       } else if (observer != null && batch.length() > 0) {
