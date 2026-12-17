@@ -2623,9 +2623,14 @@ function toggleVoiceMic() {
     || (activeSlot === 'auto' ? effectiveProv !== 'gemini' : slot1Prov !== 'gemini')
     || (!state.keyConfigured && (!!state.pro?.hasGithubToken || !!state.pro?.hasOpenRouterToken));
   if (isNonGemini) {
+    // OpenRouter/GitHub/other chat providers do not expose Gemini's native
+    // bidirectional Live protocol. Force Android STT -> selected chat model -> TTS
+    // instead of letting provider detection accidentally request a Gemini Live token.
     nativeLiveActive = true;
     liveState('connecting');
-    bridge.startLive(crypto.randomUUID());
+    const liveId = crypto.randomUUID();
+    if (bridge.startLiveNative) bridge.startLiveNative(liveId);
+    else bridge.startLive(liveId);
     return;
   }
   const session = new MyraaAudioSession({

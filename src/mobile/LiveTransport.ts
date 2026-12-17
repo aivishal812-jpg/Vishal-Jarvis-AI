@@ -86,7 +86,11 @@ export class MobileLiveTransport implements AudioSocket {
     const value = (event as CustomEvent).detail;
     if (!value || value.id !== this.id || this.readyState === 3) return;
     if (value.type === 'live-native') {
+      // Native Android STT/TTS has taken ownership. Close this unused Gemini
+      // transport now so its 35s connect timeout cannot fire and trigger a
+      // false reconnect after a successful native handoff.
       this.handedOffToNative = true;
+      this.close();
       return;
     }
     if (value.type === 'live-error') {
