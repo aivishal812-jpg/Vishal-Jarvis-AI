@@ -1507,4 +1507,11 @@ public class AiAgentTest {
     @Override public java.security.cert.Certificate[] getLocalCertificates() { return null; }
     @Override public java.security.cert.Certificate[] getServerCertificates() { return null; }
   }
+
+  @Test public void streamsGitHubModelsAndOpenRouterButKeepsGroqNonStreaming() {
+    assertTrue(AiAgent.shouldStreamOpenAi(GeminiAccess.PROVIDER_GITHUB));
+    assertTrue(AiAgent.shouldStreamOpenAi(GeminiAccess.PROVIDER_OPENROUTER));
+    assertTrue(AiAgent.shouldStreamOpenAi(GeminiAccess.PROVIDER_OPENAI));
+    assertFalse(AiAgent.shouldStreamOpenAi(GeminiAccess.PROVIDER_GROQ));
+  }
 }
