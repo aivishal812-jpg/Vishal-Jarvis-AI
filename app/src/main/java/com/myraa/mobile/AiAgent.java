@@ -774,7 +774,7 @@ final class AiAgent {
       Round received = null;
       try {
         // On Groq and GitHub Models, non-streaming JSON avoids SSE tool_calls fragmentation and guarantees reliable responses.
-        boolean useStream = !isGroq && !isGithub;
+        boolean useStream = shouldStreamOpenAi(provider);
         received = streamOpenAi(provider, key, model, messages, suppressFunctions ? null : openAiTools, useStream, coding || writingOrCoding || math, openAiMaxTokens);
         if (useStream && received.text.length() == 0 && received.calls.length() == 0) {
           received = streamOpenAi(provider, key, model, messages, suppressFunctions ? null : openAiTools, false, coding || writingOrCoding || math, openAiMaxTokens);
@@ -877,7 +877,7 @@ final class AiAgent {
           // 7. Final graceful fallback: retry without tools on ANY round if 400/422 tool error persisted.
           if (!suppressFunctions && (code == 400 || code == 422)) {
             suppressFunctions = true;
-            received = streamOpenAi(provider, key, model, messages, null, !isGroq && !isGithub, coding || writingOrCoding || math, openAiMaxTokens);
+            received = streamOpenAi(provider, key, model, messages, null, shouldStreamOpenAi(provider), coding || writingOrCoding || math, openAiMaxTokens);
           } else {
             throw failure;
           }
@@ -970,6 +970,11 @@ final class AiAgent {
     return finalText;
   }
 
+  /** GitHub Models and OpenRouter support SSE; Groq stays non-streaming for tool-call compatibility. */
+  static boolean shouldStreamOpenAi(String provider) {
+    return !GeminiAccess.PROVIDER_GROQ.equals(provider);
+  }
+
   private Round streamOpenAi(String provider, String key, String model, JSONArray messages, JSONArray tools, boolean useStream, boolean highPrecision, int maxTokens) throws Exception {
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
     if (!isGithub) {
@@ -1027,9 +1032,9 @@ final class AiAgent {
         connection.setInstanceFollowRedirects(false); connection.setRequestMethod("POST");
         connection.setConnectTimeout(15000); connection.setReadTimeout(90000); connection.setDoOutput(true);
         connection.setRequestProperty("Content-Type", "application/json");
-        connection.setRequestProperty("Accept", isGithub
-          ? (azureEndpoint ? "application/json" : "application/vnd.github+json")
-          : (useStream ? "text/event-stream, application/json, */*" : "application/json"));
+        connection.setRequestProperty("Accept", useStream
+          ? "text/event-stream, application/vnd.github+json, application/json, */*"
+          : (isGithub ? (azureEndpoint ? "application/json" : "application/vnd.github+json") : "application/json"));
         connection.setRequestProperty("Accept-Encoding", "identity");
         if (isGithub && !azureEndpoint) {
           connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");

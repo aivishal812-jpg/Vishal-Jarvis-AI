@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, fix/provider-routing-voice-2026-12-17]
   pull_request:
   workflow_dispatch:
 
