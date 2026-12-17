@@ -108,7 +108,13 @@ public final class AudioCaptureEngine {
   }
 
   public synchronized boolean start(boolean communicationMode) {
-    if (running.get()) return true;
+    if (running.get()) {
+      Thread existing = thread;
+      if (existing != null && existing.isAlive()) return true;
+      // The capture thread died (failed recovery) while still flagged running.
+      // Clean up and open the microphone again instead of reporting a dead mic as alive.
+      stop();
+    }
     audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
     if (communicationMode && audioManager != null) {
       // Engage communication mode for hardware echo cancellation, AND explicitly route
@@ -223,17 +229,45 @@ public final class AudioCaptureEngine {
     Resampler resampler = actualRate == 16000 ? null : new Resampler(actualRate, 16000);
     long start = System.currentTimeMillis();
     long lastDiagAt = 0;
+    int failedReads = 0;
     enhancer.resetDiagnosticsWindow();
     try {
       while (running.get()) {
         int read = current.read(deviceFrame, 0, deviceFrame.length);
         if (read == AudioRecord.ERROR_DEAD_OBJECT || read == AudioRecord.ERROR_INVALID_OPERATION) {
-          if (!recover()) break;
+          if (!recover()) {
+            running.set(false);
+            publishError("Microphone was lost and could not be reopened. Tap Talk to reconnect it.");
+            break;
+          }
           current = recorder;
           if (current == null) break;
+          failedReads = 0;
           continue;
         }
-        if (read <= 0) continue;
+        if (read <= 0) {
+          // Some devices silently stop recording when another app or a call takes
+          // the microphone. Restart recording; if nothing comes back for ~0.5 s,
+          // rebuild the AudioRecord. Never spin the CPU in a tight loop.
+          failedReads++;
+          if (current.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+            try { current.startRecording(); } catch (RuntimeException ignored) {}
+          }
+          if (failedReads >= 50) {
+            failedReads = 0;
+            if (!recover()) {
+              running.set(false);
+              publishError("Microphone stopped delivering audio and could not be reopened. Tap Talk to reconnect it.");
+              break;
+            }
+            current = recorder;
+            if (current == null) break;
+          } else {
+            try { Thread.sleep(10); } catch (InterruptedException interrupted) { break; }
+          }
+          continue;
+        }
+        failedReads = 0;
         byte[] sixteen = resampler == null ? slice(deviceFrame, read) : resampler.push(deviceFrame, read);
         if (sixteen.length == 0) continue;
         int offset = 0;
@@ -262,33 +296,64 @@ public final class AudioCaptureEngine {
         }
       }
     } catch (RuntimeException error) {
-      publishError("Microphone capture stopped unexpectedly and will try to recover on reconnect.");
+      running.set(false);
+      publishError("Microphone capture stopped unexpectedly. Tap Talk to reconnect it.");
     } finally {
       publishDiagnostics(true);
     }
   }
 
+  /**
+   * Reopen the microphone after the OS killed or stole it (audio focus change, route switch,
+   * another app or a call). A single 80 ms attempt was not enough on many phones, which left the
+   * capture thread dead while the engine still reported "running" and Live then hung up.
+   */
   private boolean recover() {
-    try {
-      releaseEffects();
-      if (recorder != null) {
-        try { recorder.release(); } catch (RuntimeException ignored) {}
+    for (int attempt = 1; attempt <= 6 && running.get(); attempt++) {
+      AudioRecord fresh = null;
+      try {
+        releaseEffects();
+        AudioRecord old = recorder;
+        recorder = null;
+        if (old != null) {
+          try { old.stop(); } catch (RuntimeException ignored) {}
+          try { old.release(); } catch (RuntimeException ignored) {}
+        }
+        Thread.sleep(80L * attempt);
+        if (!running.get()) return false;
+        int min = AudioRecord.getMinBufferSize(actualRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (min <= 0) continue;
+        fresh = new AudioRecord(sourceUsed, actualRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, actualRate / 5));
+        if (fresh.getState() != AudioRecord.STATE_INITIALIZED) {
+          fresh.release();
+          continue;
+        }
+        fresh.startRecording();
+        if (fresh.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+          fresh.release();
+          continue;
+        }
+        if (!running.get()) {
+          fresh.release();
+          return false;
+        }
+        recorder = fresh;
+        fresh = null;
+        sessionId = recorder.getAudioSessionId();
+        hardwareNs = enableNs(sessionId);
+        hardwareAec = enableAec(sessionId);
+        hardwareAgc = enableAgc(sessionId);
+        enhancer.setLightMode(hardwareNs);
+        return true;
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        if (fresh != null) { try { fresh.release(); } catch (RuntimeException ignored) {} }
+        return false;
+      } catch (Exception ignored) {
+        if (fresh != null) { try { fresh.release(); } catch (RuntimeException ignoredAgain) {} }
       }
-      Thread.sleep(80);
-      if (!running.get()) return false;
-      int min = AudioRecord.getMinBufferSize(actualRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-      recorder = new AudioRecord(sourceUsed, actualRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, actualRate / 5));
-      if (recorder.getState() != AudioRecord.STATE_INITIALIZED) return false;
-      sessionId = recorder.getAudioSessionId();
-      hardwareNs = enableNs(sessionId);
-      hardwareAec = enableAec(sessionId);
-      hardwareAgc = enableAgc(sessionId);
-      enhancer.setLightMode(hardwareNs);
-      recorder.startRecording();
-      return true;
-    } catch (Exception ignored) {
-      return false;
     }
+    return false;
   }
 
   private boolean enableNs(int session) {

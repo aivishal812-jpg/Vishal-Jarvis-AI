@@ -367,6 +367,9 @@ export class MyraaAudioSession {
   private muted = false;
   private lastNativeAt = 0;
   private nativeWatchdog: ReturnType<typeof setInterval> | null = null;
+  private restartingCapture = false;
+  private nativeRestarts = 0;
+  private lastNativeRestartAt = 0;
   private browserEnhancer = new BrowserSpeechEnhancer();
 
   constructor(handlers: {
@@ -459,6 +462,8 @@ export class MyraaAudioSession {
     const bytes = base64ToUint8Array(base64);
     if (!bytes.length) return;
     this.lastNativeAt = Date.now();
+    // Frames have flowed steadily since the last mic restart: the mic is healthy again.
+    if (this.nativeRestarts > 0 && this.lastNativeAt - this.lastNativeRestartAt > 8000) this.nativeRestarts = 0;
     const floats = pcm16ToFloats(bytes);
     this.nativeSpeechHint = speechHint;
     // Respect the VAD decision. Previously every native frame was forwarded
@@ -497,6 +502,7 @@ export class MyraaAudioSession {
 
   public stopNativeCapture(): void {
     this.usingNativeCapture = false;
+    this.nativeRestarts = 0;
     if (this.nativeWatchdog) { clearInterval(this.nativeWatchdog); this.nativeWatchdog = null; }
     this.connection?.stopNativeCapture?.();
   }
@@ -511,10 +517,42 @@ export class MyraaAudioSession {
         return;
       }
       if (Date.now() - this.lastNativeAt > 2500) {
-        this.ws?.recover?.();
-        this.lastNativeAt = Date.now();
+        // The microphone stalled, not the network. Reopen the mic itself; the
+        // old code rebuilt the Gemini link instead, which never fixed the mic
+        // and, after 3 rounds, hung up the call ("mic keeps disconnecting").
+        void this.restartNativeCapture();
       }
     }, 800);
+  }
+
+  /** Re-open the native microphone with back-off; rebuild the link only as a last resort. */
+  private async restartNativeCapture(): Promise<void> {
+    if (this.restartingCapture || !this.connection?.startNativeCapture) {
+      if (!this.connection?.startNativeCapture) { this.ws?.recover?.(); this.lastNativeAt = Date.now(); }
+      return;
+    }
+    this.restartingCapture = true;
+    this.lastNativeAt = Date.now();
+    try {
+      this.nativeRestarts += 1;
+      this.lastNativeRestartAt = Date.now();
+      try { this.connection.stopNativeCapture?.(); } catch { /* already stopped */ }
+      await new Promise<void>((resolve) => setTimeout(resolve, 150 * Math.min(this.nativeRestarts, 6)));
+      if (!this.isActivated || !this.usingNativeCapture || this.currentState === 'disconnected') return;
+      const started = await this.connection.startNativeCapture();
+      const ok = !!(started && started.ok !== false);
+      this.lastNativeAt = Date.now();
+      if (!ok && this.nativeRestarts >= 5) {
+        // The mic really cannot be reopened: reset the link once instead of looping forever.
+        this.nativeRestarts = 0;
+        this.ws?.recover?.();
+      }
+    } catch (error) {
+      console.warn('[Audio] Native microphone restart failed:', error);
+    } finally {
+      this.restartingCapture = false;
+      this.lastNativeAt = Date.now();
+    }
   }
 
   /**
@@ -725,6 +763,7 @@ export class MyraaAudioSession {
           }
 
           this.micStream = stream;
+          this.watchMicrophoneTracks(stream);
 
           // Setup custom input Analyser
           this.inputAnalyser = this.inputAudioCtx.createAnalyser();
@@ -887,6 +926,57 @@ export class MyraaAudioSession {
       console.error("Connection establish sequence failed:", e);
       this.onError(e.message || "Failed to initialize active channel.");
       this.disconnect();
+    }
+  }
+
+  /** Browser mic: if the track ends (another app took the mic, device switched), reopen it. */
+  private watchMicrophoneTracks(stream: MediaStream): void {
+    for (const track of stream.getAudioTracks()) {
+      track.onended = () => {
+        if (this.micStream !== stream) return; // already replaced
+        void this.reacquireMicrophone();
+      };
+    }
+  }
+
+  private micReacquiring = false;
+
+  private async reacquireMicrophone(): Promise<void> {
+    if (this.micReacquiring) return;
+    this.micReacquiring = true;
+    try {
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        if (!this.isActivated || !this.inputAudioCtx || !this.micProcessorNode || !this.inputAnalyser) return;
+        await new Promise<void>((resolve) => setTimeout(resolve, 300 * attempt));
+        if (!this.isActivated || !this.inputAudioCtx || !this.micProcessorNode || !this.inputAnalyser) return;
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: 16000 },
+          });
+          if (!this.isActivated || !this.inputAudioCtx || !this.micProcessorNode || !this.inputAnalyser) {
+            stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* noop */ } });
+            return;
+          }
+          const previousStream = this.micStream;
+          const previousSource = this.micSourceNode;
+          const source = this.inputAudioCtx.createMediaStreamSource(stream);
+          source.connect(this.inputAnalyser);
+          source.connect(this.micProcessorNode);
+          this.micStream = stream;
+          this.micSourceNode = source;
+          try { previousSource?.disconnect(); } catch { /* noop */ }
+          previousStream?.getTracks().forEach((t) => { try { t.onended = null; t.stop(); } catch { /* noop */ } });
+          for (const track of stream.getAudioTracks()) { try { track.enabled = !this.muted; } catch { /* noop */ } }
+          if (this.inputAudioCtx.state !== 'running') await this.inputAudioCtx.resume().catch(() => undefined);
+          this.watchMicrophoneTracks(stream);
+          return;
+        } catch {
+          // try again with a longer back-off
+        }
+      }
+      if (this.isActivated) this.onError('Microphone was lost and could not be reopened. Tap Talk to reconnect it.');
+    } finally {
+      this.micReacquiring = false;
     }
   }
 
