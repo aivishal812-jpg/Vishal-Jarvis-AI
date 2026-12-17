@@ -63,6 +63,10 @@ final class JarvisPrefs {
     if (SLOT_AUTO.equalsIgnoreCase(s)) return SLOT_AUTO;
     if (GeminiAccess.PROVIDER_GITHUB.equalsIgnoreCase(s)) return GeminiAccess.PROVIDER_GITHUB;
     if (GeminiAccess.PROVIDER_OPENROUTER.equalsIgnoreCase(s)) return GeminiAccess.PROVIDER_OPENROUTER;
+    // OpenAI keys live in the primary (Slot 1) credential, but get their own
+    // slot so saving/selecting OpenAI is an explicit, sticky choice instead
+    // of being silently folded back into the Gemini slot.
+    if (GeminiAccess.PROVIDER_OPENAI.equalsIgnoreCase(s)) return GeminiAccess.PROVIDER_OPENAI;
     return GeminiAccess.PROVIDER_GEMINI;
   }
   static boolean geminiAutoSwitch(Context c) { return get(c).getBoolean(GEMINI_AUTO_SWITCH, true); }

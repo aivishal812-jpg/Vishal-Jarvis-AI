@@ -325,7 +325,7 @@ export class MyraaAudioSession {
   public outputAnalyser: AnalyserNode | null = null;
   private outputGainNode: GainNode | null = null;
   private outputCompressor: DynamicsCompressorNode | null = null;
-  private outputVolumePercent = 165;
+  private outputVolumePercent = 140;
   private pitchShifter: PitchShifter | null = null;
   
   // Buffering / Playback details (turn-aware gapless engine; see above)
@@ -370,6 +370,8 @@ export class MyraaAudioSession {
   private restartingCapture = false;
   private nativeRestarts = 0;
   private lastNativeRestartAt = 0;
+  private visibleSince = 0;
+  private visibilityHandler: (() => void) | null = null;
   private browserEnhancer = new BrowserSpeechEnhancer();
 
   constructor(handlers: {
@@ -399,7 +401,7 @@ export class MyraaAudioSession {
     return this.currentState;
   }
 
-  /** Set voice output volume (0% to 250%, default 165% for loud & clear phone playback). */
+  /** Set voice output volume (0% to 250%; the user's saved setting always wins over the default). */
   public setOutputVolume(percent: number): void {
     const clamped = Math.max(0, Math.min(250, Math.round(Number(percent) || 0)));
     this.outputVolumePercent = clamped;
@@ -408,7 +410,9 @@ export class MyraaAudioSession {
 
   private applyOutputGain(): void {
     if (!this.outputGainNode) return;
-    const gain = this.outputVolumePercent <= 0 ? 0 : (this.outputVolumePercent / 100) * 1.15;
+    // No extra boost multiplier on top of the setting: at the old 165% x 1.15
+    // the loudspeaker echo fed back into the mic and tripped barge-in/VAD.
+    const gain = this.outputVolumePercent <= 0 ? 0 : this.outputVolumePercent / 100;
     try {
       if (this.outputAudioCtx) {
         this.outputGainNode.gain.setTargetAtTime(gain, this.outputAudioCtx.currentTime, 0.015);
@@ -479,7 +483,9 @@ export class MyraaAudioSession {
     }
     const shouldForward = this.updateVoiceActivity(floats);
     void speechHint;
-    if (shouldForward && this.ws && this.ws.readyState === WebSocket.OPEN && this.currentState !== 'disconnected' && this.currentState !== 'connecting') {
+    // 'connecting' still forwards: the transport buffers ~2 s of PCM until
+    // setupComplete, so speech during connect/reconnect is not dropped.
+    if (shouldForward && this.ws && this.ws.readyState === WebSocket.OPEN && this.currentState !== 'disconnected') {
       if (this.bargeInPreRoll.length > 0) {
         const preRoll = this.bargeInPreRoll.splice(0);
         for (const chunk of preRoll) {
@@ -503,6 +509,11 @@ export class MyraaAudioSession {
   public stopNativeCapture(): void {
     this.usingNativeCapture = false;
     this.nativeRestarts = 0;
+    this.visibleSince = 0;
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
     if (this.nativeWatchdog) { clearInterval(this.nativeWatchdog); this.nativeWatchdog = null; }
     this.connection?.stopNativeCapture?.();
   }
@@ -510,8 +521,26 @@ export class MyraaAudioSession {
   private startNativeWatchdog(): void {
     if (this.nativeWatchdog) clearInterval(this.nativeWatchdog);
     this.lastNativeAt = Date.now();
+    if (!this.visibilityHandler && typeof document !== 'undefined') {
+      this.visibilityHandler = () => {
+        // A hidden WebView throttles timers and native frame delivery; that
+        // stall is not a dead mic. Reset the clock on every transition and
+        // give capture a grace period after the page becomes visible again.
+        this.lastNativeAt = Date.now();
+        this.visibleSince = document.hidden ? 0 : Date.now();
+      };
+      document.addEventListener('visibilitychange', this.visibilityHandler);
+    }
     this.nativeWatchdog = setInterval(() => {
       if (!this.usingNativeCapture || this.currentState === 'disconnected') return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.lastNativeAt = Date.now();
+        return;
+      }
+      if (this.visibleSince && Date.now() - this.visibleSince < 5000) {
+        this.lastNativeAt = Date.now();
+        return;
+      }
       if (this.muted) {
         this.lastNativeAt = Date.now();
         return;
@@ -725,13 +754,15 @@ export class MyraaAudioSession {
             .catch(() => undefined);
 
           if (!this.useMicrophone) {
-            this.setState("listening");
+            // Stay 'connecting' until the transport reports setupComplete
+            // (status 'connected'); socket-open alone is not a live call.
             this.flushPendingTextMessages();
             return;
           }
 
           if (await this.startNativeCapture()) {
-            this.setState("listening");
+            // Capture runs so speech can buffer, but the UI must not claim
+            // 'listening' before setupComplete arrives.
             return;
           }
 
@@ -780,7 +811,7 @@ export class MyraaAudioSession {
           this.micProcessorNode.connect(this.inputAudioCtx.destination);
 
           this.micProcessorNode.onaudioprocess = (e) => {
-            if (this.muted || this.currentState === "disconnected" || this.currentState === "connecting" || this.usingNativeCapture) return;
+            if (this.muted || this.currentState === "disconnected" || this.usingNativeCapture) return;
             
             const channelData = e.inputBuffer.getChannelData(0);
             const enhanced = this.browserEnhancer.process(channelData);
@@ -805,8 +836,8 @@ export class MyraaAudioSession {
             }
           };
 
-          // Sound setups are fully functional
-          this.setState("listening");
+          // Capture is running; 'listening' waits for status 'connected'
+          // (setupComplete), handled in onmessage below.
 
         } catch (audioError: any) {
           console.error("Audio Context or Microphone Initialization Failed:", audioError);
@@ -837,6 +868,9 @@ export class MyraaAudioSession {
             console.log("[Myraa WS Status]:", data.status);
             if (data.status === "connecting_gemini") {
               // Wait for Gemini Live connection
+            } else if (data.status === "reconnecting") {
+              this.liveReady = false;
+              if (this.currentState !== "disconnected") this.setState("connecting");
             } else if (data.status === "connected") {
               this.liveReady = true;
               this.setState("listening");

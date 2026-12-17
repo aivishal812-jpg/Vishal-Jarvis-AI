@@ -159,7 +159,10 @@ final class DualBrainRouter {
     int safeMaxTokens = Math.max(256, Math.min(2048, maxTokens));
 
     Exception lastErr = null;
+    int attempts = 0;
     for (String model : candidates) {
+      if (attempts >= 3) break;
+      attempts++;
       try {
         String out = callGitHubModelOnce(secProvider, resolvedEndpoint, ghToken, model, safeSys, safeUser, safeMaxTokens, conn, connSink);
         if (out != null && !out.trim().isEmpty()) {
@@ -174,6 +177,7 @@ final class DualBrainRouter {
         boolean creditErr = f.status == 402 || "INSUFFICIENT_CREDITS".equals(f.code)
           || (GeminiAccess.PROVIDER_OPENROUTER.equals(secProvider) && f.status == 403);
         if ((f.status == 401 || f.status == 403) && !creditErr) throw f;
+        if (GeminiAccess.isParameterError(f) || "INSUFFICIENT_QUOTA".equals(f.code)) throw f;
       } catch (Exception e) {
         lastErr = e;
       }
@@ -427,6 +431,7 @@ final class DualBrainRouter {
           ? GeminiAccess.endpointForProvider(tokenProv) : baseEndpointOverride.trim() };
     String errProvider = isGithub ? GeminiAccess.PROVIDER_GITHUB : tokenProv;
     Exception lastErr = null;
+    Exception primaryErr = null;
 
     for (String baseEndpoint : endpoints) {
       boolean azureEndpoint = GeminiAccess.GITHUB_AZURE_ENDPOINT.equals(baseEndpoint);
@@ -434,9 +439,9 @@ final class DualBrainRouter {
       JSONObject req = new JSONObject()
         .put("model", wireModel)
         .put("messages", messages)
-        .put("stream", false)
-        .put("max_tokens", boundedMaxTokens);
-      if (!isReasoning) {
+        .put("stream", false);
+      GeminiAccess.putTokenLimit(req, tokenProv, effectiveModel, boundedMaxTokens);
+      if (!isReasoning && !GeminiAccess.requiresMaxCompletionTokens(tokenProv, effectiveModel)) {
         req.put("temperature", 0.35);
       }
       byte[] payloadBytes = req.toString().getBytes(StandardCharsets.UTF_8);
@@ -483,6 +488,12 @@ final class DualBrainRouter {
           InputStream errStream = GeminiAccess.openBodyStream(connection, true);
           String errBody = errStream == null ? "" : readString(errStream, 65536);
           lastErr = GeminiAccess.failure(errProvider, status, errBody);
+          if (isGithub && !azureEndpoint) {
+            primaryErr = lastErr;
+            // Azure mirror only for 404/5xx; token/parameter errors repeat
+            // there and must not mask the primary GitHub error.
+            if (status != 404 && status < 500) break;
+          }
           continue;
         }
         InputStream okStream = GeminiAccess.openBodyStream(connection, false);
@@ -499,11 +510,13 @@ final class DualBrainRouter {
         lastErr = new GeminiAccess.Failure("GITHUB_EMPTY", 502, "Model returned an empty response.");
       } catch (Exception e) {
         lastErr = e;
+        if (isGithub && !azureEndpoint && primaryErr == null) primaryErr = e;
       } finally {
         if (connection != null) connection.disconnect();
         if (connSink != null) connSink.connection(null);
       }
     }
+    if (primaryErr != null) throw primaryErr;
     if (lastErr != null) throw lastErr;
     return "";
   }

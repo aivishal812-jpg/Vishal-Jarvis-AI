@@ -383,7 +383,9 @@ public final class OmniRouteEngine {
     // 1. Direct match on Primary key if it owns this model family
     if (!pKey.isEmpty() && !cleanModel.isEmpty() && GeminiAccess.isProviderModelMatch(pProv, cleanModel)) {
       String slot = GeminiAccess.PROVIDER_GITHUB.equals(pProv) ? GeminiAccess.PROVIDER_GITHUB
-        : (GeminiAccess.PROVIDER_OPENROUTER.equals(pProv) ? GeminiAccess.PROVIDER_OPENROUTER : GeminiAccess.PROVIDER_GEMINI);
+        : GeminiAccess.PROVIDER_OPENROUTER.equals(pProv) ? GeminiAccess.PROVIDER_OPENROUTER
+        : GeminiAccess.PROVIDER_OPENAI.equals(pProv) ? GeminiAccess.PROVIDER_OPENAI
+        : GeminiAccess.PROVIDER_GEMINI;
       return new RouteTarget(slot, pProv, pKey, cleanModel);
     }
 
@@ -491,8 +493,10 @@ public final class OmniRouteEngine {
           raw.add(new RouteTarget(GeminiAccess.PROVIDER_OPENROUTER, pProv, pKey, m));
         }
       } else {
+        String primarySlot = GeminiAccess.PROVIDER_OPENAI.equals(pProv)
+          ? GeminiAccess.PROVIDER_OPENAI : GeminiAccess.PROVIDER_GEMINI;
         for (String m : GeminiAccess.preferredModelsForProvider(pProv)) {
-          raw.add(new RouteTarget(GeminiAccess.PROVIDER_GEMINI, pProv, pKey, m));
+          raw.add(new RouteTarget(primarySlot, pProv, pKey, m));
         }
       }
     }
@@ -509,8 +513,18 @@ public final class OmniRouteEngine {
       }
     }
 
-    if (!ghKey.isEmpty()) {
-      String smartGh = GeminiAccess.pickSmartGithubModel(prompt, coding, math, hasMedia, false);
+    String ghProv = ghKey.isEmpty() ? "" : GeminiAccess.detectProvider(ghKey, "", customEndpoint);
+    if (!ghKey.isEmpty() && !GeminiAccess.PROVIDER_GITHUB.equals(ghProv)
+        && GeminiAccess.isOpenAiStyleProvider(ghProv)) {
+      String secSlot = GeminiAccess.PROVIDER_OPENAI.equals(ghProv)
+        ? GeminiAccess.PROVIDER_OPENAI
+        : GeminiAccess.PROVIDER_OPENROUTER.equals(ghProv) ? GeminiAccess.PROVIDER_OPENROUTER
+        : GeminiAccess.PROVIDER_GEMINI;
+      for (String m : GeminiAccess.preferredModelsForProvider(ghProv)) {
+        raw.add(new RouteTarget(secSlot, ghProv, ghKey, m));
+      }
+    } else if (!ghKey.isEmpty()) {
+      String smartGh = GeminiAccess.pickSmartGithubModel(prompt, discoveredGithub, coding, math, hasMedia, false);
       if (!smartGh.isEmpty()) raw.add(new RouteTarget(GeminiAccess.PROVIDER_GITHUB, GeminiAccess.PROVIDER_GITHUB, ghKey, smartGh));
       List<String> ghPool = (discoveredGithub != null && !discoveredGithub.isEmpty()) ? discoveredGithub : java.util.Arrays.asList(GeminiAccess.PREFERRED_GITHUB_MODELS);
       for (String m : ghPool) {
@@ -556,7 +570,8 @@ public final class OmniRouteEngine {
     if (forceNative || !hasPrimaryKey) return true;
     String slot = activeSlot == null ? "" : activeSlot.trim().toLowerCase(Locale.ROOT);
     String prov = activeProvider == null ? "" : activeProvider.trim().toLowerCase(Locale.ROOT);
-    if (GeminiAccess.PROVIDER_GITHUB.equals(slot) || GeminiAccess.PROVIDER_OPENROUTER.equals(slot)) {
+    if (GeminiAccess.PROVIDER_GITHUB.equals(slot) || GeminiAccess.PROVIDER_OPENROUTER.equals(slot)
+        || GeminiAccess.PROVIDER_OPENAI.equals(slot)) {
       return true;
     }
     if (JarvisPrefs.SLOT_AUTO.equals(slot)) {

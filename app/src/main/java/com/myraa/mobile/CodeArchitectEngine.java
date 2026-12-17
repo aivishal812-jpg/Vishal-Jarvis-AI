@@ -140,6 +140,16 @@ final class CodeArchitectEngine {
       model = (JarvisPrefs.openrouterAutoSwitch(app) || !GeminiAccess.isProviderModelMatch(provider, savedOr))
         ? GeminiAccess.pickSmartOpenRouterModel(userSpec, JarvisPrefs.openrouterDiscoveredModels(app), true, false, false)
         : savedOr;
+    } else if (GeminiAccess.PROVIDER_OPENAI.equals(activeSlot) && !githubKey.isEmpty()
+        && GeminiAccess.PROVIDER_OPENAI.equals(GeminiAccess.detectProvider(githubKey, "", customEndpoint))
+        && !GeminiAccess.PROVIDER_OPENAI.equals(GeminiAccess.detectProvider(primaryKey, "", customEndpoint))) {
+      key = githubKey;
+      provider = GeminiAccess.PROVIDER_OPENAI;
+      preferGithubSlot = false;
+      String savedSec = JarvisPrefs.dualBrainModel(app);
+      model = GeminiAccess.isProviderModelMatch(provider, savedSec)
+        ? savedSec
+        : GeminiAccess.pickBestOpenAiModel(provider, "", JarvisPrefs.geminiDiscoveredModels(app));
     } else if (preferGithubSlot) {
       String secProv = GeminiAccess.detectProvider(githubKey, "", customEndpoint);
       if (GeminiAccess.isOpenAiStyleProvider(secProv) && !GeminiAccess.PROVIDER_GITHUB.equals(secProv)) {
@@ -151,7 +161,7 @@ final class CodeArchitectEngine {
         provider = GeminiAccess.PROVIDER_GITHUB;
         String savedSec = JarvisPrefs.dualBrainModel(app);
         model = (JarvisPrefs.githubAutoSwitch(app) || !GeminiAccess.isProviderModelMatch(provider, savedSec))
-          ? GeminiAccess.pickSmartGithubModel(userSpec, true, false, false, true)
+          ? GeminiAccess.pickSmartGithubModel(userSpec, JarvisPrefs.githubDiscoveredModels(app), true, false, false, true)
           : savedSec;
       }
     } else if (!key.isEmpty()) {
@@ -167,7 +177,9 @@ final class CodeArchitectEngine {
         if (!smart.isEmpty()) model = smart;
       }
       if (!GeminiAccess.isProviderModelMatch(provider, model)) {
-        OmniRouteEngine.RouteTarget cross = OmniRouteEngine.resolveTargetForModel(model, primaryKey, customEndpoint, openRouterKey, githubKey);
+        OmniRouteEngine.RouteTarget cross = JarvisPrefs.SLOT_AUTO.equals(activeSlot)
+          ? OmniRouteEngine.resolveTargetForModel(model, primaryKey, customEndpoint, openRouterKey, githubKey)
+          : null;
         if (cross != null) {
           provider = cross.provider;
           key = cross.apiKey;
@@ -229,7 +241,11 @@ final class CodeArchitectEngine {
     boolean usedSecondaryAsPrimary = preferGithubSlot;
     Exception lastFailure = null;
     int fastThinkingBudget = isFix ? 512 : 1024;
-    boolean allowCrossFailover = JarvisPrefs.dualBrainFailover(app) || JarvisPrefs.SLOT_AUTO.equals(activeSlot);
+    boolean explicitNonGeminiSlot = GeminiAccess.PROVIDER_GITHUB.equals(activeSlot)
+      || GeminiAccess.PROVIDER_OPENROUTER.equals(activeSlot)
+      || GeminiAccess.PROVIDER_OPENAI.equals(activeSlot);
+    boolean allowCrossFailover = JarvisPrefs.SLOT_AUTO.equals(activeSlot)
+      || (!explicitNonGeminiSlot && JarvisPrefs.dualBrainFailover(app));
 
     // Execute primary chosen gateway first, then cascade across remaining unique gateways (Gemini <-> OpenRouter <-> GitHub) cleanly.
     List<OmniRouteEngine.RouteTarget> gateways = new java.util.ArrayList<>();
@@ -902,9 +918,9 @@ final class CodeArchitectEngine {
     JSONObject request = new JSONObject()
       .put("model", model)
       .put("messages", messages)
-      .put("stream", true)
-      .put("max_tokens", safeTokens);
-    if (!OmniRouteEngine.isReasoningModel(model)) {
+      .put("stream", true);
+    GeminiAccess.putTokenLimit(request, provider, model, safeTokens);
+    if (!OmniRouteEngine.isReasoningModel(model) && !GeminiAccess.requiresMaxCompletionTokens(provider, model)) {
       request.put("temperature", 0.3);
     }
     HttpsURLConnection connection = null;

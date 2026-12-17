@@ -149,8 +149,9 @@ public final class WakeWordService extends Service {
     svc.handler.removeCallbacks(svc.partialWakeTask);
     svc.pendingPartialCommand = null;
     svc.listening = false;
+    if (wasBusy) BeepMuter.mute(svc); // cancelling the wake recognizer can ding
     svc.release();
-    BeepMuter.unmuteNow();
+    if (wasBusy) BeepMuter.unmuteLater(600); else BeepMuter.unmuteNow();
     if (running) svc.status("Paused during the voice call");
     return wasBusy;
   }

@@ -191,6 +191,11 @@ public final class GeminiAccess {
    * - Quick short chat -> ChatGPT GPT-4o Mini
    */
   public static String pickSmartGithubModel(String prompt, boolean coding, boolean math, boolean hasImage, boolean htmlBuild) {
+    return pickSmartGithubModel(prompt, null, coding, math, hasImage, htmlBuild);
+  }
+
+  /** As above, but intersected with the discovered GitHub catalog when one is known. */
+  public static String pickSmartGithubModel(String prompt, List<String> discovered, boolean coding, boolean math, boolean hasImage, boolean htmlBuild) {
     String p = prompt == null ? "" : prompt.trim();
     String low = p.toLowerCase(Locale.ROOT);
     boolean deepReasoning = math
@@ -207,6 +212,26 @@ public final class GeminiAccess {
       order = new String[] { "openai/gpt-4o-mini", "xai/grok-3-mini", "openai/gpt-4o", "deepseek/DeepSeek-V3-0324" };
     } else {
       order = PREFERRED_GITHUB_MODELS;
+    }
+    // Only offer models the token's catalog actually lists; a curated model the
+    // account cannot access fails every task request while short pings on other
+    // models succeed. Fall back to the curated order only when no catalog is known.
+    List<String> catalog = new ArrayList<>();
+    if (discovered != null) {
+      for (String d : discovered) {
+        if (d != null && isProviderModelMatch(PROVIDER_GITHUB, d.trim())) catalog.add(d.trim());
+      }
+    }
+    if (!catalog.isEmpty()) {
+      for (String cand : order) {
+        for (String avail : catalog) {
+          if (avail.equalsIgnoreCase(cand) && !OmniRouteEngine.isCoolingDown(PROVIDER_GITHUB, avail)) return avail;
+        }
+      }
+      for (String avail : catalog) {
+        if (!OmniRouteEngine.isCoolingDown(PROVIDER_GITHUB, avail)) return avail;
+      }
+      return catalog.get(0);
     }
     for (String cand : order) {
       if (!OmniRouteEngine.isCoolingDown(PROVIDER_GITHUB, cand)) return cand;
@@ -354,7 +379,10 @@ public final class GeminiAccess {
         out.add(candidate);
       }
     }
-    return OmniRouteEngine.orderAvailableCandidates(provider, out);
+    List<String> ordered = OmniRouteEngine.orderAvailableCandidates(provider, out);
+    // Cap same-provider rotation: a long cascade turns one failure into a
+    // minutes-long stall and can end on a silently different model.
+    return ordered.size() > 3 ? new ArrayList<>(ordered.subList(0, 3)) : ordered;
   }
 
   /**
@@ -467,18 +495,21 @@ public final class GeminiAccess {
     if (k.startsWith("ghp_") || k.startsWith("github_pat_") || k.startsWith("gho_")) return PROVIDER_GITHUB;
     if (k.startsWith("AIza") || k.startsWith("AQ.") || k.startsWith("AQ")) return PROVIDER_GEMINI;
     if (k.startsWith("sk-or-")) return PROVIDER_OPENROUTER;
+    // A recognisable vendor key prefix wins over a saved Custom OmniRoute URL:
+    // otherwise a stale custom endpoint hijacks every OpenAI/DeepSeek key.
+    // The custom gateway is only for keys with no known vendor prefix.
+    if (k.startsWith("sk-proj-")) return PROVIDER_OPENAI;
 
     String custom = customEndpoint == null ? "" : customEndpoint.trim();
     String m = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
-    if (!custom.isEmpty() && !k.isEmpty()) {
-      return PROVIDER_CUSTOM;
-    }
-    if (k.startsWith("sk-proj-")) return PROVIDER_OPENAI;
     if (k.startsWith("sk-")) {
       if (m.equals("deepseek-chat") || m.equals("deepseek-reasoner") || m.startsWith("deepseek-coder")) {
         return PROVIDER_DEEPSEEK;
       }
       return PROVIDER_OPENAI;
+    }
+    if (!custom.isEmpty() && !k.isEmpty()) {
+      return PROVIDER_CUSTOM;
     }
     if (m.startsWith("grok-")) return PROVIDER_GROK;
     if (m.equals("openrouter/free") || m.endsWith(":free") || m.startsWith("anthropic/") || m.startsWith("google/") || m.startsWith("mistralai/") || m.startsWith("x-ai/") || m.startsWith("claude-")) {
@@ -486,7 +517,7 @@ public final class GeminiAccess {
     }
     if (m.equals("deepseek-chat") || m.equals("deepseek-reasoner")) return PROVIDER_DEEPSEEK;
     if (m.startsWith("mistral") || m.startsWith("codestral") || m.startsWith("pixtral")) return PROVIDER_MISTRAL;
-    if (m.startsWith("gpt-4") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("chatgpt-")) return PROVIDER_OPENAI;
+    if (m.startsWith("gpt-4") || m.startsWith("gpt-5") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("chatgpt-")) return PROVIDER_OPENAI;
     if (m.startsWith("openai/gpt-4") || m.startsWith("xai/") || m.startsWith("deepseek/deepseek-v") || m.startsWith("deepseek/deepseek-r") || m.startsWith("meta/llama-") || m.startsWith("microsoft/phi-")) return PROVIDER_GITHUB;
     if (m.startsWith("llama-") || m.startsWith("meta-llama/") || m.startsWith("mixtral-")
         || m.startsWith("qwen") || m.startsWith("deepseek-") || m.startsWith("gemma2-")
@@ -560,6 +591,35 @@ public final class GeminiAccess {
     String m = model.trim();
     int slash = m.indexOf('/');
     return (slash > 0 && slash < m.length() - 1) ? m.substring(slash + 1) : m;
+  }
+
+  /**
+   * OpenAI o-series and GPT-5 models reject `max_tokens` (HTTP 400
+   * "Unsupported parameter") and require `max_completion_tokens` instead.
+   * Applies on direct OpenAI and on GitHub/Azure hosting of those models;
+   * other OpenAI-compatible gateways keep the widely supported `max_tokens`.
+   */
+  public static boolean requiresMaxCompletionTokens(String provider, String model) {
+    if (!PROVIDER_OPENAI.equals(provider) && !PROVIDER_GITHUB.equals(provider)) return false;
+    if (model == null) return false;
+    String tail = model.trim().toLowerCase(Locale.ROOT);
+    if (tail.contains("/")) tail = tail.substring(tail.lastIndexOf('/') + 1);
+    return tail.matches("o[134](-.*)?") || tail.matches("gpt-5([.-].*)?");
+  }
+
+  /** Puts the correct token-limit parameter for the provider/model on a request body. */
+  public static JSONObject putTokenLimit(JSONObject request, String provider, String model, int maxTokens) throws JSONException {
+    return request.put(requiresMaxCompletionTokens(provider, model) ? "max_completion_tokens" : "max_tokens", maxTokens);
+  }
+
+  /** True for HTTP 400s caused by a request parameter the model rejects; rotating models cannot fix these. */
+  public static boolean isParameterError(Failure failure) {
+    if (failure == null || failure.status != 400) return false;
+    String msg = failure.getMessage() == null ? "" : failure.getMessage().toLowerCase(Locale.ROOT);
+    return msg.contains("max_tokens") || msg.contains("max_completion_tokens")
+      || msg.contains("unsupported parameter") || msg.contains("unknown parameter")
+      || msg.contains("invalid parameter") || msg.contains("unrecognized request argument")
+      || (msg.contains("temperature") && (msg.contains("unsupported") || msg.contains("does not support") || msg.contains("only the default")));
   }
 
   /**
@@ -686,10 +746,6 @@ public final class GeminiAccess {
       : PROVIDER_GROK.equals(provider) ? "xAI Grok"
       : PROVIDER_GROQ.equals(provider) ? "Groq"
       : PROVIDER_GITHUB.equals(provider) ? "GitHub Models" : "Google";
-    if (status == 408 || status == 409) return new Failure("PROVIDER_BUSY", status, label + " was busy or the request timed out. Your key and conversation were kept. Try again.");
-    if (status == 413) return new Failure("PAYLOAD_TOO_LARGE", status, label + " rejected the request because it exceeded the model's token limit. Try a shorter request or switch models in Settings.");
-    if (status == 429) return new Failure("QUOTA_EXCEEDED", status, label + " is rate-limiting this key right now (quota or too many requests). Your key is still valid; wait a moment or try another model in Settings.");
-    if (status >= 500) return new Failure("PROVIDER_UNAVAILABLE", status, label + " is temporarily unavailable. Your key and conversation were kept. Try again later.");
     String reason = "", message = "", providerCode = "", failedGeneration = "";
     try {
       JSONObject root = parseOpenAiOrSseJson(payload == null ? "" : payload);
@@ -712,6 +768,20 @@ public final class GeminiAccess {
         message = cutSafe(trimmedPayload);
       }
     }
+
+    // insufficient_quota (HTTP 429) means the account has no remaining credit:
+    // waiting or rotating models cannot fix it, unlike a transient rate limit.
+    String quotaText = (providerCode + " " + reason + " " + message).toLowerCase(Locale.ROOT);
+    if (quotaText.contains("insufficient_quota") || quotaText.contains("billing_not_active")
+        || quotaText.contains("exceeded your current quota")) {
+      return new Failure("INSUFFICIENT_QUOTA", status,
+        label + " says this account has no remaining quota/credit (insufficient_quota). The key itself is recognised, but chat will fail until billing/credits are added on the " + label + " account, or you switch to another provider in Settings.",
+        providerCode.isEmpty() ? "insufficient_quota" : providerCode, "");
+    }
+    if (status == 408 || status == 409) return new Failure("PROVIDER_BUSY", status, label + " was busy or the request timed out. Your key and conversation were kept. Try again.");
+    if (status == 413) return new Failure("PAYLOAD_TOO_LARGE", status, label + " rejected the request because it exceeded the model's token limit. Try a shorter request or switch models in Settings.");
+    if (status == 429) return new Failure("QUOTA_EXCEEDED", status, label + " is rate-limiting this key right now (quota or too many requests). Your key is still valid; wait a moment or try another model in Settings.");
+    if (status >= 500) return new Failure("PROVIDER_UNAVAILABLE", status, label + " is temporarily unavailable. Your key and conversation were kept. Try again later.");
 
     if (!PROVIDER_GEMINI.equals(provider)) {
       String lower = message.toLowerCase(Locale.ROOT);
@@ -868,6 +938,7 @@ public final class GeminiAccess {
     String[] baseEndpoints = new String[] { GITHUB_PRIMARY_ENDPOINT, GITHUB_AZURE_ENDPOINT };
     Failure lastHttpFailure = null;
     Failure lastJsonFailure = null;
+    Failure primaryHttpFailure = null;
 
     for (int pass = 0; pass < baseEndpoints.length; pass++) {
       String baseEndpoint = baseEndpoints[pass];
@@ -880,8 +951,8 @@ public final class GeminiAccess {
           JSONObject ping = new JSONObject()
             .put("model", wireModel)
             .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Reply OK")))
-            .put("stream", false)
-            .put("max_tokens", 32);
+            .put("stream", false);
+          putTokenLimit(ping, PROVIDER_GITHUB, chosen, 32);
           byte[] payloadBytes = ping.toString().getBytes(StandardCharsets.UTF_8);
 
           int status = 0;
@@ -919,7 +990,11 @@ public final class GeminiAccess {
           if (status < 200 || status >= 300) {
             Failure err = failure(PROVIDER_GITHUB, status, read(openBodyStream(connection, true), 65536));
             lastHttpFailure = err;
-            if (status == 401 || status == 403) {
+            if (!azureEndpoint && (primaryHttpFailure == null || status == 401 || status == 403 || status == 429)) primaryHttpFailure = err;
+            // Auth/permission/rate-limit failures are token-level: trying the
+            // remaining models (or the Azure mirror) only repeats the same
+            // rejection and masks the real error. Stop immediately.
+            if (status == 401 || status == 403 || status == 429) {
               break;
             }
             continue;
@@ -943,7 +1018,15 @@ public final class GeminiAccess {
           if (observer != null) observer.opened(null);
         }
       }
+      // Azure mirror is only a fallback for endpoint/model-availability
+      // problems (404/5xx, or a non-JSON primary response). For token-level
+      // errors it would just fail again and hide the primary error.
+      if (!azureEndpoint && primaryHttpFailure != null
+          && primaryHttpFailure.status != 404 && primaryHttpFailure.status < 500) {
+        break;
+      }
     }
+    if (primaryHttpFailure != null) throw primaryHttpFailure;
     if (lastHttpFailure != null) throw lastHttpFailure;
     if (lastJsonFailure != null) throw lastJsonFailure;
     throw new Failure("GITHUB_VERIFY_FAILED", 502, "Could not verify GitHub Models token.");
@@ -1056,8 +1139,63 @@ public final class GeminiAccess {
       models = new ArrayList<>(Arrays.asList(preferredModelsForProvider(provider)));
     }
     String chosen = pickBestOpenAiModel(provider, requestedModel, models);
+    if (PROVIDER_OPENAI.equals(provider)) {
+      // GET /models succeeds even when the account has no chat quota, so an
+      // unverified "✓" here hid insufficient_quota until the first real task.
+      // A tiny chat ping surfaces quota/auth/model errors at save time.
+      chosen = verifyOpenAiChatPing(effectiveBase, key, chosen, models, observer);
+    }
     boolean autoDetected = requestedModel == null || !requestedModel.trim().equalsIgnoreCase(chosen);
     return new VerificationResult(provider, chosen, autoDetected, models);
+  }
+
+  /** Small chat ping for OpenAI verification; tries up to 3 catalog models on model-availability errors. */
+  private String verifyOpenAiChatPing(String baseUrl, String key, String chosen, List<String> models, ConnectionObserver observer) throws Exception {
+    List<String> candidates = new ArrayList<>();
+    if (chosen != null && !chosen.isEmpty()) candidates.add(chosen);
+    for (String pref : PREFERRED_OPENAI_MODELS) {
+      if (candidates.size() >= 3) break;
+      for (String avail : models) {
+        if (avail.equalsIgnoreCase(pref) && !candidates.contains(avail)) candidates.add(avail);
+      }
+    }
+    Failure firstFailure = null;
+    for (String candidate : candidates) {
+      HttpsURLConnection connection = null;
+      try {
+        connection = connections.open(new URL(baseUrl + "/chat/completions"));
+        if (observer != null) observer.opened(connection);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestMethod("POST");
+        connection.setConnectTimeout(10000);
+        connection.setReadTimeout(20000);
+        connection.setDoOutput(true);
+        connection.setRequestProperty("Content-Type", "application/json");
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        connection.setRequestProperty("User-Agent", USER_AGENT);
+        connection.setRequestProperty("Authorization", "Bearer " + key);
+        JSONObject ping = new JSONObject()
+          .put("model", candidate)
+          .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "OK")))
+          .put("stream", false);
+        putTokenLimit(ping, PROVIDER_OPENAI, candidate, 16);
+        try (OutputStream out = connection.getOutputStream()) {
+          out.write(ping.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int status = connection.getResponseCode();
+        if (status >= 200 && status < 300) return candidate;
+        Failure err = failure(PROVIDER_OPENAI, status, read(openBodyStream(connection, true), 65536));
+        if (firstFailure == null) firstFailure = err;
+        // Token/account-level errors will repeat on every model: surface now.
+        if (status == 401 || status == 403 || status == 429 || "INSUFFICIENT_QUOTA".equals(err.code)) throw err;
+      } finally {
+        if (connection != null) connection.disconnect();
+        if (observer != null) observer.opened(null);
+      }
+    }
+    if (firstFailure != null) throw firstFailure;
+    return chosen;
   }
 
   private VerificationResult verifyCustomPing(String baseUrl, String key, String requestedModel, ConnectionObserver observer) throws Exception {
