@@ -842,15 +842,16 @@ public class AiAgentTest {
     final java.util.List<String> capturedBodies = new java.util.ArrayList<>();
     final int[] callIndex = { 0 };
 
-    // 1. verifyGitHubModels: first model returns 429, second model returns valid choices JSON -> auto-fallback succeeds!
+    // 1. verifyGitHubModels: first model returns 404 (unavailable), second model returns valid choices JSON -> auto-fallback succeeds!
+    // (401/403/429 are token-level and now stop verification immediately; see providerFixes test.)
     GeminiAccess.VerificationResult ver = new GeminiAccess(url -> new StubHttpsConnection(url) {
       @Override public int getResponseCode() {
         capturedHeaders.add(new java.util.LinkedHashMap<>(reqHeaders));
         capturedBodies.add(writtenBody());
-        return callIndex[0]++ == 0 ? 429 : 200;
+        return callIndex[0]++ == 0 ? 404 : 200;
       }
       @Override public java.io.InputStream getErrorStream() {
-        return new java.io.ByteArrayInputStream("{\"error\":{\"message\":\"rate limited\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return new java.io.ByteArrayInputStream("{\"error\":{\"message\":\"model not found\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
       }
       @Override public java.io.InputStream getInputStream() {
         return new java.io.ByteArrayInputStream("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -1506,6 +1507,107 @@ public class AiAgentTest {
     @Override public String getCipherSuite() { return ""; }
     @Override public java.security.cert.Certificate[] getLocalCertificates() { return null; }
     @Override public java.security.cert.Certificate[] getServerCertificates() { return null; }
+  }
+
+  @Test public void providerFixesExplicitSlotQuotaTokenParamsAndCatalog() throws Exception {
+    // Custom OmniRoute URL must not hijack a recognisable OpenAI key.
+    assertEquals(GeminiAccess.PROVIDER_OPENAI,
+      GeminiAccess.detectProvider("sk-proj-test1234567890", "gpt-4.1", "https://gateway.example.com/v1"));
+    assertEquals(GeminiAccess.PROVIDER_OPENAI,
+      GeminiAccess.detectProvider("sk-test1234567890", "gpt-5", "https://gateway.example.com/v1"));
+    assertEquals(GeminiAccess.PROVIDER_CUSTOM,
+      GeminiAccess.detectProvider("gatewaykey1234567890", "gpt-4.1", "https://gateway.example.com/v1"));
+    assertEquals(GeminiAccess.PROVIDER_OPENAI, GeminiAccess.detectProvider("", "gpt-5-mini", ""));
+
+    // insufficient_quota is distinct from a transient 429 rate limit.
+    GeminiAccess.Failure quota = GeminiAccess.failure(GeminiAccess.PROVIDER_OPENAI, 429,
+      "{\"error\":{\"message\":\"You exceeded your current quota\",\"code\":\"insufficient_quota\"}}");
+    assertEquals("INSUFFICIENT_QUOTA", quota.code);
+    assertTrue(quota.getMessage().contains("insufficient_quota"));
+    GeminiAccess.Failure rate = GeminiAccess.failure(GeminiAccess.PROVIDER_OPENAI, 429,
+      "{\"error\":{\"message\":\"Rate limit reached\",\"code\":\"rate_limit_exceeded\"}}");
+    assertEquals("QUOTA_EXCEEDED", rate.code);
+
+    // o-series / GPT-5 require max_completion_tokens on OpenAI and GitHub.
+    assertTrue(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_OPENAI, "o4-mini"));
+    assertTrue(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_OPENAI, "gpt-5"));
+    assertTrue(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_GITHUB, "openai/o3-mini"));
+    assertFalse(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_OPENAI, "gpt-4.1"));
+    assertFalse(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_OPENROUTER, "openai/gpt-5"));
+    org.json.JSONObject req = GeminiAccess.putTokenLimit(new org.json.JSONObject(),
+      GeminiAccess.PROVIDER_OPENAI, "o3-mini", 1024);
+    assertEquals(1024, req.getInt("max_completion_tokens"));
+    assertFalse(req.has("max_tokens"));
+
+    // 400 parameter errors are recognised so models are not rotated pointlessly.
+    assertTrue(GeminiAccess.isParameterError(GeminiAccess.failure(GeminiAccess.PROVIDER_OPENAI, 400,
+      "{\"error\":{\"message\":\"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.\"}}")));
+    assertFalse(GeminiAccess.isParameterError(GeminiAccess.failure(GeminiAccess.PROVIDER_OPENAI, 400,
+      "{\"error\":{\"message\":\"context length exceeded\"}}")));
+
+    // Smart GitHub picker is intersected with the discovered catalog.
+    assertEquals("openai/gpt-4o-mini", GeminiAccess.pickSmartGithubModel(
+      "describe this photo", java.util.Arrays.asList("openai/gpt-4o-mini"), false, false, true, false));
+    assertEquals("openai/gpt-4o", GeminiAccess.pickSmartGithubModel(
+      "describe this photo", java.util.Arrays.asList("openai/gpt-4o", "openai/gpt-4o-mini"), false, false, true, false));
+
+    // Same-provider fallback rotation is capped.
+    assertTrue(GeminiAccess.providerFallbackCandidates(GeminiAccess.PROVIDER_GITHUB, "openai/gpt-4o").size() <= 3);
+    assertTrue(GeminiAccess.providerFallbackCandidates(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4").size() <= 3);
+
+    // Explicit-save slot mapping, including the OpenAI slot.
+    assertEquals(GeminiAccess.PROVIDER_OPENAI, MainActivity.slotForProvider(GeminiAccess.PROVIDER_OPENAI));
+    assertEquals(GeminiAccess.PROVIDER_GITHUB, MainActivity.slotForProvider(GeminiAccess.PROVIDER_GITHUB));
+    assertEquals(GeminiAccess.PROVIDER_OPENROUTER, MainActivity.slotForProvider(GeminiAccess.PROVIDER_OPENROUTER));
+    assertEquals(GeminiAccess.PROVIDER_GEMINI, MainActivity.slotForProvider(GeminiAccess.PROVIDER_GEMINI));
+    assertTrue(OmniRouteEngine.shouldUseNativeVoice(
+      GeminiAccess.PROVIDER_OPENAI, GeminiAccess.PROVIDER_OPENAI, true, false, java.util.Collections.emptyList()));
+  }
+
+  @Test public void githubVerifyStopsOnTokenLevelErrorsWithoutAzureMasking() throws Exception {
+    final int[] calls = { 0 };
+    try {
+      new GeminiAccess(url -> new StubHttpsConnection(url) {
+        @Override public int getResponseCode() { calls[0]++; return 403; }
+        @Override public java.io.InputStream getErrorStream() {
+          return new java.io.ByteArrayInputStream(
+            "{\"error\":{\"message\":\"token lacks models permission\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+      }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
+      fail("Expected GitHub verify to surface the 403");
+    } catch (GeminiAccess.Failure expected) {
+      assertEquals(403, expected.status);
+      assertTrue(expected.getMessage().contains("Models: Read-only"));
+    }
+    assertEquals("401/403/429 must not ping every model or the Azure mirror", 1, calls[0]);
+  }
+
+  @Test public void openAiVerifyPingsChatAndSurfacesInsufficientQuota() throws Exception {
+    final java.util.List<String> hitUrls = new java.util.ArrayList<>();
+    try {
+      new GeminiAccess(url -> {
+        hitUrls.add(url.toString());
+        return new StubHttpsConnection(url) {
+          @Override public int getResponseCode() {
+            return url.toString().endsWith("/models") ? 200 : 429;
+          }
+          @Override public java.io.InputStream getInputStream() {
+            return new java.io.ByteArrayInputStream(
+              "{\"data\":[{\"id\":\"gpt-4.1\"}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+          }
+          @Override public java.io.InputStream getErrorStream() {
+            return new java.io.ByteArrayInputStream(
+              "{\"error\":{\"message\":\"You exceeded your current quota\",\"code\":\"insufficient_quota\"}}"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+          }
+        };
+      }).verifyAndDetectModel("sk-proj-test1234567890abcdef", "", c -> {});
+      fail("Expected OpenAI verify chat ping to surface insufficient_quota");
+    } catch (GeminiAccess.Failure expected) {
+      assertEquals("INSUFFICIENT_QUOTA", expected.code);
+    }
+    assertTrue(hitUrls.contains("https://api.openai.com/v1/models"));
+    assertTrue(hitUrls.contains("https://api.openai.com/v1/chat/completions"));
   }
 
   @Test public void streamsGitHubModelsAndOpenRouterButKeepsGroqNonStreaming() {

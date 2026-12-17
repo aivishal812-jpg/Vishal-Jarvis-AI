@@ -2,6 +2,22 @@ import type { AudioSocket } from '../lib/audio';
 import { LIVE_TOOLS } from './actions';
 
 export interface MobileLiveBridge { startLive(id: string): void; endLive(): void; renewLive?(id: string): void; }
+
+/** Consecutive failed reconnects allowed before the call is ended honestly. */
+export const LIVE_MAX_RECOVERIES = 4;
+/** Absolute reconnect ceiling for one call, however many turns complete meanwhile. */
+export const LIVE_MAX_TOTAL_RECOVERIES = 20;
+/** A socket must survive this long (or finish a turn) before the failure streak resets. */
+export const LIVE_HEALTHY_SURVIVAL_MS = 45000;
+/** ~2 s of 16 kHz PCM16 as base64 (~42.7k chars/s), buffered across a reconnect. */
+export const LIVE_AUDIO_BUFFER_MAX_CHARS = 90000;
+
+/** Backoff before reconnect attempt `attempt` (1-based): 1/2/4/8 s plus jitter. */
+export function liveReconnectDelayMs(attempt: number, jitterMs = Math.random() * 250): number {
+  const base = [1000, 2000, 4000, 8000][Math.min(Math.max(attempt, 1), 4) - 1];
+  return base + Math.max(0, jitterMs);
+}
+
 /** Adapt the native short-lived token and Gemini Live protocol to the PC audio engine. */
 export class MobileLiveTransport implements AudioSocket {
   readyState = 0;
@@ -15,6 +31,14 @@ export class MobileLiveTransport implements AudioSocket {
   private closed = false;
   private recovering = false;
   private recoveries = 0;
+  private totalRecoveries = 0;
+  private recoverTimer: ReturnType<typeof setTimeout> | null = null;
+  private survivalTimer: ReturnType<typeof setTimeout> | null = null;
+  /** True only once THIS socket got setupComplete; a stale `ready` must not mask a rejected setup. */
+  private setupCompleteForThisSocket = false;
+  private hadSetupComplete = false;
+  private pendingAudio: string[] = [];
+  private pendingAudioChars = 0;
   private toolCalls = new Map<string, { id?: string; name: string }>();
   private id = crypto.randomUUID();
   private timeout: ReturnType<typeof setTimeout>;
@@ -33,22 +57,42 @@ export class MobileLiveTransport implements AudioSocket {
     bridge.startLive(this.id);
   }
   recover() {
-    if (this.closed) return;
-    if (this.recovering && !this.socket) return;
-    if (this.recoveries >= 3) {
+    if (this.closed || this.readyState === 3) return;
+    if (this.recovering && !this.socket) return; // a reconnect is already scheduled/in flight
+    if (this.recoveries >= LIVE_MAX_RECOVERIES || this.totalRecoveries >= LIVE_MAX_TOTAL_RECOVERIES) {
       this.fail('Live audio stalled after several reconnects. Tap Talk to start a fresh call.');
       return;
     }
+    if (!this.bridge.renewLive) { this.fail('Live audio recovery is unavailable on this build.'); return; }
     this.recoveries += 1;
+    this.totalRecoveries += 1;
     this.clearGoAway();
+    this.clearSurvivalTimer();
     this.recovering = true;
     this.ready = false;
+    this.setupCompleteForThisSocket = false;
     this.dropSocket();
     this.id = crypto.randomUUID();
     clearTimeout(this.timeout);
-    this.timeout = setTimeout(() => this.fail('Live voice timed out while reconnecting. Check your connection and Live model access.'), 35000);
-    if (this.bridge.renewLive) this.bridge.renewLive(this.id);
-    else this.fail('Live audio recovery is unavailable on this build.');
+    // Surface the gap honestly instead of pretending we are still listening,
+    // and back off (1/2/4/8 s + jitter) instead of hammering a failing link
+    // in a zero-delay connect/disconnect loop.
+    this.packet({ type: 'status', status: 'reconnecting' });
+    const delay = liveReconnectDelayMs(this.recoveries);
+    this.recoverTimer = setTimeout(() => {
+      this.recoverTimer = null;
+      if (this.closed || this.readyState === 3) return;
+      this.timeout = setTimeout(() => this.fail('Live voice timed out while reconnecting. Check your connection and Live model access.'), 35000);
+      this.bridge.renewLive?.(this.id);
+    }, delay);
+  }
+  private clearSurvivalTimer() {
+    if (this.survivalTimer) { clearTimeout(this.survivalTimer); this.survivalTimer = null; }
+  }
+  /** The link proved healthy: only now may the failure streak reset. */
+  private markHealthy() {
+    this.recoveries = 0;
+    this.clearSurvivalTimer();
   }
   private clearGoAway() {
     this.goAwayPending = false;
@@ -64,11 +108,16 @@ export class MobileLiveTransport implements AudioSocket {
   }
   /** A failure before setupComplete: forget a stale resume handle first, then drop the optional fields. */
   private relaxSetup() {
-    if (this.ready) return;
+    // Keyed to this socket, not the sticky `ready` flag: a reconnect whose
+    // setup is rejected (stale resume handle, unsupported languageCode or
+    // compression extras) must shed those fields even though an earlier
+    // socket in this call connected fine.
+    if (this.setupCompleteForThisSocket) return;
     if (this.resumeHandle) this.resumeHandle = '';
     else this.extras = false;
   }
   private dropSocket() {
+    this.setupCompleteForThisSocket = false;
     if (!this.socket) return;
     this.socket.onopen = null; this.socket.onmessage = null; this.socket.onclose = null; this.socket.onerror = null;
     try { this.socket.close(); } catch { /* already closed */ }
@@ -96,7 +145,7 @@ export class MobileLiveTransport implements AudioSocket {
     if (value.type === 'live-error') {
       if (this.closed) return;
       this.recovering = false;
-      if (this.recoveries > 0 || this.ready) { this.recover(); return; }
+      if (this.recoveries > 0 || this.hadSetupComplete) { this.recover(); return; }
       this.fail(value.message || 'Gemini Live could not start.'); return;
     }
     if (value.type !== 'live-token' || this.socket) return;
@@ -110,16 +159,19 @@ export class MobileLiveTransport implements AudioSocket {
       this.readyState = 1;
       socket.send(JSON.stringify({ setup: {
         model: 'models/' + value.model,
-        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: value.voice || 'Aoede' } } } },
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: value.voice || 'Aoede' } },
+          // Guarded by `extras`: if the server rejects languageCode, relaxSetup
+          // drops it (with the other optional fields) and the retry connects plain.
+          ...(this.extras ? { languageCode: /^[a-z]{2,3}-[A-Z]{2}$/.test(value.language || '') ? value.language : 'bn-IN' } : {}) } },
         systemInstruction: { parts: [{ text: value.instruction || 'You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali unless the user speaks another language. Use mobile_action for calls to saved contacts by name, flashlight on/off, and Wi-Fi settings. For saved-contact calls, pass the spoken contact name as recipient; do not ask for a number unless no contact is found. For Wi-Fi, explain that Android opens the Internet panel and the user must switch Wi-Fi on there.' }] },
         inputAudioTranscription: {}, outputAudioTranscription: {}, tools: [{ functionDeclarations: LIVE_TOOLS }],
         realtimeInputConfig: {
           automaticActivityDetection: {
             disabled: false,
-            startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
+            startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
             endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-            prefixPaddingMs: 140,
-            silenceDurationMs: 600,
+            prefixPaddingMs: 300,
+            silenceDurationMs: 900,
           },
           activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
           turnCoverage: 'TURN_INCLUDES_ONLY_ACTIVITY',
@@ -137,10 +189,30 @@ export class MobileLiveTransport implements AudioSocket {
         if (this.readyState === 3) return;
         const raw = typeof event.data === 'string' ? event.data : await (event.data as Blob).text();
         const data = JSON.parse(raw);
-        if (data.error) { this.fail('Gemini Live rejected the session. Check the key, quota and Live model access in Settings.'); return; }
+        if (data.error) {
+          if (!this.setupCompleteForThisSocket) {
+            // Setup was rejected: shed the resume handle, then the optional
+            // extras (incl. languageCode), and retry with backoff instead of
+            // dying -- or looping -- on the same rejected setup.
+            this.relaxSetup(); this.recover(); return;
+          }
+          this.fail('Gemini Live rejected the session. Check the key, quota and Live model access in Settings.'); return;
+        }
         if (data.setupComplete) {
-          this.ready = true; this.recovering = false; this.recoveries = 0; clearTimeout(this.timeout);
+          this.ready = true; this.recovering = false;
+          this.setupCompleteForThisSocket = true; this.hadSetupComplete = true;
+          clearTimeout(this.timeout);
+          // Do NOT reset the failure streak here: a socket that completes
+          // setup then drops seconds later would otherwise reconnect forever.
+          // Reset only after ~45 s of survival (below) or a completed turn.
+          this.clearSurvivalTimer();
+          const established = socket;
+          this.survivalTimer = setTimeout(() => {
+            this.survivalTimer = null;
+            if (this.socket === established && this.setupCompleteForThisSocket) this.markHealthy();
+          }, LIVE_HEALTHY_SURVIVAL_MS);
           this.packet({ type: 'status', status: 'connected' });
+          this.flushPendingAudio();
         }
         for (const call of data.toolCall?.functionCalls || []) {
           const callId = call.id || crypto.randomUUID();
@@ -163,6 +235,7 @@ export class MobileLiveTransport implements AudioSocket {
           if (part.inlineData?.mimeType?.startsWith('audio/pcm') && part.inlineData.data) this.packet({ type: 'audio', audio: part.inlineData.data });
         }
         if (content?.turnComplete) {
+          if (this.setupCompleteForThisSocket) this.markHealthy();
           this.packet({ type: 'turnComplete' });
           if (this.goAwayPending) { this.clearGoAway(); this.recover(); return; }
         }
@@ -172,28 +245,50 @@ export class MobileLiveTransport implements AudioSocket {
       }).catch(() => this.fail('The Live audio connection returned an unreadable message. Reconnect to continue.'));
     };
     socket.onerror = () => {
-      if (this.closed) return;
+      if (this.closed || this.socket !== socket) return;
       this.relaxSetup();
-      if (this.ready || this.recovering) this.recover();
-      else this.fail('The Live audio connection failed. Check your network and Gemini Live access.');
+      this.recover();
     };
     socket.onclose = event => {
-      if (this.closed || this.readyState === 3) return;
-      if (event.code === 1000 && !this.recovering) { this.packet({ type: 'status', status: 'session_closed' }); this.close(); return; }
+      if (this.closed || this.readyState === 3 || this.socket !== socket) return;
+      if (event.code === 1000 && !this.recovering && this.setupCompleteForThisSocket) { this.packet({ type: 'status', status: 'session_closed' }); this.close(); return; }
       this.relaxSetup();
       this.recover();
     };
   };
+  private sendAudioChunk(audio: string) {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+    this.socket.send(JSON.stringify({ realtimeInput: { audio: { data: audio, mimeType: 'audio/pcm;rate=16000' } } }));
+  }
+  private flushPendingAudio() {
+    const queued = this.pendingAudio.splice(0);
+    this.pendingAudioChars = 0;
+    for (const audio of queued) this.sendAudioChunk(audio);
+  }
   send(raw: string) {
     if (!this.ready || this.readyState !== 1 || this.socket?.readyState !== WebSocket.OPEN) {
-      const data = (() => { try { return JSON.parse(raw); } catch { return null; } })();
+      // Speech during a reconnect (or while setup is still completing) used
+      // to be silently dropped, so the first words after every blip vanished.
+      // Keep a bounded ~2 s of PCM and flush it on setupComplete.
+      if (!this.closed && this.readyState !== 3) {
+        try {
+          const data = JSON.parse(raw);
+          if (typeof data?.audio === 'string' && data.audio) {
+            this.pendingAudio.push(data.audio);
+            this.pendingAudioChars += data.audio.length;
+            while (this.pendingAudioChars > LIVE_AUDIO_BUFFER_MAX_CHARS && this.pendingAudio.length > 1) {
+              this.pendingAudioChars -= this.pendingAudio.shift()!.length;
+            }
+          }
+        } catch { /* not JSON: nothing worth buffering */ }
+      }
       return;
     }
     const data = JSON.parse(raw);
     if (data.audio) {
       // Real-time audio: if the network is behind, drop instead of building up seconds of lag.
       if (this.socket.bufferedAmount > 48000) return;
-      this.socket.send(JSON.stringify({ realtimeInput: { audio: { data: data.audio, mimeType: 'audio/pcm;rate=16000' } } }));
+      this.sendAudioChunk(data.audio);
     } else if (data.type === 'video' && data.video) this.socket.send(JSON.stringify({ realtimeInput: { video: { data: String(data.video), mimeType: 'image/jpeg' } } }));
     // Live expects typed user turns as clientContent, not as realtimeInput.text.
     else if (data.type === 'text' && data.text) this.socket.send(JSON.stringify({
@@ -212,6 +307,9 @@ export class MobileLiveTransport implements AudioSocket {
   close() {
     if (this.readyState === 3) return;
     this.closed = true; this.readyState = 3; this.ready = false; this.recovering = false; clearTimeout(this.timeout);
+    if (this.recoverTimer) { clearTimeout(this.recoverTimer); this.recoverTimer = null; }
+    this.clearSurvivalTimer();
+    this.pendingAudio = []; this.pendingAudioChars = 0;
     this.clearGoAway();
     window.removeEventListener('myraa:mobile-live', this.nativeEvent);
     window.removeEventListener('myraa:native-handoff', this.onNativeHandoff);

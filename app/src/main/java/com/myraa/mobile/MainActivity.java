@@ -879,6 +879,14 @@ public class MainActivity extends Activity {
   }
 
   private WebResourceResponse blocked() { return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", null, new ByteArrayInputStream(new byte[0])); }
+
+  /** Slot that an explicit save of this provider activates. */
+  static String slotForProvider(String provider) {
+    if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) return GeminiAccess.PROVIDER_GITHUB;
+    if (GeminiAccess.PROVIDER_OPENROUTER.equals(provider)) return GeminiAccess.PROVIDER_OPENROUTER;
+    if (GeminiAccess.PROVIDER_OPENAI.equals(provider)) return GeminiAccess.PROVIDER_OPENAI;
+    return GeminiAccess.PROVIDER_GEMINI;
+  }
   private JSONObject state() {
     JSONObject permissions = json(
       "microphone", granted(Manifest.permission.RECORD_AUDIO),
@@ -924,9 +932,18 @@ public class MainActivity extends Activity {
       if (GeminiAccess.PROVIDER_OPENROUTER.equals(slot) && !hasOpenRouter) {
         slot = hasGhPat ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI;
       }
+      boolean primaryOpenAi = hasPrimary && GeminiAccess.PROVIDER_OPENAI.equals(activeProvider);
+      boolean secondaryOpenAi = GeminiAccess.PROVIDER_OPENAI.equals(
+        GeminiAccess.detectProvider(CredentialVault.readGithubToken(prefs), ""));
+      boolean hasOpenAi = primaryOpenAi || secondaryOpenAi;
+      if (GeminiAccess.PROVIDER_OPENAI.equals(slot) && !hasOpenAi) {
+        slot = hasPrimary ? GeminiAccess.PROVIDER_GEMINI
+          : hasOpenRouter ? GeminiAccess.PROVIDER_OPENROUTER
+          : hasGhPat ? GeminiAccess.PROVIDER_GITHUB : GeminiAccess.PROVIDER_GEMINI;
+      }
       if (!hasPrimary && !GeminiAccess.PROVIDER_OPENROUTER.equals(slot) && !GeminiAccess.PROVIDER_GITHUB.equals(slot) && !JarvisPrefs.SLOT_AUTO.equals(slot)) {
-        if (hasOpenRouter && hasGhPat) slot = JarvisPrefs.SLOT_AUTO;
-        else if (hasOpenRouter) slot = GeminiAccess.PROVIDER_OPENROUTER;
+        // Never invent AUTO here: AUTO is only entered by explicit choice.
+        if (hasOpenRouter) slot = GeminiAccess.PROVIDER_OPENROUTER;
         else if (hasGhPat) slot = GeminiAccess.PROVIDER_GITHUB;
       }
 
@@ -984,6 +1001,11 @@ public class MainActivity extends Activity {
       } else if (GeminiAccess.PROVIDER_GITHUB.equals(slot)) {
         shownProv = GeminiAccess.PROVIDER_GITHUB;
         shownModel = JarvisPrefs.dualBrainModel(this);
+      } else if (GeminiAccess.PROVIDER_OPENAI.equals(slot)) {
+        shownProv = GeminiAccess.PROVIDER_OPENAI;
+        String dualModel = JarvisPrefs.dualBrainModel(this);
+        shownModel = primaryOpenAi ? activeModel
+          : (GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_OPENAI, dualModel) ? dualModel : "gpt-4.1");
       } else {
         shownProv = activeProvider;
         shownModel = activeModel;
@@ -1001,6 +1023,7 @@ public class MainActivity extends Activity {
         "hasGithubToken", hasGhPat,
         "hasGithubPat", hasGhPat,
         "hasOpenRouterToken", hasOpenRouter,
+        "hasOpenAiToken", hasOpenAi,
         "hasHfToken", CredentialVault.hasHfToken(prefs),
         "hasSketchfabToken", CredentialVault.has3dKey(prefs, "sketchfab"),
         "hasMeshyKey", CredentialVault.has3dKey(prefs, "meshy"),
@@ -1324,33 +1347,39 @@ public class MainActivity extends Activity {
                     }
                     savedSummary.add("GitHub Models" + (ghRes != null ? " ✓" : " (saved offline)"));
                   } else {
-                    writeKey(edit, githubPatKey);
                     String gMod = (ghRes != null && ghRes.model != null && !ghRes.model.isEmpty())
                       ? ghRes.model : GeminiAccess.pickBestOpenAiModel(gProv, "", Collections.emptyList());
-                    edit.putString("provider", gProv).putString("model", gMod);
-                    if (ghRes != null) edit.putLong("keyVerifiedAt", System.currentTimeMillis()).putString("verifiedModel", gMod);
+                    boolean keepPrimary = GeminiAccess.PROVIDER_OPENAI.equals(gProv)
+                      && !existingPrimary.isEmpty()
+                      && !GeminiAccess.PROVIDER_OPENAI.equals(GeminiAccess.detectProvider(existingPrimary, ""));
+                    if (keepPrimary) {
+                      // OpenAI key stays in the secondary field and is routed
+                      // by the openai slot; the saved Gemini key survives.
+                      CredentialVault.writeGithubToken(edit, githubPatKey);
+                      edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, gMod);
+                    } else {
+                      writeKey(edit, githubPatKey);
+                      edit.putString("provider", gProv).putString("model", gMod);
+                      if (ghRes != null) edit.putLong("keyVerifiedAt", System.currentTimeMillis()).putString("verifiedModel", gMod);
+                    }
                     savedSummary.add((ghRes != null ? ghRes.providerLabel() : gProv) + " ✓");
                   }
                 }
 
-                // Update active slot cleanly so the user never gets locked out when using 1 or multiple gateways
-                boolean nowHasPrimary = savePrimaryNow || CredentialVault.hasValidPrimaryKey(prefs);
-                boolean nowHasOr = saveOrNow || !GeminiAccess.sanitizeKey(existingOr).isEmpty();
-                boolean nowHasGh = saveGhNow || !GeminiAccess.sanitizeKey(existingGh).isEmpty();
-                int gatewayCount = (nowHasPrimary ? 1 : 0) + (nowHasOr ? 1 : 0) + (nowHasGh ? 1 : 0);
-                if (anyTypedKey) {
-                  if (gatewayCount >= 2) {
-                    edit.putString(JarvisPrefs.ACTIVE_SLOT, JarvisPrefs.SLOT_AUTO);
-                  } else if (saveOrNow && !nowHasPrimary && !nowHasGh) {
-                    edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_OPENROUTER);
-                  } else if (saveGhNow && !nowHasPrimary && !nowHasOr) {
-                    edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GITHUB);
-                  } else if (savePrimaryNow) {
-                    String pProvNow = primaryRes != null ? primaryRes.provider : GeminiAccess.detectProvider(key, rawModel, effectiveCustomEndpoint);
-                    String mappedSlot = GeminiAccess.PROVIDER_GITHUB.equals(pProvNow) ? GeminiAccess.PROVIDER_GITHUB
-                      : (GeminiAccess.PROVIDER_OPENROUTER.equals(pProvNow) ? GeminiAccess.PROVIDER_OPENROUTER : GeminiAccess.PROVIDER_GEMINI);
-                    edit.putString(JarvisPrefs.ACTIVE_SLOT, mappedSlot);
-                  }
+                // Saving a key is an explicit choice: activate that provider.
+                // AUTO is only entered when the user picks it in the model
+                // picker, never as a side effect of having 2+ gateways saved
+                // (that silently routed explicit GitHub/OpenAI saves back to
+                // Gemini-first AUTO). If several keys are typed in one save,
+                // the primary field wins, then OpenRouter, then GitHub.
+                if (savePrimaryNow) {
+                  String pProvNow = primaryRes != null ? primaryRes.provider : GeminiAccess.detectProvider(key, rawModel, effectiveCustomEndpoint);
+                  edit.putString(JarvisPrefs.ACTIVE_SLOT, slotForProvider(pProvNow));
+                } else if (saveOrNow) {
+                  edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_OPENROUTER);
+                } else if (saveGhNow) {
+                  String gProvNow = ghRes != null ? ghRes.provider : GeminiAccess.detectProvider(githubPatKey, "", effectiveCustomEndpoint);
+                  edit.putString(JarvisPrefs.ACTIVE_SLOT, slotForProvider(gProvNow));
                 }
               } else {
                 // checkOnly == true: refresh verified metadata without clobbering user fields
@@ -1504,6 +1533,11 @@ public class MainActivity extends Activity {
       if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
       runOnUiThread(() -> {
         if (currentLiveId == null) return;
+        // A reconnect is still a live call: re-claim the session and keep the
+        // wake-word recognizer paused, or it can grab the mic (and beep)
+        // in the gap between the dropped socket and the renewed token.
+        LiveVoiceService.claimSession();
+        WakeWordService.pauseForLive();
         currentLiveId = id;
         provisionLive(id, true);
       });
@@ -1547,8 +1581,12 @@ public class MainActivity extends Activity {
         }
         boolean hasRemOr = !GeminiAccess.sanitizeKey(oldOr).isEmpty();
         boolean hasRemGh = !GeminiAccess.sanitizeKey(oldGh).isEmpty();
-        if (hasRemOr && hasRemGh) edit.putString(JarvisPrefs.ACTIVE_SLOT, JarvisPrefs.SLOT_AUTO);
-        else if (hasRemOr) edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_OPENROUTER);
+        String currentSlot = JarvisPrefs.activeSlot(MainActivity.this);
+        if (GeminiAccess.PROVIDER_OPENROUTER.equals(currentSlot) && hasRemOr) {
+          edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_OPENROUTER);
+        } else if (GeminiAccess.PROVIDER_GITHUB.equals(currentSlot) && hasRemGh) {
+          edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GITHUB);
+        } else if (hasRemOr) edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_OPENROUTER);
         else if (hasRemGh) edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GITHUB);
         else edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GEMINI);
         edit.commit();
@@ -1877,19 +1915,36 @@ public class MainActivity extends Activity {
             String ghProv = GeminiAccess.detectProvider(gh, "");
             CredentialVault.writeGithubToken(edit, gh);
             savedNewGh = true;
+            // Explicitly saving this token activates it, even when a Gemini
+            // primary key already exists. Only overwrite the primary
+            // credential when it is empty or holds the same provider, so a
+            // saved Gemini key is not destroyed by adding GitHub/OpenAI.
             String existingPrimary = "";
             try { existingPrimary = GeminiAccess.sanitizeKey(readKey()); } catch (Exception ignored) { }
+            boolean primaryFree = existingPrimary.isEmpty()
+              || ghProv.equals(GeminiAccess.detectProvider(existingPrimary, ""));
             if (!GeminiAccess.PROVIDER_GITHUB.equals(ghProv)) {
-              // User pasted a Groq (gsk_), Grok (xai-), or Gemini (AIza) key into Dual-Brain box: sync to Primary Slot too!
-              try { writeKey(edit, gh); } catch (Exception ignored) { }
-              String bestModel = GeminiAccess.PROVIDER_GEMINI.equals(ghProv)
-                ? GeminiAccess.DEFAULT_GEMINI_MODEL
-                : GeminiAccess.pickBestOpenAiModel(ghProv, "", Collections.emptyList());
-              edit.putString("provider", ghProv).putString("model", bestModel);
-              edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GEMINI);
-            } else if (existingPrimary.isEmpty() || GeminiAccess.PROVIDER_GITHUB.equals(GeminiAccess.detectProvider(existingPrimary, ""))) {
-              try { writeKey(edit, gh); } catch (Exception ignored) { }
-              edit.putString("provider", GeminiAccess.PROVIDER_GITHUB);
+              // Groq/OpenAI/Grok/Gemini/OpenRouter key in the Dual-Brain box.
+              if (GeminiAccess.PROVIDER_OPENROUTER.equals(ghProv)) {
+                CredentialVault.writeOpenRouterToken(edit, gh);
+              } else if (primaryFree || !GeminiAccess.PROVIDER_OPENAI.equals(ghProv)) {
+                // OpenAI has its own slot and can live in the secondary
+                // field; other primary-style providers take over Slot 1.
+                try { writeKey(edit, gh); } catch (Exception ignored) { }
+                String bestModel = GeminiAccess.PROVIDER_GEMINI.equals(ghProv)
+                  ? GeminiAccess.DEFAULT_GEMINI_MODEL
+                  : GeminiAccess.pickBestOpenAiModel(ghProv, "", Collections.emptyList());
+                edit.putString("provider", ghProv).putString("model", bestModel);
+                if (GeminiAccess.PROVIDER_OPENAI.equals(ghProv)) {
+                  edit.putString(JarvisPrefs.DUAL_BRAIN_MODEL, bestModel);
+                }
+              }
+              edit.putString(JarvisPrefs.ACTIVE_SLOT, slotForProvider(ghProv));
+            } else {
+              if (primaryFree) {
+                try { writeKey(edit, gh); } catch (Exception ignored) { }
+                edit.putString("provider", GeminiAccess.PROVIDER_GITHUB);
+              }
               edit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GITHUB);
             }
           }
@@ -1995,15 +2050,29 @@ public class MainActivity extends Activity {
             // Verified a Groq (gsk_), Grok (xai-), OpenRouter (sk-or-), or Gemini (AIza) key pasted in Dual-Brain
             if (GeminiAccess.PROVIDER_OPENROUTER.equals(res.provider)) {
               try { CredentialVault.writeOpenRouterToken(verifiedEdit, token); } catch (Exception ignored) { }
+              verifiedEdit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_OPENROUTER);
               JarvisPrefs.saveOpenrouterDiscoveredModels(MainActivity.this, res.availableModels);
             } else {
-              try { writeKey(verifiedEdit, token); } catch (Exception ignored) { }
-              verifiedEdit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_GEMINI)
-                .putString("provider", res.provider)
-                .putString("model", res.model)
-                .putString("verifiedModel", res.model)
-                .putLong("keyVerifiedAt", System.currentTimeMillis())
-                .remove("providerErrorCode");
+              String primaryNow = "";
+              try { primaryNow = GeminiAccess.sanitizeKey(readKey()); } catch (Exception ignored) { }
+              boolean keepPrimary = GeminiAccess.PROVIDER_OPENAI.equals(res.provider)
+                && !primaryNow.isEmpty()
+                && !GeminiAccess.PROVIDER_OPENAI.equals(GeminiAccess.detectProvider(primaryNow, ""));
+              if (keepPrimary) {
+                // Secondary-field OpenAI key: activate its slot without
+                // destroying the saved Gemini primary credential.
+                verifiedEdit.putString(JarvisPrefs.ACTIVE_SLOT, GeminiAccess.PROVIDER_OPENAI)
+                  .putString(JarvisPrefs.DUAL_BRAIN_MODEL, res.model)
+                  .remove("providerErrorCode");
+              } else {
+                try { writeKey(verifiedEdit, token); } catch (Exception ignored) { }
+                verifiedEdit.putString(JarvisPrefs.ACTIVE_SLOT, slotForProvider(res.provider))
+                  .putString("provider", res.provider)
+                  .putString("model", res.model)
+                  .putString("verifiedModel", res.model)
+                  .putLong("keyVerifiedAt", System.currentTimeMillis())
+                  .remove("providerErrorCode");
+              }
               if (res.availableModels != null && !res.availableModels.isEmpty()) {
                 JarvisPrefs.saveGeminiDiscoveredModels(MainActivity.this, res.availableModels);
               }
@@ -2027,8 +2096,17 @@ public class MainActivity extends Activity {
         CredentialVault.writeOpenRouterToken(edit, "");
         CredentialVault.writeHfToken(edit, "");
         CredentialVault.clearAll3dKeys(edit);
+        boolean primaryCleared = false;
         if (!existingPrimary.isEmpty() && GeminiAccess.PROVIDER_GITHUB.equals(GeminiAccess.detectProvider(existingPrimary, ""))) {
           edit.remove("keyCipher").remove("keyIv").remove("keyVerifiedAt").remove("verifiedModel").remove("providerErrorCode");
+          primaryCleared = true;
+        }
+        String slotNow = JarvisPrefs.activeSlot(MainActivity.this);
+        if (GeminiAccess.PROVIDER_GITHUB.equals(slotNow) || GeminiAccess.PROVIDER_OPENROUTER.equals(slotNow)) {
+          String primaryProv = primaryCleared || existingPrimary.isEmpty()
+            ? GeminiAccess.PROVIDER_GEMINI
+            : GeminiAccess.detectProvider(existingPrimary, "");
+          edit.putString(JarvisPrefs.ACTIVE_SLOT, slotForProvider(primaryProv));
         }
         edit.commit();
       } catch (Exception ignored) { }
@@ -2139,6 +2217,7 @@ public class MainActivity extends Activity {
       String slot = JarvisPrefs.SLOT_AUTO.equalsIgnoreCase(rawSlot) ? JarvisPrefs.SLOT_AUTO
         : GeminiAccess.PROVIDER_OPENROUTER.equalsIgnoreCase(rawSlot) ? GeminiAccess.PROVIDER_OPENROUTER
         : GeminiAccess.PROVIDER_GITHUB.equalsIgnoreCase(rawSlot) ? GeminiAccess.PROVIDER_GITHUB
+        : GeminiAccess.PROVIDER_OPENAI.equalsIgnoreCase(rawSlot) ? GeminiAccess.PROVIDER_OPENAI
         : GeminiAccess.PROVIDER_GEMINI;
       String cleanModel = rawModel == null ? "" : rawModel.trim();
       SharedPreferences.Editor edit = prefs.edit();
@@ -2185,6 +2264,13 @@ public class MainActivity extends Activity {
       } else if (GeminiAccess.PROVIDER_GITHUB.equals(slot)) {
         effectiveProv = GeminiAccess.PROVIDER_GITHUB;
         effectiveModel = JarvisPrefs.dualBrainModel(MainActivity.this);
+      } else if (GeminiAccess.PROVIDER_OPENAI.equals(slot)) {
+        effectiveProv = GeminiAccess.PROVIDER_OPENAI;
+        effectiveModel = prefs.getString("model", "gpt-4.1");
+        if (!GeminiAccess.isProviderModelMatch(effectiveProv, effectiveModel)) {
+          effectiveModel = GeminiAccess.pickBestOpenAiModel(effectiveProv, "", JarvisPrefs.geminiDiscoveredModels(MainActivity.this));
+          prefs.edit().putString("model", effectiveModel).apply();
+        }
       } else {
         effectiveProv = prefs.getString("provider", GeminiAccess.PROVIDER_GEMINI);
         effectiveModel = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL);
@@ -2958,7 +3044,7 @@ public class MainActivity extends Activity {
         }
         nativeListeningUiSynced = false;
         stopNativeRecognizer();
-        BeepMuter.unmuteLater(300);
+        BeepMuter.unmuteLater(600);
         if (tts != null && AiTaskEvents.speaking) {
           try { tts.stop(); } catch (RuntimeException ignored) { }
           AiTaskEvents.speaking = false;
@@ -2995,7 +3081,7 @@ public class MainActivity extends Activity {
       }
       if (stopVoiceService) syncLiveBackCallback(false);
       stopNativeRecognizer();
-      BeepMuter.unmuteNow();
+      BeepMuter.unmuteLater(600);
       if (tts != null && AiTaskEvents.speaking) {
         try { tts.stop(); } catch (RuntimeException ignored) { }
         AiTaskEvents.speaking = false;
@@ -3085,10 +3171,20 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately and briskly in one crisp spoken sentence (about 10–15 words) unless the user asks for detail, never add filler or pause, and never invent a result. STRICT ACTION ACCURACY: ONLY call mobile_action when the user explicitly asked for that EXACT device action. For normal questions, knowledge, or conversation, reply by voice WITHOUT calling unrelated device actions. NEVER guess or fire a random action (never call/message/play music/open random apps/open_canvas) if the user's speech was unclear, cut off, or background noise — instead politely ask in Bengali: 'ঠিক পরিষ্কার শুনতে পাইনি, আর একবার বলবে?'. CRITICAL FOR GAMES, 3D MODELS, WEBSITES & WEB APPS: ONLY when the user explicitly asks to build/create a game, 3D model, website, dashboard, or synth, NEVER write tiny broken HTML yourself in `text`! Instead call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification>). For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid diagrams call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX math call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D maps call open_map(destination=...), and for external MCP tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE text/code into `text`. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
+            "language", prefs.getString("language", "bn-IN"),
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: answer immediately, concisely but completely, in 1–3 natural spoken sentences unless the user asks for detail; never add filler, never cut an answer short, and never invent a result. STRICT ACTION ACCURACY: ONLY call mobile_action when the user explicitly asked for that EXACT device action. For normal questions, knowledge, or conversation, reply by voice WITHOUT calling unrelated device actions. NEVER guess or fire a random action (never call/message/play music/open random apps/open_canvas) if the user's speech was unclear, cut off, or background noise — instead politely ask in Bengali: 'ঠিক পরিষ্কার শুনতে পাইনি, আর একবার বলবে?'. CRITICAL FOR GAMES, 3D MODELS, WEBSITES & WEB APPS: ONLY when the user explicitly asks to build/create a game, 3D model, website, dashboard, or synth, NEVER write tiny broken HTML yourself in `text`! Instead call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification>). For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid diagrams call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX math call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D maps call open_map(destination=...), and for external MCP tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE text/code into `text`. CRITICAL FOR SCREEN READING: Whenever the user asks what is on their screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
+          if (renew) {
+            // Mid-call token renewal failed: report it so the transport can
+            // retry with bounded backoff. Falling back to the native
+            // recognizer here trapped the call in a permanent beep loop and
+            // the Gemini session could never resume.
+            emit(json("type", "live-error", "id", id, "message",
+              error instanceof GeminiAccess.Failure ? error.getMessage() : "Live voice reconnect failed. Check the network and try Talk again."));
+            return;
+          }
           boolean hasBackupOrRec = DualBrainRouter.hasSecondaryBrain(MainActivity.this)
             || SpeechRecognizer.isRecognitionAvailable(MainActivity.this)
             || resolveTranscriptionTarget() != null;
@@ -3107,8 +3203,10 @@ public class MainActivity extends Activity {
 
   private void stopNativeRecognizer() {
     if (liveRecognizer != null) {
+      BeepMuter.mute(this); // cancel/destroy can ding too
       try { liveRecognizer.cancel(); liveRecognizer.destroy(); } catch (RuntimeException ignored) { }
       liveRecognizer = null;
+      BeepMuter.unmuteLater(600);
     }
   }
 
@@ -3215,6 +3313,11 @@ public class MainActivity extends Activity {
     mainHandler.postDelayed(pendingNativeListenTask, Math.max(0L, delayMs));
   }
 
+  /** Restart delay for consecutive empty/failed recognizer cycles: 1/2/4/8 s, capped. */
+  private static long nativeRestartDelayMs(int streak) {
+    return Math.min(8000L, 1000L << Math.min(Math.max(streak - 1, 0), 3));
+  }
+
   private void listenNativeVoice(String id, int mine) {
     listenNativeVoice(id, mine, false);
   }
@@ -3243,24 +3346,31 @@ public class MainActivity extends Activity {
       liveRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
       liveRecognizer.setRecognitionListener(new RecognitionListener() {
         @Override public void onReadyForSpeech(Bundle params) {
-          nativeRecErrors = 0;
-          nativeRapidEmptyErrors = 0;
+          // Mirror WakeWordService: restore the beep streams shortly after
+          // the start ding would have played. Do NOT reset the empty-cycle
+          // streak here -- ready fires every cycle, so resetting made the
+          // restart delay collapse to its minimum forever (the beep loop).
+          BeepMuter.unmuteLater(700);
         }
         @Override public void onBeginningOfSpeech() {
-          nativeRecErrors = 0;
-          nativeRapidEmptyErrors = 0;
           nativeSpeechStarted = true;
         }
         @Override public void onRmsChanged(float rmsdB) { }
         @Override public void onBufferReceived(byte[] buffer) { }
-        @Override public void onEndOfSpeech() { }
+        @Override public void onEndOfSpeech() { BeepMuter.mute(MainActivity.this); }
         @Override public void onPartialResults(Bundle partialResults) {
           if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen) return;
           String text = bestSpeechResult(partialResults);
-          if (!text.isEmpty()) emit(json("type", "live-native", "id", liveRecognizerId, "role", "user", "text", text, "partial", true));
+          if (!text.isEmpty()) {
+            // Actually hearing speech is what clears the failure streak.
+            nativeRecErrors = 0;
+            nativeRapidEmptyErrors = 0;
+            emit(json("type", "live-native", "id", liveRecognizerId, "role", "user", "text", text, "partial", true));
+          }
         }
         @Override public void onEvent(int eventType, Bundle params) { }
         @Override public void onError(int err) {
+          BeepMuter.unmuteLater(600);
           if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen || !liveRecognizerId.equals(currentLiveId)) return;
           if (err == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             cancelLive();
@@ -3269,21 +3379,25 @@ public class MainActivity extends Activity {
           }
           long elapsed = android.os.SystemClock.elapsedRealtime() - nativeListenStartedAt;
           if (err == SpeechRecognizer.ERROR_NO_MATCH || err == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-            if (elapsed >= 350L) {
-              nativeRecErrors = 0;
-              nativeRapidEmptyErrors = 0;
-              scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, 320L);
-              return;
+            // A cycle that dies almost immediately is a failing recognizer,
+            // not silence: back off 1/2/4/8 s (a quiet pause when there is no
+            // transcription target to escape to) instead of restarting in
+            // ~300 ms with a beep each time. A long silent cycle is healthy
+            // idle listening, so it neither grows nor clears the streak and
+            // restarts after a flat 1 s.
+            boolean rapid = elapsed < 2000L;
+            if (rapid) {
+              nativeRapidEmptyErrors++;
+              stopNativeRecognizer();
+              String configuredLang = prefs.getString("language", "bn-IN");
+              nativeSpeechLang = OmniRouteEngine.nextNativeSpeechLanguage(nativeSpeechLang, configuredLang, 12);
+              if (nativeRapidEmptyErrors >= 2 && resolveTranscriptionTarget() != null) {
+                startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
+                return;
+              }
             }
-            nativeRapidEmptyErrors++;
-            stopNativeRecognizer();
-            String configuredLang = prefs.getString("language", "bn-IN");
-            nativeSpeechLang = OmniRouteEngine.nextNativeSpeechLanguage(nativeSpeechLang, configuredLang, 12);
-            if (nativeRapidEmptyErrors >= 2 && resolveTranscriptionTarget() != null) {
-              startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
-              return;
-            }
-            scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, 650L);
+            scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true,
+              rapid ? nativeRestartDelayMs(nativeRapidEmptyErrors) : 1000L);
             return;
           }
           stopNativeRecognizer();
@@ -3294,18 +3408,25 @@ public class MainActivity extends Activity {
             startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
             return;
           }
-          long backoffMs = (err == 12 || err == 13) ? 480L : Math.min(2400L, 650L * nativeRecErrors);
-          scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, backoffMs);
+          scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, nativeRestartDelayMs(nativeRecErrors));
         }
         @Override public void onResults(Bundle results) {
-          nativeRecErrors = 0;
-          nativeRapidEmptyErrors = 0;
+          BeepMuter.unmuteLater(600);
           if (livePaused || !nativeLiveActive || liveGeneration.get() != liveRecognizerGen || !liveRecognizerId.equals(currentLiveId)) return;
           String text = bestSpeechResult(results);
           if (text.isEmpty()) {
-            scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true, 260L);
+            long elapsed = android.os.SystemClock.elapsedRealtime() - nativeListenStartedAt;
+            if (elapsed < 2000L) nativeRapidEmptyErrors++;
+            if (elapsed < 2000L && nativeRapidEmptyErrors >= 2 && resolveTranscriptionTarget() != null) {
+              startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
+              return;
+            }
+            scheduleNativeListen(liveRecognizerId, liveRecognizerGen, true,
+              elapsed < 2000L ? nativeRestartDelayMs(nativeRapidEmptyErrors) : 1000L);
             return;
           }
+          nativeRecErrors = 0;
+          nativeRapidEmptyErrors = 0;
           stopNativeRecognizer();
           nativeListeningUiSynced = false;
           String cleanVoice = text.trim().replaceAll("[.!?।]+$", "").trim();
@@ -3332,14 +3453,16 @@ public class MainActivity extends Activity {
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try {
       nativeListenStartedAt = android.os.SystemClock.elapsedRealtime();
+      BeepMuter.mute(this); // silence the start "ding", as WakeWordService does
       liveRecognizer.startListening(intent);
     } catch (RuntimeException e) {
+      BeepMuter.unmuteLater(600);
       stopNativeRecognizer();
       nativeRecErrors++;
       if (nativeRecErrors >= 2 && resolveTranscriptionTarget() != null) {
         startContinuousVadListening(id, mine);
       } else {
-        scheduleNativeListen(id, mine, true, Math.min(2400L, 650L * nativeRecErrors));
+        scheduleNativeListen(id, mine, true, nativeRestartDelayMs(nativeRecErrors));
       }
     }
   }

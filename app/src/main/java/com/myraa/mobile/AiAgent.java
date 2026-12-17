@@ -202,10 +202,26 @@ final class AiAgent {
       model = (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, savedOrModel))
         ? GeminiAccess.pickSmartOpenRouterModel(task.prompt, JarvisPrefs.openrouterDiscoveredModels(app), coding, math, image != null)
         : savedOrModel;
+    } else if (GeminiAccess.PROVIDER_OPENAI.equals(activeSlot) && !secondaryKey.isEmpty()
+        && GeminiAccess.PROVIDER_OPENAI.equals(GeminiAccess.detectProvider(secondaryKey, "", customEndpoint))
+        && !GeminiAccess.PROVIDER_OPENAI.equals(GeminiAccess.detectProvider(primaryKey, "", customEndpoint))) {
+      // OpenAI key saved alongside a Gemini primary lives in the secondary
+      // field; the openai slot routes to it, not to the Gemini key.
+      key = secondaryKey;
+      provider = GeminiAccess.PROVIDER_OPENAI;
+      activeSlotEmit = GeminiAccess.PROVIDER_OPENAI;
+      autoSwitchUsed = JarvisPrefs.geminiAutoSwitch(app);
+      String savedSecModel = JarvisPrefs.dualBrainModel(app);
+      model = GeminiAccess.isProviderModelMatch(provider, savedSecModel)
+        ? savedSecModel
+        : GeminiAccess.pickBestOpenAiModel(provider, "", JarvisPrefs.geminiDiscoveredModels(app));
     } else if ((GeminiAccess.PROVIDER_GITHUB.equals(activeSlot) || (primaryKey.isEmpty() && openRouterKey.isEmpty())) && !secondaryKey.isEmpty()) {
       key = secondaryKey;
-      activeSlotEmit = GeminiAccess.PROVIDER_GITHUB;
       provider = GeminiAccess.detectProvider(key, "", customEndpoint);
+      // A non-GitHub key saved in the GitHub field (e.g. OpenAI) is that
+      // provider, not GitHub: label and route it as itself.
+      activeSlotEmit = GeminiAccess.PROVIDER_GITHUB.equals(provider)
+        ? GeminiAccess.PROVIDER_GITHUB : provider;
       if (GeminiAccess.PROVIDER_GROQ.equals(provider)) {
         autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app) || JarvisPrefs.geminiAutoSwitch(app);
         String savedSecModel = JarvisPrefs.dualBrainModel(app);
@@ -229,7 +245,7 @@ final class AiAgent {
         autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app);
         String savedSecModel = JarvisPrefs.dualBrainModel(app);
         model = (autoSwitchUsed || !GeminiAccess.isProviderModelMatch(provider, savedSecModel))
-          ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
+          ? GeminiAccess.pickSmartGithubModel(task.prompt, JarvisPrefs.githubDiscoveredModels(app), coding, math, image != null, false)
           : savedSecModel;
       }
     } else if (primaryKey.isEmpty() && !openRouterKey.isEmpty()) {
@@ -242,14 +258,22 @@ final class AiAgent {
         ? GeminiAccess.pickSmartOpenRouterModel(task.prompt, JarvisPrefs.openrouterDiscoveredModels(app), coding, math, image != null)
         : savedOrModel;
     } else {
+      // Primary (Slot 1) credential. This covers the explicit OpenAI slot as
+      // well as Gemini/Groq/Grok/DeepSeek/Mistral/Custom primary keys: the
+      // provider is whatever the saved key actually is, never assumed Gemini.
       key = primaryKey;
-      activeSlotEmit = GeminiAccess.PROVIDER_GEMINI;
       model = prefs.getString("model", GeminiAccess.DEFAULT_GEMINI_MODEL).trim();
       if ("gemini-3.5-flash".equalsIgnoreCase(model)) {
         model = GeminiAccess.DEFAULT_GEMINI_MODEL;
         prefs.edit().putString("model", model).apply();
       }
       provider = GeminiAccess.detectProvider(key, model, customEndpoint);
+      activeSlotEmit = GeminiAccess.PROVIDER_OPENAI.equals(activeSlot)
+        ? GeminiAccess.PROVIDER_OPENAI
+        : (GeminiAccess.PROVIDER_OPENAI.equals(provider) ? GeminiAccess.PROVIDER_OPENAI
+          : GeminiAccess.PROVIDER_GITHUB.equals(provider) ? GeminiAccess.PROVIDER_GITHUB
+          : GeminiAccess.PROVIDER_OPENROUTER.equals(provider) ? GeminiAccess.PROVIDER_OPENROUTER
+          : GeminiAccess.PROVIDER_GEMINI);
       if (GeminiAccess.PROVIDER_GEMINI.equals(provider)) {
         autoSwitchUsed = JarvisPrefs.geminiAutoSwitch(app);
         if (autoSwitchUsed) {
@@ -272,11 +296,31 @@ final class AiAgent {
       } else if (GeminiAccess.PROVIDER_GITHUB.equals(provider)) {
         autoSwitchUsed = JarvisPrefs.githubAutoSwitch(app);
         model = autoSwitchUsed
-          ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
+          ? GeminiAccess.pickSmartGithubModel(task.prompt, JarvisPrefs.githubDiscoveredModels(app), coding, math, image != null, false)
           : JarvisPrefs.dualBrainModel(app);
+      } else if (GeminiAccess.PROVIDER_OPENAI.equals(provider)
+          || GeminiAccess.PROVIDER_GROK.equals(provider)
+          || GeminiAccess.PROVIDER_DEEPSEEK.equals(provider)
+          || GeminiAccess.PROVIDER_MISTRAL.equals(provider)) {
+        autoSwitchUsed = JarvisPrefs.geminiAutoSwitch(app);
+        // A GitHub-style id (openai/gpt-4o) saved while an OpenAI key is
+        // primary means that same model on OpenAI, not a route to the
+        // GitHub token.
+        if (GeminiAccess.PROVIDER_OPENAI.equals(provider) && model.contains("/")) {
+          String tail = GeminiAccess.stripPublisherPrefix(model);
+          if (GeminiAccess.isProviderModelMatch(provider, tail)) model = tail;
+        }
+        if (!GeminiAccess.isProviderModelMatch(provider, model)) {
+          model = GeminiAccess.pickBestOpenAiModel(provider, "", JarvisPrefs.geminiDiscoveredModels(app));
+        }
       }
       if (!GeminiAccess.isProviderModelMatch(provider, model)) {
-        OmniRouteEngine.RouteTarget cross = OmniRouteEngine.resolveTargetForModel(model, primaryKey, customEndpoint, openRouterKey, secondaryKey);
+        // Cross-routing to another provider's token is an AUTO-mode behaviour.
+        // With an explicit slot, stay on the chosen provider and pick a model
+        // it actually serves instead of silently switching providers.
+        OmniRouteEngine.RouteTarget cross = JarvisPrefs.SLOT_AUTO.equals(activeSlot)
+          ? OmniRouteEngine.resolveTargetForModel(model, primaryKey, customEndpoint, openRouterKey, secondaryKey)
+          : null;
         if (cross != null) {
           provider = cross.provider;
           key = cross.apiKey;
@@ -477,10 +521,21 @@ final class AiAgent {
     } catch (Exception primaryError) {
       if (primaryError instanceof InterruptedException) throw primaryError;
       int errStatus = (primaryError instanceof GeminiAccess.Failure) ? ((GeminiAccess.Failure) primaryError).status : 0;
-      boolean isHardAuthError = compactProvider && (errStatus == 401 || errStatus == 403);
-      if (!recovery && !liveAutoPlan.isEmpty()) {
+      boolean isHardAuthError = errStatus == 401 || errStatus == 403;
+      boolean parameterError = primaryError instanceof GeminiAccess.Failure
+        && GeminiAccess.isParameterError((GeminiAccess.Failure) primaryError);
+      Exception firstError = primaryError;
+      // Cross-provider failover is what AUTO means. With an explicit slot the
+      // chosen provider's error is surfaced instead of silently answering
+      // from a different provider (the "switched back to Gemini" symptom).
+      // Cap AUTO at 3 alternate targets so one failure cannot cascade
+      // through every configured model.
+      if (!recovery && !parameterError && JarvisPrefs.SLOT_AUTO.equals(activeSlot) && !liveAutoPlan.isEmpty()) {
+        int altAttempts = 0;
         for (OmniRouteEngine.RouteTarget alt : liveAutoPlan) {
+          if (altAttempts >= 3) break;
           if (alt.provider.equals(provider) && alt.model.equalsIgnoreCase(model)) continue;
+          altAttempts++;
           if (isHardAuthError && alt.provider.equals(provider)) continue;
           try {
             listener.event(json("type", "model-active", "id", taskId, "slot", JarvisPrefs.SLOT_AUTO,
@@ -503,25 +558,28 @@ final class AiAgent {
           } catch (Exception ignored) { }
         }
       }
-      if (hasSecondaryBrain && (JarvisPrefs.dualBrainFailover(app) || compactProvider) && !isHardAuthError && !recovery) {
+      boolean explicitNonGeminiSlot = GeminiAccess.PROVIDER_GITHUB.equals(activeSlot)
+        || GeminiAccess.PROVIDER_OPENROUTER.equals(activeSlot)
+        || GeminiAccess.PROVIDER_OPENAI.equals(activeSlot);
+      boolean secondaryFailoverAllowed = JarvisPrefs.SLOT_AUTO.equals(activeSlot)
+        || (!explicitNonGeminiSlot && JarvisPrefs.dualBrainFailover(app));
+      if (hasSecondaryBrain && secondaryFailoverAllowed && !parameterError && !isHardAuthError && !recovery) {
         try {
           String ghModel = GeminiAccess.PROVIDER_GROQ.equals(provider)
             ? GeminiAccess.pickSmartGroqModel(task.prompt, JarvisPrefs.geminiDiscoveredModels(app), coding, math, image != null)
             : (JarvisPrefs.githubAutoSwitch(app)
-              ? GeminiAccess.pickSmartGithubModel(task.prompt, coding, math, image != null, false)
+              ? GeminiAccess.pickSmartGithubModel(task.prompt, JarvisPrefs.githubDiscoveredModels(app), coding, math, image != null, false)
               : JarvisPrefs.dualBrainModel(app));
           String fbProvider = GeminiAccess.PROVIDER_GROQ.equals(provider) ? GeminiAccess.PROVIDER_GROQ : GeminiAccess.PROVIDER_GITHUB;
           listener.event(json("type", "model-active", "id", taskId, "slot", activeSlotEmit,
             "provider", fbProvider, "model", ghModel,
             "label", GeminiAccess.shortModelLabel(fbProvider, ghModel), "auto", true));
-          if (!compactProvider) {
-            listener.event(json("type", "capability", "tools", true, "message", "Primary AI unavailable — auto-switched to Secondary Brain (" + GeminiAccess.shortModelLabel(fbProvider, ghModel) + ")."));
-          }
+          listener.event(json("type", "capability", "tools", true, "message", "Primary AI unavailable — auto-switched to Secondary Brain (" + GeminiAccess.shortModelLabel(fbProvider, ghModel) + ")."));
           String secAnswer = DualBrainRouter.callSecondaryBrain(
             app,
             DualBrainRouter.buildCompactChatSystemPrompt(instruction),
             effectivePrompt,
-            coding || writingOrCoding || math ? 2048 : 1536,
+            coding || writingOrCoding || math ? 2048 : 1024,
             connections,
             listener::connection
           );
@@ -530,10 +588,9 @@ final class AiAgent {
             return secAnswer.trim();
           }
         } catch (Exception secondaryErr) {
-          if (compactProvider && secondaryErr instanceof GeminiAccess.Failure) {
-            primaryError = secondaryErr;
-            errStatus = ((GeminiAccess.Failure) secondaryErr).status;
-          }
+          // Keep the first provider's error as the reported cause; a
+          // secondary failure must not mask why the chosen provider failed.
+          if (secondaryErr instanceof InterruptedException) throw (InterruptedException) secondaryErr;
         }
       }
       String netStatus = NetworkDiagnostics.status(app);
@@ -556,7 +613,7 @@ final class AiAgent {
         return authReply;
       }
       if (!"offline".equals(netStatus) && !recovery) {
-        String detail = safeMessage(primaryError);
+        String detail = GeminiAccess.shortModelLabel(provider, model) + ": " + safeMessage(firstError);
         String onlineErrReply = bn
           ? "এআই মডেলের সাথে সংযোগে সমস্যা হয়েছে (" + detail + ")। টোকেন বা মডেলটি Settings (⚙️)-এ একবার চেক করে আবার চেষ্টা করো।"
           : "Could not complete the AI request (" + detail + "). Check your active token or switch models in the top bar and try again.";
@@ -622,7 +679,7 @@ final class AiAgent {
           if (!fallbackUsed && !fallback.isEmpty() && !fallback.equalsIgnoreCase(model)) {
             fallbackUsed = true;
             nextModel = fallback;
-          } else if (geminiFbIdx < geminiCandidates.size()) {
+          } else if (geminiFbIdx < Math.min(3, geminiCandidates.size())) {
             nextModel = geminiCandidates.get(geminiFbIdx++);
           }
           if (!nextModel.isEmpty()) {
@@ -721,7 +778,12 @@ final class AiAgent {
       JSONArray history, AiTaskStore.Task task, String effectivePrompt, String image, boolean recovery, boolean writingOrCoding, boolean coding, boolean math) throws Exception {
     boolean isGroq = GeminiAccess.PROVIDER_GROQ.equals(provider);
     boolean isGithub = GeminiAccess.PROVIDER_GITHUB.equals(provider);
-    boolean compactBudget = isGroq || isGithub;
+    boolean freeOpenRouter = GeminiAccess.PROVIDER_OPENROUTER.equals(provider)
+      && OmniRouteEngine.isOpenRouterFreeModel(model);
+    // GitHub Models / Groq / OpenRouter-free have small per-request token
+    // budgets: a full system prompt + long history + large max_tokens makes
+    // task requests fail or crawl while a bare "hi" succeeds.
+    boolean compactBudget = isGroq || isGithub || freeOpenRouter;
     boolean compressionOn = JarvisPrefs.omniCompression(app);
     String systemTextForOpenAi = compactBudget ? DualBrainRouter.trimForGithubFreeTier(instruction, 3600) : instruction;
     if (compressionOn && systemTextForOpenAi.length() > 3600) {
@@ -732,8 +794,8 @@ final class AiAgent {
     String userTextForModel = compactBudget ? DualBrainRouter.trimForGithubFreeTier(effectivePrompt, 5000) : effectivePrompt;
     JSONArray messages = new JSONArray();
     messages.put(json("role", "system", "content", systemTextForOpenAi));
-    int openAiHistoryCap = compactBudget ? (voice ? 3 : 4) : (voice ? 6 : MAX_HISTORY);
-    int openAiCharCap = compactBudget ? 380 : (voice ? 380 : 1200);
+    int openAiHistoryCap = compactBudget ? (voice ? 2 : 3) : (voice ? 6 : MAX_HISTORY);
+    int openAiCharCap = compactBudget ? 320 : (voice ? 380 : 1200);
     for (int i = Math.max(0, history.length() - openAiHistoryCap); i < history.length(); i++) {
       JSONObject turn = history.optJSONObject(i);
       if (turn == null || task.id.equals(turn.optString("taskId"))) continue;
@@ -767,7 +829,7 @@ final class AiAgent {
     boolean imageStripped = image == null;
     int codeAuditRetries = 0;
     int openAiMaxTokens = compactBudget
-      ? (coding || writingOrCoding || math ? 2048 : (voice ? 768 : 1536))
+      ? (coding || writingOrCoding || math ? 2048 : (voice ? 512 : 1024))
       : (coding ? 8192 : ((writingOrCoding || math) ? 4096 : (voice ? 1024 : 2048)));
     for (int round = 0; round <= MAX_ROUNDS; round++) {
       check();
@@ -806,7 +868,7 @@ final class AiAgent {
           if ((compactBudget || OmniRouteEngine.isReasoningModel(model)) && !suppressFunctions && (code == 400 || code == 413 || code == 422 || code >= 500)) {
             suppressFunctions = true;
             messages.put(0, json("role", "system", "content", DualBrainRouter.buildCompactChatSystemPrompt(instruction)));
-            openAiMaxTokens = Math.min(openAiMaxTokens, 1536);
+            openAiMaxTokens = Math.min(openAiMaxTokens, 1024);
             round--;
             continue;
           }
@@ -820,7 +882,7 @@ final class AiAgent {
             userMsgIndex = 1;
             if (compactBudget) {
               suppressFunctions = true;
-              openAiMaxTokens = Math.min(openAiMaxTokens, 1280);
+              openAiMaxTokens = Math.min(openAiMaxTokens, 1024);
             }
             round--;
             continue;
@@ -831,7 +893,8 @@ final class AiAgent {
             try {
               GeminiAccess.VerificationResult detected = new GeminiAccess(connections::open)
                 .verifyAndDetectModel(key, "", JarvisPrefs.omniEndpoint(app), listener::connection);
-              if (!detected.model.isEmpty() && !detected.model.equalsIgnoreCase(model)) {
+              if (!detected.model.isEmpty() && !detected.model.equalsIgnoreCase(model)
+                  && (detected.provider.equals(provider) || JarvisPrefs.SLOT_AUTO.equals(activeSlotEmit))) {
                 provider = detected.provider;
                 model = detected.model;
                 prefs.edit().putString("model", model).putString("provider", provider).apply();
@@ -843,8 +906,12 @@ final class AiAgent {
           // 6. Quota-aware OmniRoute Combo failover across healthy provider candidates on 400/402/404/413/422/429/5xx (plus OpenRouter credit 403).
           boolean creditBlocked = code == 402 || "INSUFFICIENT_CREDITS".equals(failure.code)
             || (GeminiAccess.PROVIDER_OPENROUTER.equals(provider) && code == 403);
+          // A 400 parameter error (e.g. max_tokens on o-series) repeats on
+          // every model; rotating only delays the real error. The fallback
+          // list itself is capped at 3 in providerFallbackCandidates.
+          boolean rotateOn400 = code == 400 && !GeminiAccess.isParameterError(failure);
           if (groqFallbackIdx < groqFallbacks.size()
-              && (code == 400 || code == 402 || creditBlocked || code == 404 || code == 413 || code == 422 || code == 429 || code >= 500)) {
+              && (rotateOn400 || code == 402 || creditBlocked || code == 404 || code == 413 || code == 422 || code == 429 || code >= 500)) {
             if (creditBlocked && GeminiAccess.PROVIDER_OPENROUTER.equals(provider)) {
               int freeIdx = -1;
               for (int fi = groqFallbackIdx; fi < groqFallbacks.size(); fi++) {
@@ -982,7 +1049,7 @@ final class AiAgent {
       return streamOpenAiAtEndpoint(provider, endpoint, false, key, model, messages, tools, useStream, highPrecision, maxTokens);
     }
     String[] endpoints = new String[] { GeminiAccess.GITHUB_PRIMARY_ENDPOINT, GeminiAccess.GITHUB_AZURE_ENDPOINT };
-    Exception lastErr = null;
+    Exception primaryErr = null;
     Round lastRound = null;
     for (String baseEndpoint : endpoints) {
       boolean azureEndpoint = GeminiAccess.GITHUB_AZURE_ENDPOINT.equals(baseEndpoint);
@@ -994,10 +1061,17 @@ final class AiAgent {
           return r;
         }
       } catch (Exception e) {
-        lastErr = e;
+        if (!azureEndpoint) {
+          primaryErr = e;
+          // Azure mirror only helps endpoint/model-availability failures
+          // (404/5xx). Token-level errors (401/403/429) and parameter
+          // errors repeat there and would mask the primary error.
+          int status = e instanceof GeminiAccess.Failure ? ((GeminiAccess.Failure) e).status : 0;
+          if (status != 404 && status < 500) break;
+        }
       }
     }
-    if (lastErr != null) throw lastErr;
+    if (primaryErr != null) throw primaryErr;
     return lastRound != null ? lastRound : new Round();
   }
 
@@ -1011,10 +1085,10 @@ final class AiAgent {
     JSONObject request = json(
       "model", model,
       "messages", messages,
-      "stream", useStream,
-      "max_tokens", effectiveMaxTokens
+      "stream", useStream
     );
-    if (!isReasoning) {
+    GeminiAccess.putTokenLimit(request, provider, model, effectiveMaxTokens);
+    if (!isReasoning && !GeminiAccess.requiresMaxCompletionTokens(provider, model)) {
       request.put("temperature", highPrecision ? 0.3 : 0.25);
     }
     if (!isReasoning && !(isGithub && isDeepSeek) && tools != null && tools.length() > 0) {

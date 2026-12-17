@@ -62,7 +62,7 @@ interface AppState {
     dualBrainMoa?: boolean; dualBrainFailover?: boolean;
     dualBrainModel?: string; openrouterModel?: string; mem0ProfileCount?: number;
     omniEndpoint?: string; omniCompression?: boolean; omniTokensSaved?: number;
-    activeSlot?: string; geminiAutoSwitch?: boolean; githubAutoSwitch?: boolean; openrouterAutoSwitch?: boolean;
+    activeSlot?: string; geminiAutoSwitch?: boolean; githubAutoSwitch?: boolean; openrouterAutoSwitch?: boolean; hasOpenAiToken?: boolean;
     geminiModels?: string[]; githubModels?: string[]; openrouterModels?: string[]; activeModelLabel?: string; effectiveProvider?: string;
   };
 }
@@ -484,7 +484,7 @@ app.innerHTML = `
       </div>
       <div class="volume-row">
         <button type="button" id="volume-down" class="volume-step" aria-label="Decrease voice volume">−</button>
-        <input id="voice-volume" class="volume-slider" type="range" min="0" max="250" step="5" value="165" aria-label="Voice volume">
+        <input id="voice-volume" class="volume-slider" type="range" min="0" max="250" step="5" value="140" aria-label="Voice volume">
         <button type="button" id="volume-up" class="volume-step" aria-label="Increase voice volume">+</button>
       </div>
       <p class="muted">Adjust how loudly Jarvis speaks (up to 250% boost with clean sound limiter).</p>
@@ -529,6 +529,7 @@ app.innerHTML = `
       <summary>Dual-Brain MoA &amp; GitHub Models <span id="dual-brain-pill" class="pill">Off</span></summary>
       <p class="muted">Connect a free GitHub Personal Access Token (PAT) as Brain #2 (GPT-4o / GPT-4.1 / Grok 3 / DeepSeek-R1). Both brains collaborate via Mixture-of-Agents (MoA) &amp; automatic failover, with offline local fallback. Tokens stay hardware-encrypted on-device.</p>
       <label>GitHub Models PAT (Brain #2)<input id="gh-token-input" type="password" autocomplete="off" placeholder="ghp_… or github_pat_… (leave blank to keep saved)"></label>
+      <p class="muted">Fine-grained PAT হলে: GitHub → Settings → Developer settings → Fine-grained tokens → Account permissions → <strong>Models: Read-only</strong> অবশ্যই চালু করো, নাহলে GitHub Models 403 দেবে। Classic PAT (ghp_…) হলে আলাদা Models permission লাগে না।</p>
       <label>Brain #2 Model (GitHub Models Catalog)<select id="dual-brain-model">
         <option value="openai/gpt-4o">ChatGPT · OpenAI GPT-4o</option>
         <option value="openai/gpt-4.1">ChatGPT · OpenAI GPT-4.1</option>
@@ -802,8 +803,10 @@ function detectKeyProvider(key: string, customEndpoint = ''): DetectedProvider |
   if (k.startsWith('ghp_') || k.startsWith('github_pat_') || k.startsWith('gho_')) return 'github';
   if (k.startsWith('AIza') || k.startsWith('AQ.')) return 'gemini';
   if (k.startsWith('sk-or-')) return 'openrouter';
-  if (customEndpoint.trim()) return 'custom';
+  // A known vendor prefix wins over a saved Custom OmniRoute URL, otherwise
+  // a stale custom endpoint hijacks every OpenAI key.
   if (k.startsWith('sk-proj-') || k.startsWith('sk-')) return 'openai';
+  if (customEndpoint.trim()) return 'custom';
   return null;
 }
 
@@ -936,11 +939,14 @@ function slotShortTag(prov: string): string {
   }
 }
 
-function normalizeSlotName(raw?: string): 'auto' | 'openrouter' | 'github' | 'gemini' {
+type AiSlot = 'auto' | 'openrouter' | 'github' | 'openai' | 'gemini';
+
+function normalizeSlotName(raw?: string): AiSlot {
   const s = (raw || 'gemini').toLowerCase();
   if (s === 'auto') return 'auto';
   if (s === 'openrouter') return 'openrouter';
   if (s === 'github') return 'github';
+  if (s === 'openai') return 'openai';
   return 'gemini';
 }
 
@@ -951,9 +957,11 @@ function syncModelFromState() {
     ? 'openrouter'
     : slot === 'github'
       ? 'github'
-      : slot === 'auto'
-        ? (state.pro?.effectiveProvider || slot1Prov).toLowerCase()
-        : slot1Prov;
+      : slot === 'openai'
+        ? 'openai'
+        : slot === 'auto'
+          ? (state.pro?.effectiveProvider || slot1Prov).toLowerCase()
+          : slot1Prov;
   const model = slot === 'openrouter'
     ? (state.pro?.openrouterModel || 'openrouter/free')
     : slot === 'github'
@@ -981,7 +989,7 @@ function hasAnyAiKey(): boolean {
   return !!(state.keyConfigured || state.pro?.hasGithubToken || state.pro?.hasOpenRouterToken);
 }
 
-function selectSlot(slot: 'auto' | 'gemini' | 'openrouter' | 'github', model: string, autoSwitch: boolean) {
+function selectSlot(slot: AiSlot, model: string, autoSwitch: boolean) {
   vibe(10);
   if (slot === 'auto' && !hasAnyAiKey() && bridge) {
     el<HTMLDialogElement>('model-picker-dialog').close();
@@ -1001,7 +1009,7 @@ function selectSlot(slot: 'auto' | 'gemini' | 'openrouter' | 'github', model: st
     openSettings();
     return;
   }
-  if (slot === 'gemini' && !state.keyConfigured && bridge) {
+  if ((slot === 'gemini' || slot === 'openai') && !state.keyConfigured && !state.pro?.hasGithubToken && bridge) {
     el<HTMLDialogElement>('model-picker-dialog').close();
     toast('Add your Primary AI API key in Settings → Connection to activate Slot 1.', 3000);
     openSettings();
@@ -1013,9 +1021,9 @@ function selectSlot(slot: 'auto' | 'gemini' | 'openrouter' | 'github', model: st
       const res = JSON.parse(bridge.selectAiSlot(slot, model, autoSwitch) || '{}');
       liveModelInfo = {
         slot,
-        provider: String(res.provider || (slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot1Prov)),
+        provider: String(res.provider || (slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot === 'openai' ? 'openai' : slot1Prov)),
         model: String(res.model || model || liveModelInfo.model),
-        label: String(res.label || shortModelLabel(slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot1Prov, model)),
+        label: String(res.label || shortModelLabel(slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot === 'openai' ? 'openai' : slot1Prov, model)),
         auto: autoSwitch || slot === 'auto',
       };
     } catch { /* fallback below */ }
@@ -1023,18 +1031,18 @@ function selectSlot(slot: 'auto' | 'gemini' | 'openrouter' | 'github', model: st
     state.pro = {
       ...(state.pro || {}),
       activeSlot: slot,
-      geminiAutoSwitch: slot === 'gemini' ? autoSwitch : state.pro?.geminiAutoSwitch,
+      geminiAutoSwitch: (slot === 'gemini' || slot === 'openai') ? autoSwitch : state.pro?.geminiAutoSwitch,
       openrouterAutoSwitch: slot === 'openrouter' ? autoSwitch : state.pro?.openrouterAutoSwitch,
       githubAutoSwitch: slot === 'github' ? autoSwitch : state.pro?.githubAutoSwitch,
       openrouterModel: slot === 'openrouter' && model ? model : state.pro?.openrouterModel,
       dualBrainModel: slot === 'github' && model ? model : state.pro?.dualBrainModel,
     };
-    if (slot === 'gemini' && model) state.model = model;
+    if ((slot === 'gemini' || slot === 'openai') && model) state.model = model;
     liveModelInfo = {
       slot,
-      provider: slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot1Prov,
+      provider: slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot === 'openai' ? 'openai' : slot1Prov,
       model: model || liveModelInfo.model,
-      label: shortModelLabel(slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot1Prov, model),
+      label: shortModelLabel(slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot === 'openai' ? 'openai' : slot1Prov, model),
       auto: autoSwitch || slot === 'auto',
     };
   }
@@ -1046,7 +1054,9 @@ function selectSlot(slot: 'auto' | 'gemini' | 'openrouter' | 'github', model: st
       ? 'OpenRouter Hub'
       : slot === 'github'
         ? 'GitHub Models'
-        : providerName(slot1Prov);
+        : slot === 'openai'
+          ? 'OpenAI'
+          : providerName(slot1Prov);
   toast(
     (autoSwitch || slot === 'auto')
       ? `${slotTitle} Auto-Switch ON · ${liveModelInfo.label}`
@@ -1076,7 +1086,9 @@ function renderModelUI() {
         ? 'HUB'
         : slot === 'github'
           ? 'GITHUB'
-          : slotShortTag(slot1Prov);
+          : slot === 'openai'
+            ? 'OPENAI'
+            : slotShortTag(slot1Prov);
   }
   if (nameEl) nameEl.textContent = displayName;
   const slotGlyph = slot === 'auto' ? '🌐' : slot === 'openrouter' ? '🧭' : slot === 'github' ? '⚡' : '✦';
@@ -1102,7 +1114,7 @@ function renderModelUI() {
     autoStatus.textContent = activeSavedSlot === 'auto' ? 'Live Active ✓' : (hasAnyAiKey() ? 'Ready' : 'Add 1 Key');
   }
   if (gemCard) {
-    gemCard.classList.toggle('slot-active', activeSavedSlot === 'gemini');
+    gemCard.classList.toggle('slot-active', activeSavedSlot === 'gemini' || activeSavedSlot === 'openai');
     const titleStrong = gemCard.querySelector('.slot-card-title') || gemCard.querySelector('.slot-head div strong');
     const titleKicker = gemCard.querySelector('.slot-card-kicker');
     if (titleStrong) {
@@ -1123,7 +1135,8 @@ function renderModelUI() {
   if (gemList) {
     gemList.replaceChildren();
     const gemAuto = state.pro?.geminiAutoSwitch !== false;
-    const isGemSlot = activeSavedSlot === 'gemini';
+    const isGemSlot = activeSavedSlot === 'gemini' || activeSavedSlot === 'openai';
+    const slot1Slot: AiSlot = slot1Prov === 'openai' ? 'openai' : 'gemini';
     const autoBtn = document.createElement('button');
     autoBtn.type = 'button';
     autoBtn.className = `slot-model-btn auto-opt${isGemSlot && gemAuto ? ' active' : ''}`;
@@ -1138,7 +1151,7 @@ function renderModelUI() {
     autoCheck.className = 'slot-opt-check';
     autoCheck.textContent = isGemSlot && gemAuto ? '✓' : 'Auto';
     autoBtn.append(autoWrap, autoCheck);
-    autoBtn.onclick = () => selectSlot('gemini', '', true);
+    autoBtn.onclick = () => selectSlot(slot1Slot, '', true);
     gemList.appendChild(autoBtn);
 
     const defaultSlot1Models = defaultSlot1ModelsFor(slot1Prov);
@@ -1162,7 +1175,7 @@ function renderModelUI() {
       check.className = 'slot-opt-check';
       check.textContent = selected ? '✓' : '';
       item.append(textWrap, check);
-      item.onclick = () => selectSlot('gemini', modelId, false);
+      item.onclick = () => selectSlot(slot1Slot, modelId, false);
       gemList.appendChild(item);
     }
     if (!state.keyConfigured) {
@@ -2620,6 +2633,7 @@ function toggleVoiceMic() {
   const slot1Prov = (state.provider || 'gemini').toLowerCase();
   const isNonGemini = activeSlot === 'github'
     || activeSlot === 'openrouter'
+    || activeSlot === 'openai'
     || (activeSlot === 'auto' ? effectiveProv !== 'gemini' : slot1Prov !== 'gemini')
     || (!state.keyConfigured && (!!state.pro?.hasGithubToken || !!state.pro?.hasOpenRouterToken));
   if (isNonGemini) {
@@ -3209,7 +3223,7 @@ function currentVoiceVolume(): number {
   if (!Number.isNaN(fromStorage) && localStorage.getItem(VOLUME_KEY) !== null) {
     return Math.max(0, Math.min(250, Math.round(fromStorage)));
   }
-  const fromState = typeof state.voiceVolume === 'number' ? state.voiceVolume : 165;
+  const fromState = typeof state.voiceVolume === 'number' ? state.voiceVolume : 140;
   return Math.max(0, Math.min(250, Math.round(fromState)));
 }
 
