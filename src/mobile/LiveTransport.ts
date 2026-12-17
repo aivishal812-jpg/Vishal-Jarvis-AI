@@ -20,6 +20,12 @@ export class MobileLiveTransport implements AudioSocket {
   private timeout: ReturnType<typeof setTimeout>;
   private receiveChain = Promise.resolve();
   private handedOffToNative = false;
+  /** Session-resumption handle from Gemini, so a reconnect continues the same conversation. */
+  private resumeHandle = '';
+  /** Optional setup fields (compression/resumption); dropped automatically if the server rejects them. */
+  private extras = true;
+  private goAwayPending = false;
+  private goAwayTimer: ReturnType<typeof setTimeout> | null = null;
   constructor(private bridge: MobileLiveBridge) {
     window.addEventListener('myraa:mobile-live', this.nativeEvent);
     window.addEventListener('myraa:native-handoff', this.onNativeHandoff);
@@ -34,6 +40,7 @@ export class MobileLiveTransport implements AudioSocket {
       return;
     }
     this.recoveries += 1;
+    this.clearGoAway();
     this.recovering = true;
     this.ready = false;
     this.dropSocket();
@@ -42,6 +49,24 @@ export class MobileLiveTransport implements AudioSocket {
     this.timeout = setTimeout(() => this.fail('Live voice timed out while reconnecting. Check your connection and Live model access.'), 35000);
     if (this.bridge.renewLive) this.bridge.renewLive(this.id);
     else this.fail('Live audio recovery is unavailable on this build.');
+  }
+  private clearGoAway() {
+    this.goAwayPending = false;
+    if (this.goAwayTimer) { clearTimeout(this.goAwayTimer); this.goAwayTimer = null; }
+  }
+  /** Server will close soon: reconnect after the current spoken turn, never mid-sentence. */
+  private scheduleGoAway(timeLeft: unknown) {
+    if (this.goAwayPending) return;
+    const seconds = parseFloat(String(timeLeft || '')) || 30;
+    this.goAwayPending = true;
+    this.goAwayTimer = setTimeout(() => { this.goAwayTimer = null; this.goAwayPending = false; this.recover(); },
+      Math.max(1000, Math.min(45000, (seconds - 5) * 1000)));
+  }
+  /** A failure before setupComplete: forget a stale resume handle first, then drop the optional fields. */
+  private relaxSetup() {
+    if (this.ready) return;
+    if (this.resumeHandle) this.resumeHandle = '';
+    else this.extras = false;
   }
   private dropSocket() {
     if (!this.socket) return;
@@ -90,11 +115,15 @@ export class MobileLiveTransport implements AudioSocket {
             startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
             endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
             prefixPaddingMs: 140,
-            silenceDurationMs: 850,
+            silenceDurationMs: 600,
           },
           activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
           turnCoverage: 'TURN_INCLUDES_ONLY_ACTIVITY',
         },
+        ...(this.extras ? {
+          contextWindowCompression: { slidingWindow: {} },
+          sessionResumption: this.resumeHandle ? { handle: this.resumeHandle } : {},
+        } : {}),
       } }));
       this.onopen?.({});
     };
@@ -129,18 +158,25 @@ export class MobileLiveTransport implements AudioSocket {
         for (const part of content?.modelTurn?.parts || []) {
           if (part.inlineData?.mimeType?.startsWith('audio/pcm') && part.inlineData.data) this.packet({ type: 'audio', audio: part.inlineData.data });
         }
-        if (content?.turnComplete) this.packet({ type: 'turnComplete' });
-        if (data.goAway) this.recover();
+        if (content?.turnComplete) {
+          this.packet({ type: 'turnComplete' });
+          if (this.goAwayPending) { this.clearGoAway(); this.recover(); return; }
+        }
+        const resumption = data.sessionResumptionUpdate;
+        if (resumption?.resumable && typeof resumption.newHandle === 'string' && resumption.newHandle) this.resumeHandle = resumption.newHandle;
+        if (data.goAway) this.scheduleGoAway(data.goAway.timeLeft);
       }).catch(() => this.fail('The Live audio connection returned an unreadable message. Reconnect to continue.'));
     };
     socket.onerror = () => {
       if (this.closed) return;
+      this.relaxSetup();
       if (this.ready || this.recovering) this.recover();
       else this.fail('The Live audio connection failed. Check your network and Gemini Live access.');
     };
     socket.onclose = event => {
       if (this.closed || this.readyState === 3) return;
       if (event.code === 1000 && !this.recovering) { this.packet({ type: 'status', status: 'session_closed' }); this.close(); return; }
+      this.relaxSetup();
       this.recover();
     };
   };
@@ -150,8 +186,11 @@ export class MobileLiveTransport implements AudioSocket {
       return;
     }
     const data = JSON.parse(raw);
-    if (data.audio) this.socket.send(JSON.stringify({ realtimeInput: { audio: { data: data.audio, mimeType: 'audio/pcm;rate=16000' } } }));
-    else if (data.type === 'video' && data.video) this.socket.send(JSON.stringify({ realtimeInput: { video: { data: String(data.video), mimeType: 'image/jpeg' } } }));
+    if (data.audio) {
+      // Real-time audio: if the network is behind, drop instead of building up seconds of lag.
+      if (this.socket.bufferedAmount > 48000) return;
+      this.socket.send(JSON.stringify({ realtimeInput: { audio: { data: data.audio, mimeType: 'audio/pcm;rate=16000' } } }));
+    } else if (data.type === 'video' && data.video) this.socket.send(JSON.stringify({ realtimeInput: { video: { data: String(data.video), mimeType: 'image/jpeg' } } }));
     // Live expects typed user turns as clientContent, not as realtimeInput.text.
     else if (data.type === 'text' && data.text) this.socket.send(JSON.stringify({
       clientContent: { turns: [{ role: 'user', parts: [{ text: String(data.text) }] }], turnComplete: true },
@@ -165,6 +204,7 @@ export class MobileLiveTransport implements AudioSocket {
   close() {
     if (this.readyState === 3) return;
     this.closed = true; this.readyState = 3; this.ready = false; this.recovering = false; clearTimeout(this.timeout);
+    this.clearGoAway();
     window.removeEventListener('myraa:mobile-live', this.nativeEvent);
     window.removeEventListener('myraa:native-handoff', this.onNativeHandoff);
     this.dropSocket();
