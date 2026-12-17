@@ -197,7 +197,11 @@ export class MobileLiveTransport implements AudioSocket {
     }));
     else if (data.type === 'toolResponse') {
       const call = this.toolCalls.get(data.id);
-      if (call && call.name === data.name) this.socket.send(JSON.stringify({ toolResponse: { functionResponses: [{ ...(call.id ? { id: call.id } : {}), name: call.name, response: data.output }] } }));
+      if (call && call.name === data.name) {
+        this.socket.send(JSON.stringify({ toolResponse: { functionResponses: [{ ...(call.id ? { id: call.id } : {}), name: call.name, response: data.output }] } }));
+        // Answered calls must not count toward the 128 cap, or a long call dies after enough actions.
+        this.toolCalls.delete(data.id);
+      }
     }
     // No desktop tools or unrestricted phone UI authority.
   }
