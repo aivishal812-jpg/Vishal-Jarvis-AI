@@ -366,6 +366,7 @@ export class MyraaAudioSession {
   private usingNativeCapture = false;
   private muted = false;
   private lastNativeAt = 0;
+  private nativeStalls = 0;
   private nativeWatchdog: ReturnType<typeof setInterval> | null = null;
   private browserEnhancer = new BrowserSpeechEnhancer();
 
@@ -459,6 +460,7 @@ export class MyraaAudioSession {
     const bytes = base64ToUint8Array(base64);
     if (!bytes.length) return;
     this.lastNativeAt = Date.now();
+    this.nativeStalls = 0;
     const floats = pcm16ToFloats(bytes);
     this.nativeSpeechHint = speechHint;
     // Respect the VAD decision. Previously every native frame was forwarded
@@ -501,6 +503,14 @@ export class MyraaAudioSession {
     this.connection?.stopNativeCapture?.();
   }
 
+  private async restartNativeCapture(): Promise<void> {
+    try { this.connection?.stopNativeCapture?.(); } catch { /* already stopped */ }
+    await new Promise(resolve => setTimeout(resolve, 150));
+    if (!this.isActivated || this.currentState === 'disconnected' || !this.usingNativeCapture) return;
+    try { await this.connection?.startNativeCapture?.(); } catch { /* watchdog will escalate */ }
+    this.lastNativeAt = Date.now();
+  }
+
   private startNativeWatchdog(): void {
     if (this.nativeWatchdog) clearInterval(this.nativeWatchdog);
     this.lastNativeAt = Date.now();
@@ -510,9 +520,17 @@ export class MyraaAudioSession {
         this.lastNativeAt = Date.now();
         return;
       }
-      if (Date.now() - this.lastNativeAt > 2500) {
-        this.ws?.recover?.();
+      // A hidden/throttled WebView delays frames without the mic being dead.
+      if (typeof document !== 'undefined' && document.hidden) {
         this.lastNativeAt = Date.now();
+        return;
+      }
+      if (Date.now() - this.lastNativeAt > 4500) {
+        this.lastNativeAt = Date.now();
+        this.nativeStalls += 1;
+        // First try a cheap microphone restart; only reconnect (losing the call) if that fails.
+        if (this.nativeStalls === 1) void this.restartNativeCapture();
+        else this.ws?.recover?.();
       }
     }, 800);
   }
