@@ -45,7 +45,7 @@ interface McpServerMeta {
 interface PermissionState { microphone: boolean; contacts: boolean; camera: boolean; notifications: boolean; overlay: boolean; phone?: boolean; sms?: boolean; accessibility?: boolean }
 interface Turn { role: string; text: string; at?: number }
 interface AppState {
-  history: Turn[]; model: string; provider?: string; liveModel?: string; quality: string; language: string;
+  history: Turn[]; model: string; liveModel?: string; quality: string; language: string;
   keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
   ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; wifiVault?: WifiNetworkMeta[]; mcpServers?: McpServerMeta[]; permissions?: PermissionState;
   textScale?: number; voiceVolume?: number; safeGraphics?: boolean; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
@@ -55,15 +55,10 @@ interface AppState {
     secureActions?: boolean; notificationAccess?: boolean; calendar?: boolean; homeCity?: string;
     fallbackModel?: string; reminders?: number; notes?: number; vaultCount?: number; imageAttached?: boolean;
     fileAttached?: { name: string; mime: string; sizeBytes?: number; sizeLabel: string; isPdf?: boolean } | null;
-    hasGithubToken?: boolean; hasGithubPat?: boolean; hasOpenRouterToken?: boolean;
     hasHfToken?: boolean; hasSketchfabToken?: boolean;
     hasMeshyKey?: boolean; hasTripoKey?: boolean; hasRodinKey?: boolean;
     hasStudio3dKey?: boolean; hasCesiumKey?: boolean; maxRefreshHz?: number;
-    dualBrainMoa?: boolean; dualBrainFailover?: boolean;
-    dualBrainModel?: string; openrouterModel?: string; mem0ProfileCount?: number;
-    omniEndpoint?: string; omniCompression?: boolean; omniTokensSaved?: number;
-    activeSlot?: string; geminiAutoSwitch?: boolean; githubAutoSwitch?: boolean; openrouterAutoSwitch?: boolean; hasOpenAiToken?: boolean;
-    geminiModels?: string[]; githubModels?: string[]; openrouterModels?: string[]; activeModelLabel?: string; effectiveProvider?: string;
+    mem0ProfileCount?: number; geminiModels?: string[]; activeModelLabel?: string;
   };
 }
 interface Bridge {
@@ -82,14 +77,14 @@ interface Bridge {
   saveMcpServer?(json: string): string; deleteMcpServer?(idOrName: string): void;
   discoverMcpTools?(idOrName: string): void; callMcpTool?(json: string): void;
   connectGitHubMcpPreset?(token: string): string;
-  saveDualBrainSettings?(json: string): string; verifyDualBrain?(): void; clearDualBrainTokens?(): void;
+  saveCloud3dSettings?(json: string): string; clearCloud3dKeys?(): void;
   querySemanticMemory?(query: string): string; fetchReal3dAsset?(prompt: string, engine: string): void;
   studio3dBridgeCall?(reqId: string, action: string, payloadJson: string): void;
   launchNativeArSceneViewer?(glbUrl: string, title: string): void;
   setProactiveMode?(enabled: boolean): void;
   requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; saveCanvasPng?(dataUrl: string, filename: string): void; saveCanvasVideo?(dataUrl: string, filename: string): void; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openCamera?(): void; pickFile?(): void; clearFile?(): void;
-  selectAiSlot?(slot: string, model: string, autoSwitch: boolean): string; refreshGeminiModels?(): void; syncAllLiveModels?(): void;
+  selectGeminiModel?(model: string): string; refreshGeminiModels?(): void;
   openExternalUrl?(url: string): void;
   openProSettings?(): void; takeLaunchAction?(): string;
 }
@@ -102,7 +97,7 @@ declare global {
 }
 
 const bridge = window.MyraaNative;
-const fallbackState: AppState = { history: [], model: 'gemini-2.5-flash', provider: 'gemini', quality: 'low', language: 'bn-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
+const fallbackState: AppState = { history: [], model: 'gemini-2.5-flash', quality: 'low', language: 'bn-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
 let state: AppState = bridge ? JSON.parse(bridge.getState()) : fallbackState;
 
 let orb: LiveCloudOrb | null = null;
@@ -124,31 +119,36 @@ let revealedWifi: RevealedWifi | null = null;
 let revealedWifiTimer: ReturnType<typeof setTimeout> | undefined;
 let activeLiveCodeJob: { jobId: string; title: string; stage: string; lines: number } | null = null;
 let chatOpen = false;
-let liveModelInfo: { slot: string; provider: string; model: string; label: string; auto: boolean } = {
-  slot: state.pro?.activeSlot || 'gemini',
-  provider: state.pro?.activeSlot === 'openrouter' ? 'openrouter' : state.pro?.activeSlot === 'github' ? 'github' : (state.provider || 'gemini'),
-  model: state.pro?.activeSlot === 'openrouter'
-    ? (state.pro?.openrouterModel || 'openrouter/free')
-    : state.pro?.activeSlot === 'github'
-      ? (state.pro?.dualBrainModel || 'openai/gpt-4o')
-      : (state.model || 'gemini-2.5-flash'),
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+
+function isGeminiModel(model?: string): boolean {
+  return (model || '').trim().toLowerCase().startsWith('gemini-');
+}
+
+/** Migration: a saved non-Gemini model name in UI state resets to the Gemini default. */
+function normalizeGeminiModel(model?: string): string {
+  const clean = (model || '').trim();
+  return isGeminiModel(clean) ? clean : DEFAULT_GEMINI_MODEL;
+}
+
+function isGeminiKeyInput(key: string): boolean {
+  const k = (key || '').trim();
+  return k.startsWith('AIza') || k.startsWith('AQ.');
+}
+
+state.model = normalizeGeminiModel(state.model);
+let liveModelInfo: { model: string; label: string } = {
+  model: state.model,
   label: state.pro?.activeModelLabel || 'Gemini 2.5 Flash',
-  auto: state.pro?.activeSlot === 'auto'
-    ? true
-    : state.pro?.activeSlot === 'openrouter'
-      ? (state.pro?.openrouterAutoSwitch !== false)
-      : state.pro?.activeSlot === 'github'
-        ? (state.pro?.githubAutoSwitch !== false)
-        : (state.pro?.geminiAutoSwitch !== false),
 };
 let streamingText = '';
 let streamingUserPrompt = '';
 let streamingModelLabel = '';
-let streamingSlot = liveModelInfo.slot;
 let stagedImageThumb: string | null = null;
 let stagedImageFlag = state.pro?.imageAttached === true;
 let stagedFile: { name: string; mime: string; sizeBytes?: number; sizeLabel: string; isPdf?: boolean } | null = state.pro?.fileAttached || null;
-const turnModelBadges = new Map<number, { label: string; slot: string }>();
+const turnModelBadges = new Map<number, { label: string }>();
 
 const actionRequests = new Map<string, { resolve: (result: any) => void; timer: ReturnType<typeof setTimeout> }>();
 
@@ -258,9 +258,9 @@ app.innerHTML = `
 
   <button id="menu-toggle" class="menu-trigger" aria-label="Menu" aria-expanded="false">${MENU_ICON}</button>
 
-  <button id="model-switcher-btn" class="model-switcher-pill" aria-label="Switch active AI model" aria-haspopup="dialog">
+  <button id="model-switcher-btn" class="model-switcher-pill" aria-label="Select Gemini model" aria-haspopup="dialog">
     <span id="model-live-dot" class="model-live-dot" aria-hidden="true"></span>
-    <span id="model-slot-tag" class="model-slot-tag">GEMINI</span>
+    <span id="model-tag" class="model-slot-tag">GEMINI</span>
     <span id="model-active-name" class="model-active-name">Gemini 2.5 Flash</span>
     <span class="model-chevron" aria-hidden="true">${CHEVRON_ICON}</span>
   </button>
@@ -368,7 +368,7 @@ app.innerHTML = `
   <section id="chat-sheet" class="chat-sheet" aria-label="Live AI conversation" aria-hidden="true">
     <header class="chat-sheet-head">
       <div class="chat-sheet-title-wrap">
-        <span id="chat-sheet-slot-dot" class="model-live-dot" aria-hidden="true"></span>
+        <span id="chat-sheet-dot" class="model-live-dot" aria-hidden="true"></span>
         <span id="chat-sheet-model" class="chat-sheet-model">Gemini 2.5 Flash</span>
       </div>
       <div class="chat-sheet-actions">
@@ -391,74 +391,26 @@ app.innerHTML = `
 
   <div id="notice" class="toast" role="status" aria-live="polite"></div>
 
-  <dialog id="model-picker-dialog" aria-label="Select AI Model and Slot">
+  <dialog id="model-picker-dialog" aria-label="Select Gemini model">
     <div class="sheet-handle" aria-hidden="true"></div>
     <form method="dialog" class="dialog-heading">
-      <h2>AI Model Switcher</h2>
+      <h2>Gemini Model</h2>
       <button aria-label="Close model picker" value="close">${ICONS.close}</button>
     </form>
-    <p class="muted">Select any live model directly or enable <strong>Auto · Live Server Best</strong> so Jarvis automatically switches to whichever server is running fast &amp; healthy.</p>
+    <p class="muted">Jarvis চলে আপনার নিজের <strong>Gemini API key</strong> দিয়ে। এখানে Gemini মডেল বেছে নিন।</p>
 
-    <section class="slot-card slot-auto-card" id="slot-card-auto" data-slot="auto">
+    <section class="slot-card slot-active" id="gemini-card">
       <div class="slot-card-head">
         <div>
-          <div class="slot-card-kicker">LIVE AUTO-FAILOVER ROUTER</div>
-          <h3 class="slot-card-title">🌐 Auto · Live Server Best</h3>
-        </div>
-        <div class="slot-card-right">
-          <span id="slot-auto-status" class="pill">Ready</span>
-          <button type="button" id="slot-live-sync" class="slot-sync-btn" aria-label="Check live server models across all keys">↻ Check Live</button>
-        </div>
-      </div>
-      <div id="slot-auto-list" class="slot-model-list">
-        <button type="button" id="slot-auto-btn" class="slot-model-btn auto-opt">
-          <div class="slot-opt-text">
-            <strong>🌐 Auto-Select Live Running Server Model</strong>
-            <small>Automatically routes &amp; switches across whichever live server (Gemini, OpenRouter Free/Claude/Grok, DeepSeek, GitHub) is running best</small>
-          </div>
-          <span id="slot-auto-check" class="slot-opt-check">Auto</span>
-        </button>
-      </div>
-    </section>
-
-    <section class="slot-card" id="slot-card-gemini" data-slot="gemini">
-      <div class="slot-card-head">
-        <div>
-          <div class="slot-card-kicker">SLOT 1 · PRIMARY GATEWAY</div>
+          <div class="slot-card-kicker">GOOGLE GEMINI</div>
           <h3 class="slot-card-title">✦ Google Gemini</h3>
         </div>
         <div class="slot-card-right">
-          <span id="slot-gemini-status" class="pill">Key Needed</span>
-          <button type="button" id="slot-gemini-refresh" class="slot-sync-btn" aria-label="Sync models from primary API key">↻ Sync</button>
+          <span id="gemini-status" class="pill">Key Needed</span>
+          <button type="button" id="gemini-refresh" class="slot-sync-btn" aria-label="Sync Gemini models from your API key">↻ Sync</button>
         </div>
       </div>
-      <div id="slot-gemini-list" class="slot-model-list"></div>
-    </section>
-
-    <section class="slot-card" id="slot-card-openrouter" data-slot="openrouter">
-      <div class="slot-card-head">
-        <div>
-          <div class="slot-card-kicker">SLOT 2 · 1-KEY ALL-MODELS HUB (CLAUDE, SONNET, GROK, DEEPSEEK)</div>
-          <h3 class="slot-card-title">🧭 OpenRouter · All Models</h3>
-        </div>
-        <div class="slot-card-right">
-          <span id="slot-openrouter-status" class="pill">Add Key</span>
-        </div>
-      </div>
-      <div id="slot-openrouter-list" class="slot-model-list"></div>
-    </section>
-
-    <section class="slot-card" id="slot-card-github" data-slot="github">
-      <div class="slot-card-head">
-        <div>
-          <div class="slot-card-kicker">SLOT 3 · 1 FREE GITHUB TOKEN → GPT-4.1, GROK 3 &amp; DEEPSEEK</div>
-          <h3 class="slot-card-title">⚡ GitHub Models · Free Multi-Model</h3>
-        </div>
-        <div class="slot-card-right">
-          <span id="slot-github-status" class="pill">PAT Needed</span>
-        </div>
-      </div>
-      <div id="slot-github-list" class="slot-model-list"></div>
+      <div id="gemini-model-list" class="slot-model-list"></div>
     </section>
   </dialog>
 
@@ -490,24 +442,18 @@ app.innerHTML = `
       <p class="muted">Adjust how loudly Jarvis speaks (up to 250% boost with clean sound limiter).</p>
     </details>
     <details open>
-      <summary>Connection &amp; 1-Key All-Models Setup</summary>
-      <p class="muted"><strong>আলাদা আলাদা ৫টা API Key লাগবে না!</strong> মাত্র <strong>১টি Free Key</strong> (OpenRouter <code>sk-or-…</code> বা GitHub Token <code>ghp_…</code>) দিলেই Claude Sonnet 4, Grok 3, DeepSeek R1/V3 ও GPT-4.1 সরাসরি সুইচ করে চালাতে পারবেন।</p>
-      <label>Primary AI Key (Gemini AIza… / Groq gsk_… / Grok xai-… / OpenAI / DeepSeek)<input id="key" type="password" autocomplete="off" placeholder="AIza…, gsk_…, xai-…, sk-… (leave blank to keep saved)"></label>
-      <label>OpenRouter All-Models Key (optional 1-Key Hub · Claude, Grok, DeepSeek, Free Auto)<input id="openrouter-key" type="password" autocomplete="off" placeholder="sk-or-v1-… (1 key unlocks Claude Sonnet, Grok 3, DeepSeek &amp; Free Auto)"></label>
+      <summary>Connection · Gemini API Key</summary>
+      <p class="muted">Jarvis শুধু আপনার নিজের <strong>Gemini API key</strong> দিয়ে চলে (Google AI Studio থেকে ফ্রি)। Key আপনার ফোনেই হার্ডওয়্যার-এনক্রিপ্টেড থাকে।</p>
+      <label>Gemini API Key<input id="key" type="password" autocomplete="off" placeholder="AIza… / AQ.… (leave blank to keep saved)"></label>
       <p id="key-state" class="muted"></p>
       <div class="key-guide-box">
-        <div class="key-guide-title">কোথা থেকে ফ্রি API Key নেবেন? (1-Tap Official Links)</div>
-        <p class="muted" style="margin:0">যে কোনো ১টি ফ্রি অ্যাকাউন্ট থেকে Key নিয়ে উপরে বসান—সব কী আপনার ফোনেই হার্ডওয়্যার-এনক্রিপ্টেড থাকবে:</p>
+        <div class="key-guide-title">কোথা থেকে ফ্রি Gemini API Key নেবেন?</div>
+        <p class="muted" style="margin:0">Google AI Studio থেকে ফ্রি Key নিয়ে উপরে বসান:</p>
         <div class="key-guide-grid">
-          <button type="button" class="key-portal-btn" data-portal-url="https://openrouter.ai/keys"><strong>🧭 OpenRouter (1-Key Hub)</strong><small>১টি ফ্রি Key-তেই Claude Sonnet, Grok 3, DeepSeek ও Free Auto</small></button>
-          <button type="button" class="key-portal-btn" data-portal-url="https://github.com/settings/tokens"><strong>⚡ GitHub Models Token</strong><small>ফ্রি GitHub PAT-এ GPT-4o, GPT-4.1, Grok 3 ও DeepSeek</small></button>
-          <button type="button" class="key-portal-btn" data-portal-url="https://aistudio.google.com/apikey"><strong>✦ Google AI Studio (Gemini)</strong><small>ফ্রি Gemini 2.5 Flash / Pro ও Live Voice Key</small></button>
-          <button type="button" class="key-portal-btn" data-portal-url="https://console.groq.com/keys"><strong>🚀 Groq Cloud (Fast Free)</strong><small>আল্ট্রা-ফাস্ট Llama 4, Llama 3.3 ও Qwen ফ্রি Key</small></button>
+          <button type="button" class="key-portal-btn" data-portal-url="https://aistudio.google.com/apikey"><strong>✦ Google AI Studio (Gemini)</strong><small>ফ্রি Gemini Flash / Pro ও Live Voice Key</small></button>
         </div>
       </div>
-      <label>Custom OmniRoute / OpenAI-Compatible HTTPS URL (optional)<input id="omni-endpoint" type="url" maxlength="320" autocomplete="off" placeholder="https://your-omniroute-gateway.com/v1 (leave blank for direct API)"></label>
-      <label class="check"><input id="omni-compression" type="checkbox" checked> Smart Token Compression (RTK · cuts bloat &amp; saves quota)</label>
-      <label>Active model (auto-detected)<input id="model" autocomplete="off" placeholder="Leave blank to auto-detect from API key"></label>
+      <label>Gemini model (auto-detected)<input id="model" autocomplete="off" placeholder="Leave blank to auto-detect from your Gemini key"></label>
       <label>Live voice model (Gemini Live)<input id="live-model" autocomplete="off" placeholder="gemini-3.1-flash-live-preview"></label>
       <label>Language<select id="language">
         <option value="bn-IN">বাংলা (পশ্চিমবঙ্গ) · Default</option>
@@ -526,19 +472,8 @@ app.innerHTML = `
     </details>
 
     <details>
-      <summary>Dual-Brain MoA &amp; GitHub Models <span id="dual-brain-pill" class="pill">Off</span></summary>
-      <p class="muted">Connect a free GitHub Personal Access Token (PAT) as Brain #2 (GPT-4o / GPT-4.1 / Grok 3 / DeepSeek-R1). Both brains collaborate via Mixture-of-Agents (MoA) &amp; automatic failover, with offline local fallback. Tokens stay hardware-encrypted on-device.</p>
-      <label>GitHub Models PAT (Brain #2)<input id="gh-token-input" type="password" autocomplete="off" placeholder="ghp_… or github_pat_… (leave blank to keep saved)"></label>
-      <p class="muted">Fine-grained PAT হলে: GitHub → Settings → Developer settings → Fine-grained tokens → Account permissions → <strong>Models: Read-only</strong> অবশ্যই চালু করো, নাহলে GitHub Models 403 দেবে। Classic PAT (ghp_…) হলে আলাদা Models permission লাগে না।</p>
-      <label>Brain #2 Model (GitHub Models Catalog)<select id="dual-brain-model">
-        <option value="openai/gpt-4o">ChatGPT · OpenAI GPT-4o</option>
-        <option value="openai/gpt-4.1">ChatGPT · OpenAI GPT-4.1</option>
-        <option value="xai/grok-3">xAI · Grok 3</option>
-        <option value="xai/grok-3-mini">xAI · Grok 3 Mini</option>
-        <option value="deepseek/DeepSeek-V3-0324">DeepSeek · DeepSeek-V3</option>
-        <option value="deepseek/DeepSeek-R1">DeepSeek · DeepSeek-R1 (Reasoning)</option>
-        <option value="openai/gpt-4o-mini">ChatGPT · OpenAI GPT-4o Mini (Fast)</option>
-      </select></label>
+      <summary>3D Cloud Studio Keys <span id="cloud3d-pill" class="pill">Optional</span></summary>
+      <p class="muted">Optional keys for cloud AI-to-3D generation. Sketchfab Search, PubChem 3D &amp; Showrooms work free without keys. Tokens stay hardware-encrypted on-device.</p>
       <label>Hugging Face Token (optional · TRELLIS / Hunyuan3D-2)<input id="hf-token-input" type="password" autocomplete="off" placeholder="hf_… (optional for cloud AI-to-3D)"></label>
       <label>Sketchfab API Token (optional · direct .GLB download; Search is Free)<input id="sketchfab-token-input" type="password" autocomplete="off" placeholder="Sketchfab token (optional)"></label>
       <label>Meshy AI Key (optional · 4K PBR Text-to-3D)<input id="meshy-key-input" type="password" autocomplete="off" placeholder="msy_… (optional)"></label>
@@ -546,14 +481,11 @@ app.innerHTML = `
       <label>Rodin / Hyper3D Key (optional)<input id="rodin-key-input" type="password" autocomplete="off" placeholder="Hyper3D Rodin key (optional)"></label>
       <label>3D AI Studio Key (optional · Hunyuan / Trellis Hub)<input id="studio3d-key-input" type="password" autocomplete="off" placeholder="3D AI Studio key (optional)"></label>
       <label>Cesium / Google 3D Tiles Key (optional)<input id="cesium-key-input" type="password" autocomplete="off" placeholder="Optional for Photorealistic 3D Earth Tiles"></label>
-      <label class="check"><input id="dual-brain-moa" type="checkbox" checked> Dual-Brain MoA (Brain #2 reviews &amp; upgrades games/code/reasoning)</label>
-      <label class="check"><input id="dual-brain-failover" type="checkbox" checked> Smart RouteLLM Failover (auto-switch to GitHub Models on quota/error)</label>
       <div class="button-row">
-        <button type="button" id="dual-brain-save" class="primary">Save Pipeline &amp; 3D Keys</button>
-        <button type="button" id="dual-brain-verify">Verify GitHub Brain</button>
-        <button type="button" id="dual-brain-clear" class="danger">Clear</button>
+        <button type="button" id="cloud3d-save" class="primary">Save 3D Keys</button>
+        <button type="button" id="cloud3d-clear" class="danger">Clear</button>
       </div>
-      <p id="dual-brain-status" class="muted" role="status" aria-live="polite"></p>
+      <p id="cloud3d-status" class="muted" role="status" aria-live="polite"></p>
     </details>
 
     <details>
@@ -752,35 +684,13 @@ function setDrawerOpen(open: boolean) {
   el('menu-toggle').setAttribute('aria-expanded', String(open));
 }
 
-function providerName(provider?: string, model?: string): string {
-  const p = (provider || '').toLowerCase();
-  if (p === 'openrouter') return 'OpenRouter';
-  if (p === 'openai') return 'OpenAI';
-  if (p === 'deepseek') return 'DeepSeek';
-  if (p === 'mistral') return 'Mistral AI';
-  if (p === 'custom') return 'OmniRoute Gateway';
-  if (p === 'grok') return 'xAI Grok';
-  if (p === 'groq') return 'Groq';
-  if (p === 'github') return 'GitHub Models';
-  if (p === 'gemini') return 'Google Gemini';
-  const m = (model || '').toLowerCase();
-  if (m.startsWith('anthropic/') || m.startsWith('google/') || m.startsWith('mistralai/') || m.startsWith('claude-')) return 'OpenRouter';
-  if (m.startsWith('grok')) return 'xAI Grok';
-  if (m === 'deepseek-chat' || m === 'deepseek-reasoner') return 'DeepSeek';
-  if (m.startsWith('mistral') || m.startsWith('codestral')) return 'Mistral AI';
-  if (m.startsWith('gpt-4') || m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4')) return 'OpenAI';
-  if (m.startsWith('openai/') || m.startsWith('deepseek/') || m.startsWith('microsoft/')) return 'GitHub Models';
-  if (m.startsWith('llama') || m.startsWith('meta-llama/') || m.startsWith('qwen') || m.startsWith('deepseek') || m.startsWith('mixtral') || m.startsWith('moonshotai/') || m.startsWith('gemma')) return 'Groq';
-  return 'Google Gemini';
-}
-
 function sanitizeKeyInput(raw: string): string {
   let s = (raw || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
   if (!s) return '';
   const eqIdx = s.indexOf('=');
   if (eqIdx > 0) {
     const lhs = s.slice(0, eqIdx).trim();
-    if (/^[A-Za-z0-9_.\s-]{2,40}$/.test(lhs) && /(key|token|pat|secret|groq|gemini|github|grok|xai|openrouter|openai|deepseek|mistral|api)/i.test(lhs)) {
+    if (/^[A-Za-z0-9_.\s-]{2,40}$/.test(lhs) && /(key|token|pat|secret|gemini|api)/i.test(lhs)) {
       s = s.slice(eqIdx + 1).trim();
     }
   }
@@ -793,381 +703,96 @@ function sanitizeKeyInput(raw: string): string {
   return s.replace(/\s+/g, '');
 }
 
-type DetectedProvider = 'grok' | 'groq' | 'github' | 'gemini' | 'openrouter' | 'openai' | 'deepseek' | 'mistral' | 'custom';
-
-function detectKeyProvider(key: string, customEndpoint = ''): DetectedProvider | null {
-  const k = sanitizeKeyInput(key);
-  if (!k) return null;
-  if (k.startsWith('xai-')) return 'grok';
-  if (k.startsWith('gsk_')) return 'groq';
-  if (k.startsWith('ghp_') || k.startsWith('github_pat_') || k.startsWith('gho_')) return 'github';
-  if (k.startsWith('AIza') || k.startsWith('AQ.')) return 'gemini';
-  if (k.startsWith('sk-or-')) return 'openrouter';
-  // A known vendor prefix wins over a saved Custom OmniRoute URL, otherwise
-  // a stale custom endpoint hijacks every OpenAI key.
-  if (k.startsWith('sk-proj-') || k.startsWith('sk-')) return 'openai';
-  if (customEndpoint.trim()) return 'custom';
-  return null;
+function shortModelLabel(model?: string): string {
+  const clean = normalizeGeminiModel(model);
+  return clean
+    .replace(/^gemini-/i, 'Gemini ')
+    .replace(/-preview.*$/i, ' Preview')
+    .replace(/-latest$/i, '')
+    .replace(/-/g, ' ')
+    .replace(/\b([a-z])/g, c => c.toUpperCase());
 }
 
-function isModelForProvider(provider: DetectedProvider, model: string): boolean {
-  const m = model.trim().toLowerCase();
-  if (!m) return false;
-  if (provider === 'gemini') return m.startsWith('gemini');
-  if (provider === 'grok') return m.startsWith('grok');
-  if (provider === 'openai') return !m.includes('/') && (m.startsWith('gpt-') || m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4'));
-  if (provider === 'deepseek') return m.startsWith('deepseek-') && !m.includes('/');
-  if (provider === 'mistral') return (m.startsWith('mistral') || m.startsWith('codestral') || m.startsWith('pixtral')) && !m.includes('/');
-  if (provider === 'openrouter' || provider === 'custom') return true;
-  if (provider === 'github') return m.includes('/');
-  return !m.startsWith('gemini') && !m.startsWith('grok');
-}
-
-const GITHUB_SELECTIVE_META: Array<{ id: string; title: string; subtitle: string; badge: string }> = [
-  { id: 'openai/gpt-4o', title: 'ChatGPT · GPT-4o', subtitle: 'Best all-round, vision & creative', badge: 'ChatGPT' },
-  { id: 'openai/gpt-4.1', title: 'ChatGPT · GPT-4.1', subtitle: 'Flagship coding & structured logic', badge: 'GPT-4.1' },
-  { id: 'xai/grok-3', title: 'xAI · Grok 3', subtitle: 'Sharp reasoning & bold analysis', badge: 'Grok 3' },
-  { id: 'xai/grok-3-mini', title: 'xAI · Grok 3 Mini', subtitle: 'Fast analytical Grok replies', badge: 'Grok Mini' },
-  { id: 'deepseek/DeepSeek-V3-0324', title: 'DeepSeek V3', subtitle: 'Fast coding, apps & Bengali/English', badge: 'DeepSeek' },
-  { id: 'deepseek/DeepSeek-R1', title: 'DeepSeek R1', subtitle: 'Step-by-step math & deep reasoning', badge: 'Reasoning' },
-  { id: 'openai/gpt-4o-mini', title: 'ChatGPT · GPT-4o Mini', subtitle: 'Ultra-fast everyday replies', badge: 'Fast' },
-];
-
-const OPENROUTER_HUB_META: Array<{ id: string; title: string; subtitle: string; badge: string }> = [
-  { id: 'openrouter/free', title: '🌐 OpenRouter Free Auto', subtitle: 'Zero-cost live router across active free models', badge: 'FREE $0' },
-  { id: 'anthropic/claude-sonnet-4', title: 'Claude Sonnet 4', subtitle: 'Latest Anthropic Sonnet for coding & writing', badge: 'Sonnet 4' },
-  { id: 'anthropic/claude-3.7-sonnet', title: 'Claude 3.7 Sonnet', subtitle: 'Hybrid deep thinking & architecture', badge: 'Sonnet 3.7' },
-  { id: 'anthropic/claude-3.5-haiku', title: 'Claude 3.5 Haiku', subtitle: 'Ultra-fast Anthropic Claude replies', badge: 'Haiku' },
-  { id: 'x-ai/grok-3', title: 'xAI · Grok 3', subtitle: 'Flagship xAI Grok via 1 OpenRouter key', badge: 'Grok 3' },
-  { id: 'x-ai/grok-3-mini', title: 'xAI · Grok 3 Mini', subtitle: 'Fast Grok reasoning', badge: 'Grok Mini' },
-  { id: 'deepseek/deepseek-chat-v3-0324:free', title: 'DeepSeek V3 Free', subtitle: 'Strong coding & Bengali at $0', badge: 'FREE' },
-  { id: 'deepseek/deepseek-r1:free', title: 'DeepSeek R1 Free', subtitle: 'Deep chain-of-thought reasoning at $0', badge: 'FREE' },
-  { id: 'openai/gpt-4.1', title: 'OpenAI · GPT-4.1', subtitle: 'Precision instructions & engineering', badge: 'GPT-4.1' },
-  { id: 'google/gemini-2.5-flash', title: 'Google · Gemini 2.5 Flash', subtitle: 'Fast multimodal generalist', badge: 'Gemini' },
-  { id: 'mistralai/mistral-large-2411', title: 'Mistral Large', subtitle: 'Strong multilingual & tool use', badge: 'Mistral' },
-];
-
-function shortModelLabel(slot?: string, model?: string): string {
-  const m = (model || '').trim();
-  const low = m.toLowerCase();
-  if (!m) {
-    if (slot === 'github') return 'GPT-4o';
-    if (slot === 'openrouter' || slot === 'custom') return 'OpenRouter Free';
-    if (slot === 'openai') return 'GPT-4.1';
-    if (slot === 'deepseek') return 'DeepSeek Chat';
-    if (slot === 'mistral') return 'Mistral Large';
-    if (slot === 'groq') return 'Llama 3.3 70B';
-    if (slot === 'grok') return 'Grok 3 Mini';
-    return 'Gemini 2.5 Flash';
-  }
-  if (low === 'openrouter/free') return 'OpenRouter Free';
-  if (low.includes('claude-sonnet-4') || low.includes('claude-4-sonnet')) return 'Claude Sonnet 4';
-  if (low.includes('claude-opus-4')) return 'Claude Opus 4';
-  if (low.includes('claude-3.7-sonnet') || low.includes('claude-3-7-sonnet')) return 'Claude 3.7 Sonnet';
-  if (low.includes('claude-3.5-sonnet') || low.includes('claude-3-5-sonnet')) return 'Claude 3.5 Sonnet';
-  if (low.includes('claude-3.5-haiku') || low.includes('claude-3-5-haiku') || low.includes('claude-haiku')) return 'Claude Haiku';
-  if (low === 'xai/grok-3' || low === 'x-ai/grok-3' || low === 'grok-3') return 'Grok 3';
-  if (low === 'xai/grok-3-mini' || low === 'x-ai/grok-3-mini' || low === 'grok-3-mini') return 'Grok 3 Mini';
-  if (low.includes('grok-2')) return 'Grok 2';
-  if (low === 'gpt-4.1' || low === 'openai/gpt-4.1') return 'GPT-4.1';
-  if (low === 'gpt-4.1-mini' || low === 'openai/gpt-4.1-mini') return 'GPT-4.1 Mini';
-  if (low === 'gpt-4o' || low === 'openai/gpt-4o') return 'GPT-4o';
-  if (low === 'gpt-4o-mini' || low === 'openai/gpt-4o-mini') return 'GPT-4o Mini';
-  if (low === 'o4-mini' || low === 'openai/o4-mini') return 'o4-mini';
-  if (low === 'o3-mini' || low === 'openai/o3-mini') return 'o3-mini';
-  if (low === 'deepseek-chat') return 'DeepSeek Chat';
-  if (low === 'deepseek-reasoner') return 'DeepSeek R1';
-  if (low.includes('deepseek-r1')) return low.endsWith(':free') ? 'DeepSeek R1 Free' : 'DeepSeek R1';
-  if (low.includes('deepseek-v3') || low.includes('deepseek-chat-v3')) return low.endsWith(':free') ? 'DeepSeek V3 Free' : 'DeepSeek V3';
-  if (low.includes('mistral-large')) return 'Mistral Large';
-  if (low.includes('codestral')) return 'Codestral';
-  if (low.includes('mistral-small')) return 'Mistral Small';
-  if (low.includes('llama-3.3-70b')) return 'Llama 3.3 70B';
-  if (low.includes('llama-4-scout')) return 'Llama 4 Scout';
-  if (low.includes('llama-4-maverick')) return 'Llama 4 Maverick';
-  if (low.includes('qwen3-32b') || low.includes('qwen-3-32b')) return 'Qwen 3 32B';
-  if (low.includes('gpt-oss-120b')) return 'GPT-OSS 120B';
-  if (low.includes('llama-3.1-8b')) return 'Llama 3.1 8B';
-  if (low.includes('/')) {
-    const tail = m.split('/').pop() || m;
-    return tail.endsWith(':free') ? `${tail.slice(0, -5)} Free` : tail;
-  }
-  if (low.startsWith('gemini-')) {
-    return m
-      .replace(/^gemini-/, 'Gemini ')
-      .replace(/-preview.*$/, ' Preview')
-      .replace(/-latest$/, '')
-      .replace(/-/g, ' ')
-      .replace(/\b([a-z])/g, c => c.toUpperCase());
-  }
-  return m;
-}
-
-function defaultSlot1ModelsFor(prov: string): string[] {
-  switch (prov) {
-    case 'openrouter':
-      return ['openrouter/free', 'anthropic/claude-sonnet-4', 'anthropic/claude-3.7-sonnet', 'x-ai/grok-3', 'deepseek/deepseek-chat-v3-0324:free', 'deepseek/deepseek-r1:free', 'openai/gpt-4.1'];
-    case 'custom':
-      return ['anthropic/claude-sonnet-4', 'gpt-4.1', 'deepseek-chat', 'gemini-2.5-flash', 'mistral-large-latest'];
-    case 'openai':
-      return ['gpt-4.1', 'gpt-4o', 'o4-mini', 'gpt-4.1-mini', 'gpt-4o-mini', 'o3-mini'];
-    case 'deepseek':
-      return ['deepseek-chat', 'deepseek-reasoner'];
-    case 'mistral':
-      return ['mistral-large-latest', 'codestral-latest', 'mistral-small-latest'];
-    case 'groq':
-      return ['llama-3.3-70b-versatile', 'meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'qwen/qwen3-32b', 'llama-3.1-8b-instant'];
-    case 'grok':
-      return ['grok-3-mini', 'grok-3', 'grok-2-latest'];
-    default:
-      return ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
-  }
-}
-
-function slotShortTag(prov: string): string {
-  switch (prov) {
-    case 'auto': return 'LIVE AUTO';
-    case 'openrouter': return 'HUB';
-    case 'openai': return 'OPENAI';
-    case 'deepseek': return 'DEEPSEEK';
-    case 'mistral': return 'MISTRAL';
-    case 'custom': return 'OMNI';
-    case 'groq': return 'GROQ';
-    case 'grok': return 'GROK';
-    case 'github': return 'GITHUB';
-    default: return 'GEMINI';
-  }
-}
-
-type AiSlot = 'auto' | 'openrouter' | 'github' | 'openai' | 'gemini';
-
-function normalizeSlotName(raw?: string): AiSlot {
-  const s = (raw || 'gemini').toLowerCase();
-  if (s === 'auto') return 'auto';
-  if (s === 'openrouter') return 'openrouter';
-  if (s === 'github') return 'github';
-  if (s === 'openai') return 'openai';
-  return 'gemini';
+function geminiModelOptions(): string[] {
+  const discovered = (state.pro?.geminiModels || []).filter(m => isGeminiModel(m));
+  const options = discovered.length > 0 ? [...discovered] : [...DEFAULT_GEMINI_MODELS];
+  const current = normalizeGeminiModel(state.model);
+  if (!options.includes(current)) options.unshift(current);
+  return options;
 }
 
 function syncModelFromState() {
-  const slot = normalizeSlotName(state.pro?.activeSlot);
-  const slot1Prov = (state.provider || 'gemini').toLowerCase();
-  const effectiveProv = slot === 'openrouter'
-    ? 'openrouter'
-    : slot === 'github'
-      ? 'github'
-      : slot === 'openai'
-        ? 'openai'
-        : slot === 'auto'
-          ? (state.pro?.effectiveProvider || slot1Prov).toLowerCase()
-          : slot1Prov;
-  const model = slot === 'openrouter'
-    ? (state.pro?.openrouterModel || 'openrouter/free')
-    : slot === 'github'
-      ? (state.pro?.dualBrainModel || 'openai/gpt-4o')
-      : (state.model || defaultSlot1ModelsFor(slot1Prov)[0]);
-  const auto = slot === 'auto'
-    ? true
-    : slot === 'openrouter'
-      ? state.pro?.openrouterAutoSwitch !== false
-      : slot === 'github'
-        ? state.pro?.githubAutoSwitch !== false
-        : state.pro?.geminiAutoSwitch !== false;
+  state.model = normalizeGeminiModel(state.model);
   if (!busy) {
     liveModelInfo = {
-      slot,
-      provider: effectiveProv,
-      model,
-      label: state.pro?.activeModelLabel || shortModelLabel(effectiveProv, model),
-      auto,
+      model: state.model,
+      label: state.pro?.activeModelLabel || shortModelLabel(state.model),
     };
   }
 }
 
-function hasAnyAiKey(): boolean {
-  return !!(state.keyConfigured || state.pro?.hasGithubToken || state.pro?.hasOpenRouterToken);
+function hasGeminiKey(): boolean {
+  return state.keyConfigured === true;
 }
 
-function selectSlot(slot: AiSlot, model: string, autoSwitch: boolean) {
+function selectGeminiModel(model: string) {
   vibe(10);
-  if (slot === 'auto' && !hasAnyAiKey() && bridge) {
+  const clean = normalizeGeminiModel(model);
+  if (!hasGeminiKey() && bridge) {
     el<HTMLDialogElement>('model-picker-dialog').close();
-    toast('প্রথমে Settings-এ যেকোনো ১টি Free Key (OpenRouter / GitHub / Gemini / Groq) যোগ করো।', 3200);
+    toast('Settings-এ আপনার Gemini API key যোগ করো। / Add your Gemini API key in Settings.', 3200);
     openSettings();
     return;
   }
-  if (slot === 'openrouter' && !state.pro?.hasOpenRouterToken && bridge) {
-    el<HTMLDialogElement>('model-picker-dialog').close();
-    toast('Settings → Connection-এ ১টি OpenRouter Key (sk-or-…) যোগ করলেই Claude, Grok ও DeepSeek চলবে।', 3200);
-    openSettings();
-    return;
-  }
-  if (slot === 'github' && !state.pro?.hasGithubToken && bridge) {
-    el<HTMLDialogElement>('model-picker-dialog').close();
-    toast('Add your GitHub PAT in Settings → Dual-Brain to activate GitHub Models.', 3000);
-    openSettings();
-    return;
-  }
-  if ((slot === 'gemini' || slot === 'openai') && !state.keyConfigured && !state.pro?.hasGithubToken && bridge) {
-    el<HTMLDialogElement>('model-picker-dialog').close();
-    toast('Add your Primary AI API key in Settings → Connection to activate Slot 1.', 3000);
-    openSettings();
-    return;
-  }
-  const slot1Prov = (state.provider || 'gemini').toLowerCase();
-  if (bridge?.selectAiSlot) {
+  if (bridge?.selectGeminiModel) {
     try {
-      const res = JSON.parse(bridge.selectAiSlot(slot, model, autoSwitch) || '{}');
-      liveModelInfo = {
-        slot,
-        provider: String(res.provider || (slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot === 'openai' ? 'openai' : slot1Prov)),
-        model: String(res.model || model || liveModelInfo.model),
-        label: String(res.label || shortModelLabel(slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot === 'openai' ? 'openai' : slot1Prov, model)),
-        auto: autoSwitch || slot === 'auto',
-      };
-    } catch { /* fallback below */ }
+      const res = JSON.parse(bridge.selectGeminiModel(clean) || '{}');
+      state.model = normalizeGeminiModel(String(res.model || clean));
+      liveModelInfo = { model: state.model, label: String(res.label || shortModelLabel(state.model)) };
+    } catch {
+      state.model = clean;
+      liveModelInfo = { model: clean, label: shortModelLabel(clean) };
+    }
   } else {
-    state.pro = {
-      ...(state.pro || {}),
-      activeSlot: slot,
-      geminiAutoSwitch: (slot === 'gemini' || slot === 'openai') ? autoSwitch : state.pro?.geminiAutoSwitch,
-      openrouterAutoSwitch: slot === 'openrouter' ? autoSwitch : state.pro?.openrouterAutoSwitch,
-      githubAutoSwitch: slot === 'github' ? autoSwitch : state.pro?.githubAutoSwitch,
-      openrouterModel: slot === 'openrouter' && model ? model : state.pro?.openrouterModel,
-      dualBrainModel: slot === 'github' && model ? model : state.pro?.dualBrainModel,
-    };
-    if ((slot === 'gemini' || slot === 'openai') && model) state.model = model;
-    liveModelInfo = {
-      slot,
-      provider: slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot === 'openai' ? 'openai' : slot1Prov,
-      model: model || liveModelInfo.model,
-      label: shortModelLabel(slot === 'openrouter' ? 'openrouter' : slot === 'github' ? 'github' : slot === 'openai' ? 'openai' : slot1Prov, model),
-      auto: autoSwitch || slot === 'auto',
-    };
+    state.model = clean;
+    liveModelInfo = { model: clean, label: shortModelLabel(clean) };
   }
   renderModelUI();
   el<HTMLDialogElement>('model-picker-dialog').close();
-  const slotTitle = slot === 'auto'
-    ? 'Live Server Auto'
-    : slot === 'openrouter'
-      ? 'OpenRouter Hub'
-      : slot === 'github'
-        ? 'GitHub Models'
-        : slot === 'openai'
-          ? 'OpenAI'
-          : providerName(slot1Prov);
-  toast(
-    (autoSwitch || slot === 'auto')
-      ? `${slotTitle} Auto-Switch ON · ${liveModelInfo.label}`
-      : `Active model: ${liveModelInfo.label}`,
-    2200
-  );
+  toast(`Active model: ${liveModelInfo.label}`, 2200);
 }
 
 function renderModelUI() {
-  const slot = normalizeSlotName(liveModelInfo.slot);
-  const slot1Prov = (state.provider || 'gemini').toLowerCase();
   const btn = document.getElementById('model-switcher-btn');
   const dot = document.getElementById('model-live-dot');
-  const sheetDot = document.getElementById('chat-sheet-slot-dot');
-  const slotTag = document.getElementById('model-slot-tag');
+  const sheetDot = document.getElementById('chat-sheet-dot');
+  const tag = document.getElementById('model-tag');
   const nameEl = document.getElementById('model-active-name');
   const sheetModel = document.getElementById('chat-sheet-model');
 
-  const displayName = (liveModelInfo.auto || slot === 'auto') ? `Auto · ${liveModelInfo.label}` : liveModelInfo.label;
-  if (btn) btn.dataset.slot = slot;
-  if (dot) { dot.dataset.slot = slot; dot.classList.toggle('pulsing', busy); }
-  if (sheetDot) { sheetDot.dataset.slot = slot; sheetDot.classList.toggle('pulsing', busy); }
-  if (slotTag) {
-    slotTag.textContent = slot === 'auto'
-      ? 'LIVE AUTO'
-      : slot === 'openrouter'
-        ? 'HUB'
-        : slot === 'github'
-          ? 'GITHUB'
-          : slot === 'openai'
-            ? 'OPENAI'
-            : slotShortTag(slot1Prov);
-  }
-  if (nameEl) nameEl.textContent = displayName;
-  const slotGlyph = slot === 'auto' ? '🌐' : slot === 'openrouter' ? '🧭' : slot === 'github' ? '⚡' : '✦';
-  if (sheetModel) sheetModel.textContent = `${slotGlyph} ${displayName}`;
+  if (btn) btn.dataset.slot = 'gemini';
+  if (dot) { dot.dataset.slot = 'gemini'; dot.classList.toggle('pulsing', busy); }
+  if (sheetDot) { sheetDot.dataset.slot = 'gemini'; sheetDot.classList.toggle('pulsing', busy); }
+  if (tag) tag.textContent = 'GEMINI';
+  if (nameEl) nameEl.textContent = liveModelInfo.label;
+  if (sheetModel) sheetModel.textContent = `✦ ${liveModelInfo.label}`;
 
-  const autoCard = document.getElementById('slot-card-auto');
-  const autoStatus = document.getElementById('slot-auto-status');
-  const autoHeroBtn = document.getElementById('slot-auto-btn');
-  const autoHeroCheck = document.getElementById('slot-auto-check');
-  const gemCard = document.getElementById('slot-card-gemini');
-  const orCard = document.getElementById('slot-card-openrouter');
-  const ghCard = document.getElementById('slot-card-github');
-  const gemStatus = document.getElementById('slot-gemini-status');
-  const orStatus = document.getElementById('slot-openrouter-status');
-  const ghStatus = document.getElementById('slot-github-status');
-  const activeSavedSlot = normalizeSlotName(state.pro?.activeSlot || slot);
-  const slot1Name = providerName(slot1Prov);
+  const status = document.getElementById('gemini-status');
+  if (status) status.textContent = hasGeminiKey() ? 'Connected ✓' : 'Add Key';
 
-  if (autoCard) autoCard.classList.toggle('slot-active', activeSavedSlot === 'auto');
-  if (autoHeroBtn) autoHeroBtn.classList.toggle('active', activeSavedSlot === 'auto');
-  if (autoHeroCheck) autoHeroCheck.textContent = activeSavedSlot === 'auto' ? '✓ Live' : 'Auto';
-  if (autoStatus) {
-    autoStatus.textContent = activeSavedSlot === 'auto' ? 'Live Active ✓' : (hasAnyAiKey() ? 'Ready' : 'Add 1 Key');
-  }
-  if (gemCard) {
-    gemCard.classList.toggle('slot-active', activeSavedSlot === 'gemini' || activeSavedSlot === 'openai');
-    const titleStrong = gemCard.querySelector('.slot-card-title') || gemCard.querySelector('.slot-head div strong');
-    const titleKicker = gemCard.querySelector('.slot-card-kicker');
-    if (titleStrong) {
-      titleStrong.textContent = `✦ ${slot1Name}`;
-    }
-    if (titleKicker) {
-      titleKicker.textContent = `SLOT 1 · ${slotShortTag(slot1Prov)} GATEWAY`;
-    }
-  }
-  if (orCard) orCard.classList.toggle('slot-active', activeSavedSlot === 'openrouter');
-  if (ghCard) ghCard.classList.toggle('slot-active', activeSavedSlot === 'github');
-  if (gemStatus) gemStatus.textContent = state.keyConfigured ? 'Connected ✓' : 'Add Key';
-  if (orStatus) orStatus.textContent = state.pro?.hasOpenRouterToken ? 'Connected ✓' : '1 Key Hub';
-  if (ghStatus) ghStatus.textContent = state.pro?.hasGithubToken ? 'Connected ✓' : 'Add PAT';
-
-  // Slot 1: Primary API Key dynamic models (Gemini, OpenRouter, OpenAI, DeepSeek, Mistral, Groq, Grok, Custom OmniRoute)
-  const gemList = document.getElementById('slot-gemini-list');
-  if (gemList) {
-    gemList.replaceChildren();
-    const gemAuto = state.pro?.geminiAutoSwitch !== false;
-    const isGemSlot = activeSavedSlot === 'gemini' || activeSavedSlot === 'openai';
-    const slot1Slot: AiSlot = slot1Prov === 'openai' ? 'openai' : 'gemini';
-    const autoBtn = document.createElement('button');
-    autoBtn.type = 'button';
-    autoBtn.className = `slot-model-btn auto-opt${isGemSlot && gemAuto ? ' active' : ''}`;
-    const autoWrap = document.createElement('div');
-    autoWrap.className = 'slot-opt-text';
-    const autoStrong = document.createElement('strong');
-    autoStrong.textContent = `✦ Auto-Switch (${slot1Name} Models)`;
-    const autoSmall = document.createElement('small');
-    autoSmall.textContent = `Automatically routes across your ${slot1Name} models with cooldown recovery`;
-    autoWrap.append(autoStrong, autoSmall);
-    const autoCheck = document.createElement('span');
-    autoCheck.className = 'slot-opt-check';
-    autoCheck.textContent = isGemSlot && gemAuto ? '✓' : 'Auto';
-    autoBtn.append(autoWrap, autoCheck);
-    autoBtn.onclick = () => selectSlot(slot1Slot, '', true);
-    gemList.appendChild(autoBtn);
-
-    const defaultSlot1Models = defaultSlot1ModelsFor(slot1Prov);
-    const discovered = (state.pro?.geminiModels && state.pro.geminiModels.length > 0)
-      ? state.pro.geminiModels
-      : defaultSlot1Models;
-    const currentGemModel = (state.model || defaultSlot1Models[0]).trim();
-    for (const modelId of discovered) {
-      const selected = isGemSlot && !gemAuto && currentGemModel === modelId;
+  const list = document.getElementById('gemini-model-list');
+  if (list) {
+    list.replaceChildren();
+    const current = normalizeGeminiModel(state.model);
+    for (const modelId of geminiModelOptions()) {
+      const selected = current === modelId;
       const item = document.createElement('button');
       item.type = 'button';
       item.className = `slot-model-btn${selected ? ' active' : ''}`;
       const textWrap = document.createElement('div');
       textWrap.className = 'slot-opt-text';
       const strong = document.createElement('strong');
-      strong.textContent = shortModelLabel(slot1Prov, modelId);
+      strong.textContent = shortModelLabel(modelId);
       const small = document.createElement('small');
       small.textContent = modelId;
       textWrap.append(strong, small);
@@ -1175,168 +800,16 @@ function renderModelUI() {
       check.className = 'slot-opt-check';
       check.textContent = selected ? '✓' : '';
       item.append(textWrap, check);
-      item.onclick = () => selectSlot(slot1Slot, modelId, false);
-      gemList.appendChild(item);
+      item.onclick = () => selectGeminiModel(modelId);
+      list.appendChild(item);
     }
-    if (!state.keyConfigured) {
+    if (!hasGeminiKey()) {
       const setupBtn = document.createElement('button');
       setupBtn.type = 'button';
       setupBtn.className = 'slot-setup-btn';
-      setupBtn.textContent = 'Add Primary Key (Gemini / Groq / Grok / OpenRouter) in Settings →';
+      setupBtn.textContent = 'Settings-এ Gemini API key যোগ করো →';
       setupBtn.onclick = () => { el<HTMLDialogElement>('model-picker-dialog').close(); openSettings(); };
-      gemList.appendChild(setupBtn);
-    }
-  }
-
-  // Slot 2: 1-Key OpenRouter All-Models Hub (Free Auto, Claude Sonnet 4/3.7/Haiku, Grok 3, DeepSeek, GPT-4.1)
-  const orList = document.getElementById('slot-openrouter-list');
-  if (orList) {
-    orList.replaceChildren();
-    const orAuto = state.pro?.openrouterAutoSwitch !== false;
-    const isOrSlot = activeSavedSlot === 'openrouter';
-    const orAutoBtn = document.createElement('button');
-    orAutoBtn.type = 'button';
-    orAutoBtn.className = `slot-model-btn auto-opt${isOrSlot && orAuto ? ' active' : ''}`;
-    const orAutoWrap = document.createElement('div');
-    orAutoWrap.className = 'slot-opt-text';
-    const orAutoStrong = document.createElement('strong');
-    orAutoStrong.textContent = '🧭 Auto-Switch (All OpenRouter Models)';
-    const orAutoSmall = document.createElement('small');
-    orAutoSmall.textContent = '1 key auto-switches between OpenRouter Free, Claude Sonnet, Grok 3 & DeepSeek';
-    orAutoWrap.append(orAutoStrong, orAutoSmall);
-    const orAutoCheck = document.createElement('span');
-    orAutoCheck.className = 'slot-opt-check';
-    orAutoCheck.textContent = isOrSlot && orAuto ? '✓' : 'Auto';
-    orAutoBtn.append(orAutoWrap, orAutoCheck);
-    orAutoBtn.onclick = () => selectSlot('openrouter', '', true);
-    orList.appendChild(orAutoBtn);
-
-    const currentOrModel = (state.pro?.openrouterModel || 'openrouter/free').trim();
-    const seenOr = new Set<string>();
-    for (const meta of OPENROUTER_HUB_META) {
-      seenOr.add(meta.id);
-      const selected = isOrSlot && !orAuto && currentOrModel === meta.id;
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = `slot-model-btn${selected ? ' active' : ''}`;
-      const textWrap = document.createElement('div');
-      textWrap.className = 'slot-opt-text';
-      const strong = document.createElement('strong');
-      strong.textContent = meta.title;
-      const small = document.createElement('small');
-      small.textContent = meta.subtitle;
-      textWrap.append(strong, small);
-      const check = document.createElement('span');
-      check.className = 'slot-opt-check';
-      check.textContent = selected ? '✓' : meta.badge;
-      item.append(textWrap, check);
-      item.onclick = () => selectSlot('openrouter', meta.id, false);
-      orList.appendChild(item);
-    }
-    for (const extraId of (state.pro?.openrouterModels || [])) {
-      if (!extraId || seenOr.has(extraId)) continue;
-      seenOr.add(extraId);
-      const selected = isOrSlot && !orAuto && currentOrModel === extraId;
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = `slot-model-btn${selected ? ' active' : ''}`;
-      const textWrap = document.createElement('div');
-      textWrap.className = 'slot-opt-text';
-      const strong = document.createElement('strong');
-      strong.textContent = shortModelLabel('openrouter', extraId);
-      const small = document.createElement('small');
-      small.textContent = extraId;
-      textWrap.append(strong, small);
-      const check = document.createElement('span');
-      check.className = 'slot-opt-check';
-      check.textContent = selected ? '✓' : '';
-      item.append(textWrap, check);
-      item.onclick = () => selectSlot('openrouter', extraId, false);
-      orList.appendChild(item);
-    }
-    if (!state.pro?.hasOpenRouterToken) {
-      const setupBtn = document.createElement('button');
-      setupBtn.type = 'button';
-      setupBtn.className = 'slot-setup-btn';
-      setupBtn.textContent = '1টি OpenRouter Key (sk-or-…) যোগ করুন → Claude, Grok, DeepSeek সব চলবে';
-      setupBtn.onclick = () => { el<HTMLDialogElement>('model-picker-dialog').close(); openSettings(); };
-      orList.appendChild(setupBtn);
-    }
-  }
-
-  // Slot 3: GitHub Models (GPT-4o, GPT-4.1, Grok 3, DeepSeek V3 & R1)
-  const ghList = document.getElementById('slot-github-list');
-  if (ghList) {
-    ghList.replaceChildren();
-    const ghAuto = state.pro?.githubAutoSwitch !== false;
-    const isGhSlot = activeSavedSlot === 'github';
-    const autoBtn = document.createElement('button');
-    autoBtn.type = 'button';
-    autoBtn.className = `slot-model-btn auto-opt${isGhSlot && ghAuto ? ' active' : ''}`;
-    const ghAutoWrap = document.createElement('div');
-    ghAutoWrap.className = 'slot-opt-text';
-    const ghAutoStrong = document.createElement('strong');
-    ghAutoStrong.textContent = '⚡ Auto-Switch (GPT-4.1, Grok 3 & DeepSeek)';
-    const ghAutoSmall = document.createElement('small');
-    ghAutoSmall.textContent = '1 free GitHub token auto-switches GPT-4o, GPT-4.1, Grok 3 & DeepSeek R1';
-    ghAutoWrap.append(ghAutoStrong, ghAutoSmall);
-    const ghAutoCheck = document.createElement('span');
-    ghAutoCheck.className = 'slot-opt-check';
-    ghAutoCheck.textContent = isGhSlot && ghAuto ? '✓' : 'Auto';
-    autoBtn.append(ghAutoWrap, ghAutoCheck);
-    autoBtn.onclick = () => selectSlot('github', '', true);
-    ghList.appendChild(autoBtn);
-
-    const currentGhModel = (state.pro?.dualBrainModel || 'openai/gpt-4o').trim();
-    const seenGh = new Set<string>();
-    for (const meta of GITHUB_SELECTIVE_META) {
-      seenGh.add(meta.id);
-      const selected = isGhSlot && !ghAuto && currentGhModel === meta.id;
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = `slot-model-btn${selected ? ' active' : ''}`;
-      const textWrap = document.createElement('div');
-      textWrap.className = 'slot-opt-text';
-      const strong = document.createElement('strong');
-      strong.textContent = meta.title;
-      const small = document.createElement('small');
-      small.textContent = meta.subtitle;
-      textWrap.append(strong, small);
-      const check = document.createElement('span');
-      check.className = 'slot-opt-check';
-      check.textContent = selected ? '✓' : meta.badge;
-      item.append(textWrap, check);
-      item.onclick = () => selectSlot('github', meta.id, false);
-      ghList.appendChild(item);
-    }
-    for (const extraGh of (state.pro?.githubModels || [])) {
-      if (!extraGh || seenGh.has(extraGh)) continue;
-      seenGh.add(extraGh);
-      const selected = isGhSlot && !ghAuto && currentGhModel === extraGh;
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = `slot-model-btn${selected ? ' active' : ''}`;
-      const textWrap = document.createElement('div');
-      textWrap.className = 'slot-opt-text';
-      const strong = document.createElement('strong');
-      strong.textContent = shortModelLabel('github', extraGh);
-      const small = document.createElement('small');
-      small.textContent = extraGh;
-      textWrap.append(strong, small);
-      const check = document.createElement('span');
-      check.className = 'slot-opt-check';
-      check.textContent = selected ? '✓' : '';
-      item.append(textWrap, check);
-      item.onclick = () => selectSlot('github', extraGh, false);
-      ghList.appendChild(item);
-    }
-    if (!state.pro?.hasGithubToken) {
-      const setupBtn = document.createElement('button');
-      setupBtn.type = 'button';
-      setupBtn.className = 'slot-setup-btn';
-      setupBtn.textContent = '1টি ফ্রি GitHub PAT যোগ করুন → GPT-4.1, Grok 3 ও DeepSeek';
-      setupBtn.onclick = () => { el<HTMLDialogElement>('model-picker-dialog').close(); openSettings(); };
-      ghList.appendChild(setupBtn);
+      list.appendChild(setupBtn);
     }
   }
 }
@@ -1441,7 +914,7 @@ function renderChatMessages(scrollToBottom = false) {
   if (!history.length && !busy) {
     const empty = document.createElement('div');
     empty.className = 'chat-empty';
-    empty.innerHTML = '<strong>Type, snap a photo, or attach any file</strong><small>Switch between Google Gemini (Slot 1) and GitHub ChatGPT/DeepSeek (Slot 2) from the top bar anytime.</small>';
+    empty.innerHTML = '<strong>Type, snap a photo, or attach any file</strong><small>Powered by your Gemini API key — pick a Gemini model from the top bar anytime.</small>';
     feed.appendChild(empty);
     return;
   }
@@ -1455,9 +928,8 @@ function renderChatMessages(scrollToBottom = false) {
       const badgeMeta = turnModelBadges.get(i);
       if (badgeMeta) {
         const badge = document.createElement('div');
-        badge.className = `chat-model-badge slot-${badgeMeta.slot}`;
-        const badgeGlyph = badgeMeta.slot === 'auto' ? '🌐' : badgeMeta.slot === 'openrouter' ? '🧭' : badgeMeta.slot === 'github' ? '⚡' : '✦';
-        badge.textContent = `${badgeGlyph} ${badgeMeta.label}`;
+        badge.className = 'chat-model-badge slot-gemini';
+        badge.textContent = `✦ ${badgeMeta.label}`;
         bubble.appendChild(badge);
       }
     }
@@ -1501,11 +973,9 @@ function renderChatMessages(scrollToBottom = false) {
     const mBubble = document.createElement('div');
     mBubble.className = 'chat-bubble model streaming';
     const activeBadge = document.createElement('div');
-    const slotNow = streamingSlot || liveModelInfo.slot;
     const labelNow = streamingModelLabel || liveModelInfo.label;
-    activeBadge.className = `chat-model-badge slot-${slotNow}`;
-    const streamGlyph = slotNow === 'auto' ? '🌐' : slotNow === 'openrouter' ? '🧭' : slotNow === 'github' ? '⚡' : '✦';
-    activeBadge.textContent = `${streamGlyph} ${labelNow} · live`;
+    activeBadge.className = 'chat-model-badge slot-gemini';
+    activeBadge.textContent = `✦ ${labelNow} · live`;
     const mText = document.createElement('div');
     mText.className = 'chat-bubble-text';
     mText.textContent = streamingText || 'Thinking…';
@@ -1553,15 +1023,15 @@ function sendTypedMessage() {
   if (!bridge) {
     const promptShown = text || (stagedFile ? `[File: ${stagedFile.name}]` : '[Photo attached]');
     state.history = [...(state.history || []), { role: 'user', text: promptShown }, { role: 'model', text: `Preview mode (${liveModelInfo.label}): "${promptShown}" received.` }];
-    turnModelBadges.set(state.history.length - 1, { label: liveModelInfo.label, slot: liveModelInfo.slot });
+    turnModelBadges.set(state.history.length - 1, { label: liveModelInfo.label });
     input.value = '';
     autoResizeComposer();
     setChatOpen(true);
     renderChatMessages(true);
     return;
   }
-  if (!hasAnyAiKey()) {
-    toast('Add at least 1 Free Key (OpenRouter / GitHub PAT / Gemini / Groq) in Settings first.', 3000);
+  if (!hasGeminiKey()) {
+    toast('Settings-এ আপনার Gemini API key যোগ করো। / Add your Gemini API key in Settings first.', 3000);
     openSettings();
     return;
   }
@@ -1579,7 +1049,6 @@ function sendTypedMessage() {
   streamingText = '';
   streamingUserPrompt = displayPrompt;
   streamingModelLabel = liveModelInfo.label;
-  streamingSlot = liveModelInfo.slot;
 
   input.value = '';
   autoResizeComposer();
@@ -1751,20 +1220,14 @@ function renderPermissions() {
 }
 
 function refreshSettings() {
+  state.model = normalizeGeminiModel(state.model);
   el<HTMLInputElement>('model').value = state.model;
-  el<HTMLInputElement>('omni-endpoint').value = state.pro?.omniEndpoint || '';
-  el<HTMLInputElement>('omni-compression').checked = state.pro?.omniCompression !== false;
   el<HTMLInputElement>('live-model').value = state.liveModel || 'gemini-3.1-flash-live-preview';
   el<HTMLSelectElement>('quality').value = state.quality;
   el<HTMLSelectElement>('language').value = state.language;
   el<HTMLInputElement>('spoken').checked = state.spokenReplies === true;
   el<HTMLInputElement>('proactive-toggle').checked = state.pro?.proactiveMode !== false;
   el<HTMLSelectElement>('text-size').value = String(state.textScale || 100);
-  const ghReady = state.pro?.hasGithubToken === true;
-  el('dual-brain-pill').textContent = ghReady ? (state.pro?.dualBrainMoa !== false ? 'MoA On' : 'Backup') : 'Off';
-  el<HTMLSelectElement>('dual-brain-model').value = state.pro?.dualBrainModel || 'openai/gpt-4o';
-  el<HTMLInputElement>('dual-brain-moa').checked = state.pro?.dualBrainMoa !== false;
-  el<HTMLInputElement>('dual-brain-failover').checked = state.pro?.dualBrainFailover !== false;
   const cloud3dReady = [
     state.pro?.hasHfToken ? 'HF 3D ✓' : '',
     state.pro?.hasSketchfabToken ? 'Sketchfab ✓' : '',
@@ -1775,9 +1238,10 @@ function refreshSettings() {
     state.pro?.hasCesiumKey ? 'Cesium 3D ✓' : ''
   ].filter(Boolean).join(' · ');
   const hzNote = state.pro?.maxRefreshHz ? ` · Display ${state.pro.maxRefreshHz}Hz` : '';
-  el('dual-brain-status').textContent = ghReady
-    ? `GitHub Models Brain #2 ✓ (${state.pro?.dualBrainModel || 'openai/gpt-4o'})${cloud3dReady ? ' · ' + cloud3dReady : ''}${hzNote}`
-    : (cloud3dReady ? `3D Cloud Keys active: ${cloud3dReady}${hzNote}` : `Paste optional GitHub PAT or 3D Studio API keys (Sketchfab Search, PubChem 3D & Showrooms work free without keys!)${hzNote}`);
+  el('cloud3d-pill').textContent = cloud3dReady ? 'Active ✓' : 'Optional';
+  el('cloud3d-status').textContent = cloud3dReady
+    ? `3D Cloud Keys active: ${cloud3dReady}${hzNote}`
+    : `Optional 3D Studio API keys (Sketchfab Search, PubChem 3D & Showrooms work free without keys!)${hzNote}`;
   el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · com.myraa.mobile`.trim();
   syncModelFromState();
   stagedImageFlag = state.pro?.imageAttached === true;
@@ -1794,17 +1258,9 @@ function refreshSettings() {
 }
 
 function refreshKeyStatus() {
-  const label = providerName(state.provider, state.model);
-  const savedTok = state.pro?.omniTokensSaved ? ` · ~${state.pro.omniTokensSaved.toLocaleString()} tokens saved` : '';
-  const extras: string[] = [];
-  if (state.pro?.hasOpenRouterToken) extras.push('OpenRouter Hub ✓');
-  if (state.pro?.hasGithubToken) extras.push('GitHub Models ✓');
-  const extraTxt = extras.length ? ` · ${extras.join(' · ')}` : '';
-  el('key-state').textContent = state.keyConfigured
-    ? `Saved ${label} key · Model: ${state.model}. ${state.keyVerified ? 'Verified ✓' : 'Tap Check key & model.'}${extraTxt}${savedTok}`
-    : (extras.length
-      ? `Active Gateways: ${extras.join(' · ')}${savedTok}`
-      : 'উপরে মাত্র ১টি Free Key (OpenRouter sk-or-… বা GitHub ghp_… বা Gemini/Groq) দিন—সব মডেল সুইচ করে চালাতে পারবেন।');
+  el('key-state').textContent = hasGeminiKey()
+    ? `Saved Gemini key · Model: ${normalizeGeminiModel(state.model)}. ${state.keyVerified ? 'Verified ✓' : 'Tap Check key & model.'}`
+    : 'উপরে আপনার Gemini API key (AIza… / AQ.…) দিন। / Add your Gemini API key above to start chatting and Live voice.';
 }
 
 function settingsProgress(active: boolean, message: string) {
@@ -2260,24 +1716,22 @@ window.MyraaEvents = event => {
     if (event.message) el('mcp-status').textContent = String(event.message);
     return;
   }
-  if (event.type === 'dual-brain') {
+  if (event.type === 'cloud3d') {
     if (event.state) state = event.state;
     refreshSettings();
     if (event.message) {
-      el('dual-brain-status').textContent = String(event.message);
+      el('cloud3d-status').textContent = String(event.message);
       toast(String(event.message), 2800);
     }
     return;
   }
   if (event.type === 'model-active') {
-    const slot = normalizeSlotName(String(event.slot || event.provider || liveModelInfo.slot || 'gemini'));
-    const model = String(event.model || liveModelInfo.model || '');
-    const label = String(event.label || shortModelLabel(String(event.provider || slot), model));
-    const auto = event.auto !== undefined ? !!event.auto : (slot === 'auto' || liveModelInfo.auto);
-    liveModelInfo = { slot, provider: String(event.provider || slot), model, label, auto };
+    const model = normalizeGeminiModel(String(event.model || liveModelInfo.model || ''));
+    const label = String(event.label || shortModelLabel(model));
+    state.model = model;
+    liveModelInfo = { model, label };
     if (busy) {
       streamingModelLabel = label;
-      streamingSlot = slot;
       renderChatMessages(false);
     }
     renderModelUI();
@@ -2285,10 +1739,8 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'gemini-models') {
     if (event.state) state = event.state;
-    const syncBtn = document.getElementById('slot-gemini-refresh') as HTMLButtonElement | null;
+    const syncBtn = document.getElementById('gemini-refresh') as HTMLButtonElement | null;
     if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = '↻ Sync'; }
-    const liveSyncBtn = document.getElementById('slot-live-sync') as HTMLButtonElement | null;
-    if (liveSyncBtn) { liveSyncBtn.disabled = false; liveSyncBtn.textContent = '↻ Check Live'; }
     syncModelFromState();
     renderModelUI();
     if (event.message) toast(String(event.message), 2800);
@@ -2501,10 +1953,6 @@ window.MyraaEvents = event => {
       renderPermissions();
       if (event.status === 'saved' || event.status === 'cleared') {
         el<HTMLInputElement>('key').value = '';
-        const orIn = document.getElementById('openrouter-key') as HTMLInputElement | null;
-        if (orIn) orIn.value = '';
-        const ghIn = document.getElementById('gh-token-input') as HTMLInputElement | null;
-        if (ghIn) ghIn.value = '';
         const hfIn = document.getElementById('hf-token-input') as HTMLInputElement | null;
         if (hfIn) hfIn.value = '';
       }
@@ -2556,7 +2004,6 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'reply' && event.id === requestId) {
     const usedLabel = streamingModelLabel || liveModelInfo.label;
-    const usedSlot = streamingSlot || liveModelInfo.slot;
     busy = false;
     streamingText = '';
     streamingUserPrompt = '';
@@ -2565,7 +2012,7 @@ window.MyraaEvents = event => {
     stagedFile = null;
     state = bridge ? JSON.parse(bridge.getState()) : state;
     if (state.history?.length) {
-      turnModelBadges.set(state.history.length - 1, { label: usedLabel, slot: usedSlot });
+      turnModelBadges.set(state.history.length - 1, { label: usedLabel });
     }
     updateComposerButton();
     refreshSettings();
@@ -2620,33 +2067,14 @@ function toggleVoiceMic() {
     setStageState(isNowActive ? 'listening' : 'idle');
     return;
   }
-  if (!hasAnyAiKey()) {
-    toast('Settings থেকে যেকোনো ১টি Free Key (OpenRouter / GitHub / Gemini / Groq) যোগ করো।', 2800);
+  if (!hasGeminiKey()) {
+    toast('Settings থেকে আপনার Gemini API key যোগ করো। / Add your Gemini API key in Settings.', 2800);
     openSettings();
     return;
   }
   bridge.stopSpeech();
   liveHadConnected = false;
   triedNativeFallback = false;
-  const activeSlot = normalizeSlotName(state.pro?.activeSlot || liveModelInfo.slot);
-  const effectiveProv = (state.pro?.effectiveProvider || liveModelInfo.provider || state.provider || '').toLowerCase();
-  const slot1Prov = (state.provider || 'gemini').toLowerCase();
-  const isNonGemini = activeSlot === 'github'
-    || activeSlot === 'openrouter'
-    || activeSlot === 'openai'
-    || (activeSlot === 'auto' ? effectiveProv !== 'gemini' : slot1Prov !== 'gemini')
-    || (!state.keyConfigured && (!!state.pro?.hasGithubToken || !!state.pro?.hasOpenRouterToken));
-  if (isNonGemini) {
-    // OpenRouter/GitHub/other chat providers do not expose Gemini's native
-    // bidirectional Live protocol. Force Android STT -> selected chat model -> TTS
-    // instead of letting provider detection accidentally request a Gemini Live token.
-    nativeLiveActive = true;
-    liveState('connecting');
-    const liveId = crypto.randomUUID();
-    if (bridge.startLiveNative) bridge.startLiveNative(liveId);
-    else bridge.startLive(liveId);
-    return;
-  }
   const session = new MyraaAudioSession({
     connection: {
       createSocket: () => new MobileLiveTransport(bridge),
@@ -2714,22 +2142,12 @@ function toggleVoiceMic() {
 el('voice').onclick = toggleVoiceMic;
 el('menu-toggle').onclick = () => { vibe(8); setDrawerOpen(true); };
 el('model-switcher-btn').onclick = openModelPicker;
-el('slot-auto-btn').onclick = () => selectSlot('auto', '', true);
-el('slot-live-sync').onclick = () => {
-  const fn = bridge?.syncAllLiveModels || bridge?.refreshGeminiModels;
-  if (!fn) { toast('Live server sync runs inside the Android app.'); return; }
-  const btn = el<HTMLButtonElement>('slot-live-sync');
-  btn.disabled = true;
-  btn.textContent = 'Checking…';
-  fn.call(bridge);
-};
-el('slot-gemini-refresh').onclick = () => {
-  const fn = bridge?.syncAllLiveModels || bridge?.refreshGeminiModels;
-  if (!fn) { toast('Model sync runs inside the Android app.'); return; }
-  const btn = el<HTMLButtonElement>('slot-gemini-refresh');
+el('gemini-refresh').onclick = () => {
+  if (!bridge?.refreshGeminiModels) { toast('Gemini model sync runs inside the Android app.'); return; }
+  const btn = el<HTMLButtonElement>('gemini-refresh');
   btn.disabled = true;
   btn.textContent = 'Syncing…';
-  fn.call(bridge);
+  bridge.refreshGeminiModels();
 };
 for (const portalBtn of document.querySelectorAll<HTMLButtonElement>('[data-portal-url]')) {
   portalBtn.onclick = () => {
@@ -2880,10 +2298,9 @@ el('mcp-preset-blender').onclick = () => {
   el<HTMLInputElement>('mcp-url').value = 'https://your-blender-mcp-tunnel.example.com/mcp';
   el('mcp-status').textContent = 'Blender MCP preset filled — replace with your HTTPS tunnel URL and tap Save.';
 };
-el('dual-brain-save').onclick = () => {
-  if (!bridge?.saveDualBrainSettings) { el('dual-brain-status').textContent = 'Dual-Brain & 3D Pipeline runs inside the Android app.'; return; }
+el('cloud3d-save').onclick = () => {
+  if (!bridge?.saveCloud3dSettings) { el('cloud3d-status').textContent = '3D Cloud Studio keys run inside the Android app.'; return; }
   const payload = {
-    githubToken: sanitizeKeyInput(el<HTMLInputElement>('gh-token-input').value),
     hfToken: sanitizeKeyInput(el<HTMLInputElement>('hf-token-input').value),
     sketchfabToken: el<HTMLInputElement>('sketchfab-token-input').value.trim(),
     meshyKey: el<HTMLInputElement>('meshy-key-input').value.trim(),
@@ -2891,30 +2308,22 @@ el('dual-brain-save').onclick = () => {
     rodinKey: el<HTMLInputElement>('rodin-key-input').value.trim(),
     studio3dKey: el<HTMLInputElement>('studio3d-key-input').value.trim(),
     cesiumKey: el<HTMLInputElement>('cesium-key-input').value.trim(),
-    dualBrainModel: el<HTMLSelectElement>('dual-brain-model').value,
-    dualBrainMoa: el<HTMLInputElement>('dual-brain-moa').checked,
-    dualBrainFailover: el<HTMLInputElement>('dual-brain-failover').checked,
   };
   try {
-    const res = JSON.parse(bridge.saveDualBrainSettings(JSON.stringify(payload)) || '{}');
-    if (res.message) el('dual-brain-status').textContent = String(res.message);
+    const res = JSON.parse(bridge.saveCloud3dSettings(JSON.stringify(payload)) || '{}');
+    if (res.message) el('cloud3d-status').textContent = String(res.message);
     if (res.ok) {
-      ['gh-token-input', 'hf-token-input', 'sketchfab-token-input', 'meshy-key-input', 'tripo-key-input', 'rodin-key-input', 'studio3d-key-input', 'cesium-key-input']
+      ['hf-token-input', 'sketchfab-token-input', 'meshy-key-input', 'tripo-key-input', 'rodin-key-input', 'studio3d-key-input', 'cesium-key-input']
         .forEach(id => { el<HTMLInputElement>(id).value = ''; });
       vibe([10, 28, 10]);
     }
   } catch {
-    el('dual-brain-status').textContent = 'Could not save Dual-Brain & 3D keys.';
+    el('cloud3d-status').textContent = 'Could not save 3D Cloud Studio keys.';
   }
 };
-el('dual-brain-verify').onclick = () => {
-  if (!bridge?.verifyDualBrain) { el('dual-brain-status').textContent = 'Verification runs inside the Android app.'; return; }
-  el('dual-brain-status').textContent = 'Verifying GitHub Models Brain #2…';
-  bridge.verifyDualBrain();
-};
-el('dual-brain-clear').onclick = () => {
-  bridge?.clearDualBrainTokens?.();
-  ['gh-token-input', 'hf-token-input', 'sketchfab-token-input', 'meshy-key-input', 'tripo-key-input', 'rodin-key-input', 'studio3d-key-input', 'cesium-key-input']
+el('cloud3d-clear').onclick = () => {
+  bridge?.clearCloud3dKeys?.();
+  ['hf-token-input', 'sketchfab-token-input', 'meshy-key-input', 'tripo-key-input', 'rodin-key-input', 'studio3d-key-input', 'cesium-key-input']
     .forEach(id => { el<HTMLInputElement>(id).value = ''; });
 };
 function runSemanticSearch() {
@@ -3037,48 +2446,26 @@ el('pro-settings').onclick = () => {
 el<HTMLInputElement>('key').addEventListener('input', () => {
   const typed = sanitizeKeyInput(el<HTMLInputElement>('key').value);
   if (!typed) { refreshKeyStatus(); return; }
-  const customUrl = el<HTMLInputElement>('omni-endpoint').value.trim();
-  const detected = detectKeyProvider(typed, customUrl);
   const modelInput = el<HTMLInputElement>('model');
-  if (detected) {
-    const label = providerName(detected);
-    if (modelInput.value && !isModelForProvider(detected, modelInput.value)) modelInput.value = '';
-    el('key-state').textContent = `Detected ${label} key · Best ${label} model will be auto-detected on Save.`;
-  } else {
-    el('key-state').textContent = 'API key entered · Provider and model will be auto-detected on Save.';
-  }
-});
-document.getElementById('openrouter-key')?.addEventListener('input', () => {
-  const typed = sanitizeKeyInput((document.getElementById('openrouter-key') as HTMLInputElement).value);
-  if (!typed) { refreshKeyStatus(); return; }
-  el('key-state').textContent = 'Detected OpenRouter 1-Key Hub · Unlocks Claude Sonnet, Grok 3, DeepSeek, GPT-4.1 & Free Auto on Save.';
+  if (modelInput.value && !isGeminiModel(modelInput.value)) modelInput.value = '';
+  el('key-state').textContent = isGeminiKeyInput(typed)
+    ? 'Gemini key detected · Best Gemini model will be auto-detected on Save.'
+    : 'এটা Gemini API key মনে হচ্ছে না — Google AI Studio-র Gemini key (AIza… / AQ.…) দিন। / That does not look like a Gemini API key.';
 });
 
 el('save').onclick = () => {
   if (!bridge) { toast('Save settings in the installed Android app.'); return; }
   const typedKey = sanitizeKeyInput(el<HTMLInputElement>('key').value);
-  const typedOrKey = sanitizeKeyInput((document.getElementById('openrouter-key') as HTMLInputElement | null)?.value || '');
-  const typedGhKey = sanitizeKeyInput((document.getElementById('gh-token-input') as HTMLInputElement | null)?.value || '');
   const typedHfKey = sanitizeKeyInput((document.getElementById('hf-token-input') as HTMLInputElement | null)?.value || '');
-  const customUrl = el<HTMLInputElement>('omni-endpoint').value.trim();
-  const detected = detectKeyProvider(typedKey, customUrl);
   let chosenModel = el<HTMLInputElement>('model').value.trim();
-  if (detected && chosenModel && !isModelForProvider(detected, chosenModel)) {
+  if (chosenModel && !isGeminiModel(chosenModel)) {
     chosenModel = '';
     el<HTMLInputElement>('model').value = '';
   }
-  const hasAnyNewKey = !!(typedKey || typedOrKey || typedGhKey || typedHfKey);
-  settingsProgress(true, hasAnyNewKey ? 'Verifying gateway key & syncing live models…' : 'Checking and saving settings…');
+  settingsProgress(true, typedKey ? 'Verifying Gemini API key…' : 'Saving settings…');
   bridge.configure(JSON.stringify({
     key: typedKey,
-    openrouterToken: typedOrKey,
-    githubToken: typedGhKey,
     hfToken: typedHfKey,
-    omniEndpoint: customUrl,
-    omniCompression: el<HTMLInputElement>('omni-compression').checked,
-    dualBrainModel: (document.getElementById('dual-brain-model') as HTMLSelectElement | null)?.value || 'openai/gpt-4o',
-    dualBrainMoa: (document.getElementById('dual-brain-moa') as HTMLInputElement | null)?.checked ?? true,
-    dualBrainFailover: (document.getElementById('dual-brain-failover') as HTMLInputElement | null)?.checked ?? true,
     liveModel: el<HTMLInputElement>('live-model').value.trim(),
     model: chosenModel,
     quality: el<HTMLSelectElement>('quality').value,
@@ -3090,27 +2477,14 @@ el('save').onclick = () => {
 el('check-connection').onclick = () => {
   if (!bridge) { toast('Check the connection in the installed Android app.'); return; }
   const typedKey = sanitizeKeyInput(el<HTMLInputElement>('key').value);
-  const typedOrKey = sanitizeKeyInput((document.getElementById('openrouter-key') as HTMLInputElement | null)?.value || '');
-  const typedGhKey = sanitizeKeyInput((document.getElementById('gh-token-input') as HTMLInputElement | null)?.value || '');
-  const typedHfKey = sanitizeKeyInput((document.getElementById('hf-token-input') as HTMLInputElement | null)?.value || '');
-  const customUrl = el<HTMLInputElement>('omni-endpoint').value.trim();
-  const detected = detectKeyProvider(typedKey, customUrl);
   let chosenModel = el<HTMLInputElement>('model').value.trim();
-  if (detected && chosenModel && !isModelForProvider(detected, chosenModel)) {
+  if (chosenModel && !isGeminiModel(chosenModel)) {
     chosenModel = '';
     el<HTMLInputElement>('model').value = '';
   }
-  settingsProgress(true, 'Verifying API key and auto-detecting model…');
+  settingsProgress(true, 'Verifying Gemini API key and model…');
   bridge.checkConnection(JSON.stringify({
     key: typedKey,
-    openrouterToken: typedOrKey,
-    githubToken: typedGhKey,
-    hfToken: typedHfKey,
-    omniEndpoint: customUrl,
-    omniCompression: el<HTMLInputElement>('omni-compression').checked,
-    dualBrainModel: (document.getElementById('dual-brain-model') as HTMLSelectElement | null)?.value || 'openai/gpt-4o',
-    dualBrainMoa: (document.getElementById('dual-brain-moa') as HTMLInputElement | null)?.checked ?? true,
-    dualBrainFailover: (document.getElementById('dual-brain-failover') as HTMLInputElement | null)?.checked ?? true,
     liveModel: el<HTMLInputElement>('live-model').value.trim(),
     model: chosenModel,
   }));

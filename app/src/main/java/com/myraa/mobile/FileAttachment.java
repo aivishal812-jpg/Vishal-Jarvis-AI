@@ -16,8 +16,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Zero-permission Storage Access Framework (SAF) file attachment staging for Jarvis chat.
- * Supports text/code/JSON/CSV/Markdown/HTML files (readable by both Gemini and GitHub Models)
- * and PDFs (native inline_data for Gemini + readable metadata/text fallback for OpenAI-compatible models).
+ * Supports text/code/JSON/CSV/Markdown/HTML files (readable by Gemini)
+ * and PDFs (native inline_data for Gemini + readable metadata/text fallback).
  */
 final class FileAttachment {
   static final class Payload {

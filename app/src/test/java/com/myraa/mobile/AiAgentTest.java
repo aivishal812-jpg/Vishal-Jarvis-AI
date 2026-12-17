@@ -23,35 +23,57 @@ public class AiAgentTest {
     assertFalse(AiAgent.safeMessage(new IOException("secret key in URL")).contains("secret"));
     assertFalse(AiAgent.safeMessage(new IllegalArgumentException("password")).contains("password"));
   }
-  @Test public void autoDetectsProviderAndModelFromGrokGroqAndGeminiKeys() {
-    assertEquals(GeminiAccess.PROVIDER_GROK, GeminiAccess.detectProvider("xai-test1234567890", "gemini-3.5-flash"));
-    assertEquals(GeminiAccess.PROVIDER_GROQ, GeminiAccess.detectProvider("gsk_test1234567890", "gemini-3.5-flash"));
-    assertEquals(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.detectProvider("AIzaSyTest1234567890", "grok-3-mini"));
+  @Test public void geminiOnlyKeyDetectionAndModelSelection() {
+    // Only Gemini key formats are accepted; every other key shape is
+    // treated as "no key saved" and must never be sent anywhere.
+    assertTrue(GeminiAccess.isGeminiKey("AIzaSyD1234567890abcdefghijklmnopqrstu"));
+    assertTrue(GeminiAccess.isGeminiKey("AQ.Ab8RN6abcdefghijklmnopqrstuvwxyz0123456789"));
+    assertTrue(GeminiAccess.isGeminiKey("GEMINI_API_KEY=AIzaSyD1234567890abcdefghijklmnopqrstu"));
+    assertFalse(GeminiAccess.isGeminiKey("sk-proj-1234567890abcdefghijklmnop"));
+    assertFalse(GeminiAccess.isGeminiKey("sk-or-v1-1234567890abcdefghijklmnop"));
+    assertFalse(GeminiAccess.isGeminiKey("ghp_1234567890abcdefghijklmnopqrstuv"));
+    assertFalse(GeminiAccess.isGeminiKey("gsk_1234567890abcdefghijklmnopqrstuv"));
+    assertFalse(GeminiAccess.isGeminiKey("xai-1234567890abcdefghijklmnopqrstuv"));
+    assertFalse(GeminiAccess.isGeminiKey(""));
+    assertFalse(GeminiAccess.isGeminiKey(null));
+    assertEquals("AIzaSyD1234567890abcdefghijklmnopqrstu",
+      GeminiAccess.sanitizeKey("  GEMINI_API_KEY = \"AIzaSyD1234567890abcdefghijklmnopqrstu\" "));
 
-    assertFalse(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GROK, "gemini-3.5-flash"));
-    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GROK, "grok-3-mini"));
-    assertFalse(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GROQ, "gemini-3.5-flash"));
-    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GROQ, "llama-3.3-70b-versatile"));
+    assertTrue(GeminiAccess.isGeminiModel("gemini-2.5-flash"));
+    assertTrue(GeminiAccess.isGeminiModel("models/gemini-2.5-pro"));
+    assertFalse(GeminiAccess.isGeminiModel("gpt-4o"));
+    assertFalse(GeminiAccess.isGeminiModel("llama-3.3-70b-versatile"));
+    assertFalse(GeminiAccess.isGeminiModel(""));
 
-    java.util.List<String> grokModels = java.util.Arrays.asList("grok-2-1212", "grok-3-mini", "grok-3");
-    assertEquals("grok-3-mini", GeminiAccess.pickBestOpenAiModel(GeminiAccess.PROVIDER_GROK, "gemini-3.5-flash", grokModels));
+    // Stale non-Gemini entries in a discovered list are ignored.
+    assertEquals("gemini-2.5-pro", GeminiAccess.pickSmartGeminiModel(
+      "architect a complex compiler",
+      java.util.Arrays.asList("gpt-4o", "gemini-2.5-flash", "gemini-2.5-pro"), true, false, false));
+    assertEquals("gemini-2.5-flash", GeminiAccess.pickBestGeminiModel(
+      java.util.Arrays.asList("gpt-4o", "gemini-2.5-flash")));
+    assertEquals("", GeminiAccess.pickBestGeminiModel(java.util.Arrays.asList("gpt-4o")));
 
-    java.util.List<String> groqModels = java.util.Arrays.asList("llama-3.1-8b-instant", "llama-3.3-70b-versatile");
-    assertEquals("llama-3.3-70b-versatile", GeminiAccess.pickBestOpenAiModel(GeminiAccess.PROVIDER_GROQ, "gemini-3.5-flash", groqModels));
+    // Gemini fallback rotation is capped.
+    java.util.List<String> fb = GeminiAccess.geminiFallbackCandidates("gemini-2.5-flash");
+    assertTrue(fb.size() <= 3);
+    assertFalse(fb.contains("gemini-2.5-flash"));
+    assertEquals("Gemini 2.5 Flash", GeminiAccess.shortModelLabel("gemini-2.5-flash"));
+    assertEquals("Gemini 2.5 Flash", GeminiAccess.shortModelLabel("gpt-4o"));
+    assertEquals("Gemini 2.5 Flash", GeminiAccess.shortModelLabel(""));
   }
-  @Test public void convertsMobileToolsToOpenAiFunctionSchemaWithLowercaseTypes() throws Exception {
-    org.json.JSONArray tools = MobileTools.openAiTools();
+
+  @Test public void mobileToolsGeminiFunctionDeclarationsSchema() throws Exception {
+    org.json.JSONArray tools = MobileTools.declarations();
     assertEquals(2, tools.length());
     org.json.JSONObject first = tools.getJSONObject(0);
-    assertEquals("function", first.getString("type"));
-    org.json.JSONObject fn = first.getJSONObject("function");
-    assertEquals(MobileTools.ACTION, fn.getString("name"));
-    org.json.JSONObject params = fn.getJSONObject("parameters");
-    assertEquals("object", params.getString("type"));
+    assertEquals(MobileTools.ACTION, first.getString("name"));
+    org.json.JSONObject params = first.getJSONObject("parameters");
+    assertEquals("OBJECT", params.getString("type"));
     org.json.JSONObject actionProp = params.getJSONObject("properties").getJSONObject("action");
-    assertEquals("string", actionProp.getString("type"));
+    assertEquals("STRING", actionProp.getString("type"));
     assertEquals(52, actionProp.getJSONArray("enum").length());
   }
+
   @Test public void resolvesPlayStorePackagesAndMusicPlayersAcrossBengaliAndEnglish() {
     assertEquals("com.instagram.android", MobileActions.resolvePlayPackage("Instagram"));
     assertEquals("com.instagram.android", MobileActions.resolvePlayPackage("ইনস্টাগ্রাম"));
@@ -107,43 +129,17 @@ public class AiAgentTest {
     cal.set(2026, java.util.Calendar.DECEMBER, 6, 8, 15, 0);
     assertEquals("সকাল ৮টা ১৫ মিনিট", MobileTools.formatTimeBn(cal.getTimeInMillis(), ist));
   }
-  @Test public void filtersInactiveAndNonToolGroqModelsAndBuildsCompactSchema() throws Exception {
-    org.json.JSONObject payload = new org.json.JSONObject(
-      "{\"data\":["
-      + "{\"id\":\"whisper-large-v3\",\"active\":true},"
-      + "{\"id\":\"compound-beta\",\"active\":true},"
-      + "{\"id\":\"allam-2-7b\",\"active\":true},"
-      + "{\"id\":\"gemma2-9b-it\",\"active\":false},"
-      + "{\"id\":\"meta-llama/llama-4-scout-17b-16e-instruct\",\"active\":true},"
-      + "{\"id\":\"llama-3.3-70b-versatile\",\"active\":true}"
-      + "]}");
-    java.util.List<String> models = GeminiAccess.parseOpenAiModels(payload);
-    assertEquals(2, models.size());
-    assertEquals("llama-3.3-70b-versatile", GeminiAccess.pickBestOpenAiModel(GeminiAccess.PROVIDER_GROQ, "compound-beta", models));
-    assertTrue(GeminiAccess.groqFallbackCandidates("llama-3.3-70b-versatile").contains("meta-llama/llama-4-scout-17b-16e-instruct"));
-
-    org.json.JSONArray compact = MobileTools.compactOpenAiTools();
-    assertEquals(2, compact.length());
-    assertTrue(compact.toString().length() < MobileTools.openAiTools().toString().length());
+  @Test public void compactSystemPromptIsSmallerThanFullPrompt() throws Exception {
     String compactPrompt = MobileTools.compactSystemPrompt("Jarvis", new org.json.JSONArray());
     assertTrue(compactPrompt.length() < MobileTools.systemPrompt("Jarvis", new org.json.JSONArray()).length());
   }
-  @Test public void salvagesGroqToolUseFailedAndStripsReasoningTags() throws Exception {
-    String errJson = "{\"error\":{\"message\":\"Failed to call a function.\",\"code\":\"tool_use_failed\","
-      + "\"failed_generation\":\"<function=mobile_action>{\\\"action\\\":\\\"send_message\\\",\\\"recipient\\\":\\\"Rahul\\\",\\\"text\\\":\\\"Hello\\\"}</function>\"}}";
-    GeminiAccess.Failure failure = GeminiAccess.failure(GeminiAccess.PROVIDER_GROQ, 400, errJson);
-    assertEquals("TOOL_USE_FAILED", failure.code);
-    assertFalse(failure.failedGeneration.isEmpty());
 
-    org.json.JSONArray calls = AiAgent.parseFailedGenerationToolCalls(failure.failedGeneration);
-    assertEquals(1, calls.length());
-    assertEquals("mobile_action", calls.getJSONObject(0).getString("name"));
-    assertEquals("send_message", calls.getJSONObject(0).getJSONObject("args").getString("action"));
-    assertEquals("Rahul", calls.getJSONObject(0).getJSONObject("args").getString("recipient"));
-
+  @Test public void stripsReasoningTagsFromVisibleText() throws Exception {
     assertEquals("হোয়াটসঅ্যাপে পাঠিয়ে দিয়েছি।", AiAgent.stripReasoningTags("<think>internal steps</think>\nহোয়াটসঅ্যাপে পাঠিয়ে দিয়েছি।"));
     assertEquals("ঠিক আছে", AiAgent.stripReasoningTags("ঠিক আছে<think>cut off"));
+    assertEquals("", AiAgent.stripReasoningTags(null));
   }
+
   @Test public void detectsWritingAndCodingRequestsAndAuditsBrokenCode() {
     assertTrue(AiAgent.isWritingOrCodingRequest("ডঃ বি আর আম্বেদকর নিয়ে বিস্তারিত লিখে রাহুলকে হোয়াটসঅ্যাপে পাঠাও"));
     assertTrue(AiAgent.isWritingOrCodingRequest("একটা ফরমাল জিমেইল লিখে দাও"));
@@ -172,20 +168,12 @@ public class AiAgentTest {
   }
   @Test public void fullActionSchemaParityAndAuditGuards() throws Exception {
     org.json.JSONArray fullDecls = MobileTools.declarations();
-    org.json.JSONArray compactTools = MobileTools.compactOpenAiTools();
-    org.json.JSONArray fullEnum = fullDecls.getJSONObject(0).getJSONObject("parameters")
-      .getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
-    org.json.JSONArray compactEnum = compactTools.getJSONObject(0).getJSONObject("function")
-      .getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum");
     assertEquals(52, fullEnum.length());
-    assertEquals(fullEnum.length(), compactEnum.length());
     java.util.Set<String> fullSet = new java.util.HashSet<>();
-    java.util.Set<String> compactSet = new java.util.HashSet<>();
     for (int i = 0; i < fullEnum.length(); i++) {
       fullSet.add(fullEnum.getString(i));
-      compactSet.add(compactEnum.getString(i));
     }
-    assertEquals(fullSet, compactSet);
+    assertEquals(fullEnum.length(), fullSet.size());
     assertTrue(fullSet.contains("install_app"));
     assertTrue(fullSet.contains("play_media"));
     assertTrue(fullSet.contains("read_screen"));
@@ -258,7 +246,7 @@ public class AiAgentTest {
     assertFalse(JarvisNotificationListener.isUrgentNotification("com.whatsapp", "College Group (5 messages)", "Someone: ok", false, true));
   }
   @Test public void canvasNormalizesAlternateLlmSchemasAndRejectsBlankPayloads() throws Exception {
-    // Gemini Live / Groq alternate keys: "question", "choices", text answer "কলকাতা", fenced wrapper {"questions": [...]}
+    // Gemini Live alternate keys: "question", "choices", text answer "কলকাতা", fenced wrapper {"questions": [...]}
     String fencedWrapper = "```json\n{\"questions\":["
       + "{\"question\":\"পশ্চিমবঙ্গের রাজধানী কী?\",\"choices\":[\"দিল্লি\",\"কলকাতা\",\"মুম্বাই\",\"চেন্নাই\"],\"correctAnswer\":\"কলকাতা\",\"explanation\":\"কলকাতা পশ্চিমবঙ্গের রাজধানী।\"},"
       + "{\"question\":\"রবীন্দ্রনাথ নোবেল পান কোন সালে?\",\"options\":{\"A\":\"১৯১১\",\"B\":\"১৯১৩\",\"C\":\"১৯১৫\",\"D\":\"১৯২০\"},\"correct\":\"B\"}"
@@ -614,25 +602,9 @@ public class AiAgentTest {
     assertEquals("", CodeValidator.auditForRequest("3D car racing game", valid3dCarGame));
   }
 
-  @Test public void dualBrainRouterGithubModelsSemanticMemoryCrawl4AiAndReal3DStudio() {
-    // 1. GitHub Models provider auto-detection & endpoint routing
-    assertEquals(GeminiAccess.PROVIDER_GITHUB, GeminiAccess.detectProvider("ghp_1234567890abcdef", "gemini-2.5-flash"));
-    assertEquals(GeminiAccess.PROVIDER_GITHUB, GeminiAccess.detectProvider("github_pat_11ABCDEF12345", "grok-3"));
-    assertEquals("https://models.github.ai/inference", GeminiAccess.endpointForProvider(GeminiAccess.PROVIDER_GITHUB));
-    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GITHUB, "openai/gpt-4o"));
-    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GITHUB, "deepseek/DeepSeek-R1"));
-    assertFalse(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GITHUB, "gemini-2.5-flash"));
-
-    // 2. Dual-Brain RouteLLM classifier & offline local intelligence fallback
-    assertEquals(DualBrainRouter.Route.OFFLINE_LOCAL,
-      DualBrainRouter.classifyRoute("hello", false, false, true));
-    assertEquals(DualBrainRouter.Route.SECONDARY_GITHUB_ONLY,
-      DualBrainRouter.classifyRoute("explain quantum", false, true, true));
-    assertEquals(DualBrainRouter.Route.FAST_PRIMARY,
-      DualBrainRouter.classifyRoute("hi", true, true, true));
-    assertEquals(DualBrainRouter.Route.DUAL_BRAIN_MOA,
-      DualBrainRouter.classifyRoute("Build a realistic 3D car racing game with physics architecture", true, true, true));
-    String offlineGst = DualBrainRouter.offlineLocalFallback(null, "1500 টাকার 18% GST কত?");
+  @Test public void semanticMemoryCrawl4AiAndReal3DStudio() {
+    // 1. Offline local fallback (math/time/memory, no cloud provider)
+    String offlineGst = AiAgent.offlineLocalFallback(null, "1500 টাকার 18% GST কত?");
     assertTrue(offlineGst.contains("270"));
     assertTrue(offlineGst.contains("1770"));
 
@@ -658,9 +630,9 @@ public class AiAgentTest {
 
     // 4. Crawl4AI HTML-to-Markdown, GitHub Repo Fast-Path & strict SSRF URL blocking
     String md = KnowledgeClient.htmlToMarkdown(
-      "<html><body><nav>Skip Nav</nav><script>alert(1)</script><h1>Vishal Jarvis</h1><ul><li>Dual Brain</li></ul><pre><code>const x = 1;</code></pre></body></html>");
+      "<html><body><nav>Skip Nav</nav><script>alert(1)</script><h1>Vishal Jarvis</h1><ul><li>Gemini Brain</li></ul><pre><code>const x = 1;</code></pre></body></html>");
     assertTrue(md.contains("# Vishal Jarvis"));
-    assertTrue(md.contains("- Dual Brain"));
+    assertTrue(md.contains("- Gemini Brain"));
     assertTrue(md.contains("const x = 1;"));
     assertFalse(md.contains("alert(1)"));
     assertFalse(md.contains("Skip Nav"));
@@ -806,151 +778,33 @@ public class AiAgentTest {
     assertEquals("gemini-2.5-flash", GeminiAccess.DEFAULT_GEMINI_MODEL);
     java.util.List<String> fb = GeminiAccess.geminiFallbackCandidates("gemini-3.5-flash");
     assertTrue(fb.contains("gemini-2.5-flash"));
-    assertTrue(fb.contains("gemini-2.0-flash"));
-
-    // 2. OpenAI/GitHub SSE delta with JSON null content must return "" (NEVER literal "null")
-    org.json.JSONObject nullDelta = new org.json.JSONObject("{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}");
-    assertEquals("", CodeArchitectEngine.extractOpenAiChunkText(nullDelta));
-    org.json.JSONObject realDelta = new org.json.JSONObject("{\"choices\":[{\"delta\":{\"content\":\"<!doctype html>\"}}]}");
-    assertEquals("<!doctype html>", CodeArchitectEngine.extractOpenAiChunkText(realDelta));
-    // Non-SSE fallback format (choices[0].message.content) also parses cleanly
-    org.json.JSONObject fullMsg = new org.json.JSONObject("{\"choices\":[{\"message\":{\"content\":\"<html><body>OK</body></html>\"}}]}");
-    assertEquals("<html><body>OK</body></html>", CodeArchitectEngine.extractOpenAiChunkText(fullMsg));
+    assertTrue("Gemini fallback rotation must be capped", fb.size() <= 3);
 
     // 3. Gemini chunk parser skips thought parts and extracts real code text cleanly
     org.json.JSONObject geminiChunk = new org.json.JSONObject(
       "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"thinking...\",\"thought\":true},{\"text\":\"<!doctype html>\"}]}}]}");
     assertEquals("<!doctype html>", CodeArchitectEngine.extractGeminiChunkText(geminiChunk));
 
-    // 4. GitHub Models coding priority places non-reasoning coders ahead of DeepSeek-R1
-    java.util.List<String> gh = java.util.Arrays.asList(GeminiAccess.PREFERRED_GITHUB_MODELS);
-    assertTrue(gh.indexOf("openai/gpt-4o") < gh.indexOf("deepseek/DeepSeek-R1"));
-    assertTrue(gh.indexOf("deepseek/DeepSeek-V3-0324") < gh.indexOf("deepseek/DeepSeek-R1"));
-
-    // 5. Gemini dynamic model picker & GitHub free-tier prompt trimmer
+    // 3. Gemini dynamic model picker
     assertEquals("gemini-3-flash-preview",
       GeminiAccess.pickBestGeminiModel(java.util.Arrays.asList("gemini-1.5-pro", "gemini-3-flash-preview")));
     assertEquals("gemini-2.5-flash-preview-05-20",
       GeminiAccess.pickBestGeminiModel(java.util.Arrays.asList("gemini-2.5-pro-exp", "gemini-2.5-flash-preview-05-20")));
-    String trimmed = DualBrainRouter.trimForGithubFreeTier("abcdefghij", 5);
-    assertTrue(trimmed.startsWith("abcde"));
-    assertTrue(trimmed.contains("trimmed"));
   }
 
-  @Test public void githubModelsHeadersStreamingGzipAndFallbackContract() throws Exception {
-    final java.util.List<java.util.Map<String, String>> capturedHeaders = new java.util.ArrayList<>();
-    final java.util.List<String> capturedBodies = new java.util.ArrayList<>();
-    final int[] callIndex = { 0 };
-
-    // 1. verifyGitHubModels: first model returns 404 (unavailable), second model returns valid choices JSON -> auto-fallback succeeds!
-    // (401/403/429 are token-level and now stop verification immediately; see providerFixes test.)
-    GeminiAccess.VerificationResult ver = new GeminiAccess(url -> new StubHttpsConnection(url) {
-      @Override public int getResponseCode() {
-        capturedHeaders.add(new java.util.LinkedHashMap<>(reqHeaders));
-        capturedBodies.add(writtenBody());
-        return callIndex[0]++ == 0 ? 404 : 200;
-      }
-      @Override public java.io.InputStream getErrorStream() {
-        return new java.io.ByteArrayInputStream("{\"error\":{\"message\":\"model not found\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-      }
-      @Override public java.io.InputStream getInputStream() {
-        return new java.io.ByteArrayInputStream("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-      }
-    }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
-    assertEquals(GeminiAccess.PROVIDER_GITHUB, ver.provider);
-    assertEquals("openai/gpt-4.1", ver.model);
-    assertEquals("application/vnd.github+json", capturedHeaders.get(0).get("Accept"));
-    assertEquals("2022-11-28", capturedHeaders.get(0).get("X-GitHub-Api-Version"));
-    assertEquals("identity", capturedHeaders.get(0).get("Accept-Encoding"));
-
-    // 2. verifyGitHubModels rejects non-JSON 200 OK proxy body (no false-positive verification!)
-    try {
-      new GeminiAccess(url -> new StubHttpsConnection(url) {
-        @Override public int getResponseCode() { return 200; }
-        @Override public java.io.InputStream getInputStream() {
-          return new java.io.ByteArrayInputStream("OK\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-      }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
-      fail("Expected verifyGitHubModels to reject non-JSON plain text body");
-    } catch (GeminiAccess.Failure expected) {
-      assertEquals("GITHUB_INVALID_JSON", expected.code);
-    }
-
-    // 3. CodeArchitectEngine.callOpenAiStreamOnce: handles gzipped SSE with empty prompt_filter_results chunk + null delta content + HTML chunks
-    String ssePayload =
-      "data: {\"choices\":[],\"prompt_filter_results\":[]}\n\n" +
-      "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n" +
-      "data: {\"choices\":[{\"delta\":{\"content\":\"<!doctype html><html>\"}}]}\n\n" +
-      "data: {\"choices\":[{\"delta\":{\"content\":\"<body><h1>Turbo 3D</h1></body></html>\"}}]}\n\n" +
-      "data: [DONE]\n\n";
-    java.io.ByteArrayOutputStream gzOut = new java.io.ByteArrayOutputStream();
-    try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzOut)) {
-      gz.write(ssePayload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    }
-    final byte[] gzBytes = gzOut.toByteArray();
-    final java.util.Map<String, String> streamReqHeaders = new java.util.LinkedHashMap<>();
-    final String[] streamReqBody = { "" };
-    final int[] liveChunks = { 0 };
-    String streamed = CodeArchitectEngine.callOpenAiStreamOnce(
-      GeminiAccess.PROVIDER_GITHUB, "github_pat_1234567890abcdef1234567890", "deepseek/DeepSeek-R1",
-      "Return HTML", "Build car", 8000,
-      url -> new StubHttpsConnection(url) {
-        @Override public int getResponseCode() {
-          streamReqHeaders.putAll(reqHeaders);
-          streamReqBody[0] = writtenBody();
-          return 200;
-        }
-        @Override public String getContentEncoding() { return "gzip"; }
-        @Override public java.io.InputStream getInputStream() { return new java.io.ByteArrayInputStream(gzBytes); }
-      },
-      () -> false,
-      c -> {},
-      new CodeArchitectEngine.StreamObserver() {
-        @Override public void onStatus(String stage, String message) {}
-        @Override public void onChunk(String delta, String fullSoFar) { liveChunks[0]++; }
-      }
-    );
-    assertEquals("<!doctype html><html><body><h1>Turbo 3D</h1></body></html>", streamed);
-    assertTrue("Expected live observer chunks", liveChunks[0] > 0);
-    assertEquals("application/vnd.github+json", streamReqHeaders.get("Accept"));
-    assertEquals("2022-11-28", streamReqHeaders.get("X-GitHub-Api-Version"));
-    assertFalse("DeepSeek-R1 request must not send temperature", streamReqBody[0].contains("\"temperature\""));
-    assertTrue("GitHub max_tokens must be capped at 4096", streamReqBody[0].contains("\"max_tokens\":4096"));
-  }
-
-  @Test public void dualSlotAutoSwitchAndFileAttachmentStaging() {
-    // 1. Curated GitHub slot includes ChatGPT (GPT-4o/4.1), xAI Grok 3 & DeepSeek V3/R1
-    java.util.List<String> ghModels = java.util.Arrays.asList(GeminiAccess.PREFERRED_GITHUB_MODELS);
-    assertEquals(7, ghModels.size());
-    assertTrue(ghModels.contains("openai/gpt-4o"));
-    assertTrue(ghModels.contains("openai/gpt-4.1"));
-    assertTrue(ghModels.contains("xai/grok-3"));
-    assertTrue(ghModels.contains("xai/grok-3-mini"));
-    assertTrue(ghModels.contains("deepseek/DeepSeek-V3-0324"));
-    assertTrue(ghModels.contains("deepseek/DeepSeek-R1"));
-    assertTrue(ghModels.contains("openai/gpt-4o-mini"));
-
-    // 2. Smart GitHub auto-switch picks GPT-4o for vision, DeepSeek-R1 for math/reasoning, DeepSeek-V3 for code, GPT-4o-mini for quick chat
-    assertEquals("openai/gpt-4o", GeminiAccess.pickSmartGithubModel("describe this photo", false, false, true, false));
-    assertEquals("deepseek/DeepSeek-R1", GeminiAccess.pickSmartGithubModel("prove the quadratic formula step by step", false, true, false, false));
-    assertEquals("deepseek/DeepSeek-V3-0324", GeminiAccess.pickSmartGithubModel("write a Python script for quicksort", true, false, false, false));
-    assertEquals("openai/gpt-4o-mini", GeminiAccess.pickSmartGithubModel("hello", false, false, false, false));
-
-    // 3. Smart Gemini auto-switch picks from discovered API-key models by task
+  @Test public void geminiAutoSwitchAndFileAttachmentStaging() {
+    // 1. Smart Gemini auto-switch picks from discovered API-key models by task
     java.util.List<String> discovered = java.util.Arrays.asList("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite");
     assertEquals("gemini-2.5-pro", GeminiAccess.pickSmartGeminiModel("architect a complex compiler", discovered, true, false, false));
     assertEquals("gemini-2.5-flash", GeminiAccess.pickSmartGeminiModel("hi", discovered, false, false, false));
     assertEquals("gemini-2.5-pro", GeminiAccess.pickSmartGeminiModel("analyze this attached picture and explain", discovered, false, false, true));
     assertEquals("gemini-2.5-flash-lite", GeminiAccess.pickSmartGeminiModel("hi", java.util.Collections.singletonList("gemini-2.5-flash-lite"), false, false, false));
 
-    // 4. Short model labels for top real-time header
-    assertEquals("GPT-4o", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "openai/gpt-4o"));
-    assertEquals("GPT-4o Mini", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "openai/gpt-4o-mini"));
-    assertEquals("DeepSeek V3", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "deepseek/DeepSeek-V3-0324"));
-    assertEquals("DeepSeek R1", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "deepseek/DeepSeek-R1"));
-    assertEquals("Gemini 2.5 Flash", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GEMINI, "gemini-2.5-flash"));
+    // 2. Short model labels for top real-time header
+    assertEquals("Gemini 2.5 Flash", GeminiAccess.shortModelLabel("gemini-2.5-flash"));
+    assertEquals("Gemini 2.5 Pro", GeminiAccess.shortModelLabel("gemini-2.5-pro"));
 
-    // 5. FileAttachment MIME/extension support, size formatting & PDF text extraction
+    // 3. FileAttachment MIME/extension support, size formatting & PDF text extraction
     assertTrue(FileAttachment.isLikelyTextFile("text/plain", "notes.txt"));
     assertTrue(FileAttachment.isLikelyTextFile("application/octet-stream", "main.py"));
     assertTrue(FileAttachment.isLikelyTextFile("application/json", "data.json"));
@@ -960,181 +814,6 @@ public class AiAgentTest {
     byte[] fakePdf = "%PDF-1.4 (Hello Vishal Jarvis Report 2026) Tj".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
     String extracted = FileAttachment.extractReadableAsciiFromPdf(fakePdf, 500);
     assertTrue(extracted.contains("Hello Vishal Jarvis Report 2026"));
-  }
-
-  @Test public void githubModelsMagicGzipSseParserAndAzureEndpointFallback() throws Exception {
-    // 1. parseOpenAiOrSseJson handles UTF-8 BOM, SSE data: stream on non-stream response, and reasoning_content promotion
-    org.json.JSONObject bomParsed = GeminiAccess.parseOpenAiOrSseJson(
-      "\uFEFF  {\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"OK from DeepSeek R1\"}}]}"
-    );
-    assertEquals("OK from DeepSeek R1",
-      bomParsed.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"));
-
-    org.json.JSONObject sseParsed = GeminiAccess.parseOpenAiOrSseJson(
-      "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n" +
-      "data: {\"choices\":[{\"delta\":{\"content\":\"GitHub\"}}]}\n\n" +
-      "data: [DONE]\n"
-    );
-    assertEquals("Hello GitHub",
-      sseParsed.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"));
-
-    // 2. Magic-byte GZIP decompression in openBodyStream even when Content-Encoding header is null!
-    java.io.ByteArrayOutputStream gzBuf = new java.io.ByteArrayOutputStream();
-    try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzBuf)) {
-      gz.write("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    }
-    final byte[] unlabelledGzip = gzBuf.toByteArray();
-    GeminiAccess.VerificationResult verMagicGz = new GeminiAccess(url -> new StubHttpsConnection(url) {
-      @Override public int getResponseCode() { return 200; }
-      @Override public String getContentEncoding() { return null; } // stripped/missing Content-Encoding header
-      @Override public java.io.InputStream getInputStream() { return new java.io.ByteArrayInputStream(unlabelledGzip); }
-    }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
-    assertEquals("openai/gpt-4o", verMagicGz.model);
-
-    // 3. Automatic fallback from models.github.ai/inference to models.inference.ai.azure.com with publisher prefix stripped
-    final java.util.List<String> requestedUrls = new java.util.ArrayList<>();
-    final java.util.List<String> requestedBodies = new java.util.ArrayList<>();
-    GeminiAccess.VerificationResult verAzure = new GeminiAccess(url -> new StubHttpsConnection(url) {
-      @Override public int getResponseCode() {
-        requestedUrls.add(url.toString());
-        requestedBodies.add(writtenBody());
-        if (url.toString().contains("models.github.ai")) {
-          return 200; // Primary returns non-JSON gateway HTML
-        }
-        return 200;
-      }
-      @Override public java.io.InputStream getInputStream() {
-        if (url.toString().contains("models.github.ai")) {
-          return new java.io.ByteArrayInputStream("<html>Gateway non-JSON</html>".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-        return new java.io.ByteArrayInputStream("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-      }
-    }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
-    assertEquals("openai/gpt-4o", verAzure.model);
-    int azureIdx = requestedUrls.indexOf("https://models.inference.ai.azure.com/chat/completions");
-    assertTrue("Expected Azure fallback URL in requests: " + requestedUrls, azureIdx >= 0);
-    assertTrue("Azure fallback must strip openai/ publisher prefix",
-      requestedBodies.get(azureIdx).contains("\"model\":\"gpt-4o\""));
-
-    // 4. DualBrainRouter.callGitHubModelOnce also falls back to Azure endpoint and strips reasoning tags
-    String answer = DualBrainRouter.callGitHubModelOnce(
-      "github_pat_1234567890abcdef1234567890", "deepseek/DeepSeek-R1", "System", "User", 1024,
-      url -> new StubHttpsConnection(url) {
-        @Override public int getResponseCode() {
-          return url.toString().contains("models.github.ai") ? 502 : 200;
-        }
-        @Override public java.io.InputStream getErrorStream() {
-          return new java.io.ByteArrayInputStream("Bad Gateway".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-        @Override public java.io.InputStream getInputStream() {
-          return new java.io.ByteArrayInputStream(
-            "{\"choices\":[{\"message\":{\"content\":\"<think>step 1</think>Solved via Azure GitHub Models!\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-          );
-        }
-      },
-      c -> {}
-    );
-    assertEquals("Solved via Azure GitHub Models!", answer);
-  }
-
-  @Test public void githubModelsCompactSystemPromptAndFreeTierTokenBudget() throws Exception {
-    // 1. Huge 24,000-char Gemini systemPrompt + math context is compacted below 2,300 chars while keeping math result
-    String hugeGeminiSystemPrompt = MobileTools.systemPrompt("You are Vishal Jarvis.", new org.json.JSONArray())
-      + "\n## Verified Exact Math Engine Result\nExact deterministic answer: 1500 + 270 = 1770\n"
-      + "\n## Internal Live Web Research Context\nKolkata weather is 28°C today.";
-    assertTrue("Full Gemini system prompt is > 15,000 chars", hugeGeminiSystemPrompt.length() > 15000);
-
-    String compacted = DualBrainRouter.buildCompactChatSystemPrompt(hugeGeminiSystemPrompt);
-    assertTrue("Compacted GitHub Models system prompt must fit inside free-tier token budget (<= 2300 chars)",
-      compacted.length() <= 2300);
-    assertTrue("Compacted prompt must preserve Verified Exact Math Engine Result",
-      compacted.contains("1500 + 270 = 1770"));
-    assertTrue("Compacted prompt must preserve Internal Live Web Research Context",
-      compacted.contains("Kolkata weather is 28°C today"));
-
-    // 2. HTML blueprints containing <!doctype html> are preserved up to 3600 chars
-    String htmlBlueprint = CodeArchitectEngine.buildSystemBlueprint("build 3D car");
-    String compactBlueprint = DualBrainRouter.buildCompactChatSystemPrompt(htmlBlueprint);
-    assertTrue(compactBlueprint.toLowerCase(java.util.Locale.ROOT).contains("<!doctype html>"));
-
-    // 3. callGitHubModelOnce enforces strict 4K budget on DeepSeek-R1 (max_tokens <= 1536, compact system prompt)
-    final java.util.List<String> capturedPayloads = new java.util.ArrayList<>();
-    String r1Reply = DualBrainRouter.callGitHubModelOnce(
-      "github_pat_1234567890abcdef1234567890",
-      "deepseek/DeepSeek-R1",
-      hugeGeminiSystemPrompt,
-      "1500 টাকার 18% GST কত?",
-      4096,
-      url -> new StubHttpsConnection(url) {
-        @Override public int getResponseCode() {
-          capturedPayloads.add(writtenBody());
-          return 200;
-        }
-        @Override public java.io.InputStream getInputStream() {
-          return new java.io.ByteArrayInputStream(
-            "{\"choices\":[{\"message\":{\"content\":\"মোট ১৭৭০ টাকা।\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-          );
-        }
-      },
-      c -> {}
-    );
-    assertEquals("মোট ১৭৭০ টাকা।", r1Reply);
-    org.json.JSONObject sentJson = new org.json.JSONObject(capturedPayloads.get(0));
-    assertTrue("DeepSeek-R1 max_tokens must be capped at 1536 to stay inside 4000-token limit",
-      sentJson.getInt("max_tokens") <= 1536);
-    String sentSys = sentJson.getJSONArray("messages").getJSONObject(0).getString("content");
-    assertTrue("DeepSeek-R1 system prompt must be compacted (<= 1700 chars)",
-      sentSys.length() <= 1700);
-  }
-
-  @Test public void groqApiKeySanitizationAndSmartRouting() throws Exception {
-    // 1. GeminiAccess.sanitizeKey strips GROQ_API_KEY=, quotes, Bearer, and invisible spaces
-    String sampleGroq = "gsk_" + "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
-    assertEquals(sampleGroq, GeminiAccess.sanitizeKey("GROQ_API_KEY=" + sampleGroq));
-    assertEquals(sampleGroq, GeminiAccess.sanitizeKey("GROQ_API_KEY = \"" + sampleGroq + "\""));
-    assertEquals(sampleGroq, GeminiAccess.sanitizeKey("Bearer '" + sampleGroq + "'"));
-    assertEquals(GeminiAccess.PROVIDER_GROQ, GeminiAccess.detectProvider("GROQ_API_KEY=" + sampleGroq, ""));
-
-    // 2. pickSmartGroqModel & shortModelLabel return real Groq LPU models
-    java.util.List<String> discovered = java.util.Arrays.asList(GeminiAccess.PREFERRED_GROQ_MODELS);
-    assertEquals("llama-3.3-70b-versatile",
-      GeminiAccess.pickSmartGroqModel("build a 3D racing game", discovered, true, false, false));
-    assertEquals("meta-llama/llama-4-scout-17b-16e-instruct",
-      GeminiAccess.pickSmartGroqModel("দেখো এই ছবিতে কী আছে", discovered, false, false, true));
-    assertEquals("Llama 3.3 70B",
-      GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GROQ, "llama-3.3-70b-versatile"));
-    assertEquals("Llama 4 Scout",
-      GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GROQ, "meta-llama/llama-4-scout-17b-16e-instruct"));
-
-    // 3. If a Groq key (gsk_...) is used in DualBrainRouter.callGitHubModelOnce, it routes to api.groq.com with a Groq model
-    final java.util.List<String> urls = new java.util.ArrayList<>();
-    final java.util.List<String> payloads = new java.util.ArrayList<>();
-    String groqReply = DualBrainRouter.callGitHubModelOnce(
-      "GROQ_API_KEY=" + sampleGroq,
-      "openai/gpt-4o",
-      "You are Vishal Jarvis.",
-      "হ্যালো জারভিস, কেমন আছো?",
-      1024,
-      url -> new StubHttpsConnection(url) {
-        @Override public int getResponseCode() {
-          urls.add(url.toString());
-          payloads.add(writtenBody());
-          return 200;
-        }
-        @Override public java.io.InputStream getInputStream() {
-          return new java.io.ByteArrayInputStream(
-            "{\"choices\":[{\"message\":{\"content\":\"আমি ভালো আছি! Groq LPU থেকে বলছি।\"}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-          );
-        }
-      },
-      c -> {}
-    );
-    assertEquals("আমি ভালো আছি! Groq LPU থেকে বলছি।", groqReply);
-    assertFalse(urls.isEmpty());
-    assertTrue("Groq key must route to api.groq.com, got: " + urls.get(0),
-      urls.get(0).startsWith("https://api.groq.com/openai/v1/chat/completions"));
-    org.json.JSONObject groqSent = new org.json.JSONObject(payloads.get(0));
-    assertEquals("llama-3.3-70b-versatile", groqSent.getString("model"));
   }
 
   @Test public void voiceAudioClarityAndActionAccuracyRegressionTests() throws Exception {
@@ -1173,18 +852,11 @@ public class AiAgentTest {
     assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("একটা 3D কার রেসিং গেম বানিয়ে দাও"));
     assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("build a cricket game"));
 
-    // 3. Compact system prompt fits cleanly within the 3600-char OpenAI budget without mid-sentence truncation
+    // 3. Compact system prompt fits cleanly within a tight Gemini token budget without mid-sentence truncation
     String compact = MobileTools.compactSystemPrompt("", new org.json.JSONArray());
     assertTrue("Compact prompt must include STRICT ACTION ACCURACY guardrail", compact.contains("STRICT ACTION ACCURACY"));
     assertTrue("Compact prompt should stay <= 3200 chars, got " + compact.length(), compact.length() <= 3200);
 
-    // 4. Groq failed_generation XML tool call salvage handles missing '>' after function name
-    org.json.JSONArray salvaged = AiAgent.parseFailedGenerationToolCalls(
-      "<function=mobile_action {\"action\":\"open_app\",\"app\":\"youtube\"}</function>"
-    );
-    assertEquals(1, salvaged.length());
-    assertEquals("mobile_action", salvaged.getJSONObject(0).getString("name"));
-    assertEquals("open_app", salvaged.getJSONObject(0).getJSONObject("args").getString("action"));
   }
 
   @Test public void worldTasteThreePipelineAndBlueprints() throws Exception {
@@ -1221,204 +893,8 @@ public class AiAgentTest {
     assertTrue(js.contains("bioluminescent-cove"));
   }
 
-  @Test public void omniRouteGatewayRoutingCompressionAndSecurityTests() throws Exception {
-    OmniRouteEngine.clearCooldowns();
-
-    // 1. Custom OmniRoute URL validation + SSRF guard
-    assertEquals("", OmniRouteEngine.validateCustomEndpoint(""));
-    assertEquals("https://omni.example.com/v1", OmniRouteEngine.validateCustomEndpoint("https://omni.example.com/v1/chat/completions"));
-    assertEquals("https://router.example.org:8443/api/v1", OmniRouteEngine.validateCustomEndpoint("https://router.example.org:8443/api/v1/models/"));
-    String[] unsafeUrls = {
-      "http://omni.example.com/v1",
-      "https://user:secret@omni.example.com/v1",
-      "https://localhost:3000/v1",
-      "https://127.0.0.1/v1",
-      "https://169.254.169.254/latest",
-      "https://192.168.1.10/v1",
-      "https://10.0.0.5/v1",
-      "https://172.16.4.2/v1"
-    };
-    for (String bad : unsafeUrls) {
-      boolean rejected = false;
-      try {
-        OmniRouteEngine.validateCustomEndpoint(bad);
-      } catch (IllegalArgumentException expected) {
-        rejected = true;
-      }
-      assertTrue("Unsafe OmniRoute URL must be rejected: " + bad, rejected);
-    }
-
-    // 2. Provider auto-detection, model matching & clean badges
-    assertEquals(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.detectProvider("sk-or-v1-abcdefghijklmnopqrstuvwxyz1234", ""));
-    assertEquals(GeminiAccess.PROVIDER_OPENAI, GeminiAccess.detectProvider("sk-proj-abcdefghijklmnopqrstuvwxyz1234", ""));
-    assertEquals(GeminiAccess.PROVIDER_DEEPSEEK, GeminiAccess.detectProvider("sk-abcdefghijklmnopqrstuvwxyz1234", "deepseek-chat"));
-    assertEquals(GeminiAccess.PROVIDER_CUSTOM, GeminiAccess.detectProvider("sk-omni-custom-key-1234567890", "", "https://omni.example.com/v1"));
-    assertEquals("Claude Sonnet 4", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4"));
-    assertEquals("GPT-4.1", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_OPENAI, "gpt-4.1"));
-    assertEquals("DeepSeek Chat", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_DEEPSEEK, "deepseek-chat"));
-    assertEquals("Codestral", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_MISTRAL, "codestral-latest"));
-    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-3.7-sonnet"));
-    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_OPENAI, "o4-mini"));
-    assertTrue(OmniRouteEngine.isReasoningModel("openai/o4-mini"));
-    assertTrue(OmniRouteEngine.isReasoningModel("deepseek-reasoner"));
-    assertFalse(OmniRouteEngine.isReasoningModel("anthropic/claude-sonnet-4"));
-
-    // 3. Quota-aware cooldown circuit breaker skips rate-limited 429 models
-    long now = 1_700_000_000_000L;
-    java.util.List<String> pool = java.util.Arrays.asList("anthropic/claude-sonnet-4", "openai/gpt-4.1", "google/gemini-2.5-flash");
-    OmniRouteEngine.recordFailure(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", 429, now);
-    java.util.List<String> reordered = OmniRouteEngine.orderAvailableCandidates(GeminiAccess.PROVIDER_OPENROUTER, pool, now + 1000L);
-    assertEquals("openai/gpt-4.1", reordered.get(0));
-    assertEquals("anthropic/claude-sonnet-4", reordered.get(2));
-    assertFalse(OmniRouteEngine.isCoolingDown(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", now + 60_000L));
-    OmniRouteEngine.recordSuccess(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4");
-
-    // 4. RTK / Caveman token & history compression
-    String noisyPrompt = "Hello   world   from   Jarvis   \n\n\n\n<!-- verbose build remark -->\n\nKeep line 2";
-    OmniRouteEngine.CompressionResult compressed = OmniRouteEngine.compressPromptText(noisyPrompt, 0);
-    assertFalse(compressed.text.contains("verbose build remark"));
-    assertTrue(compressed.estimatedTokensSaved > 0);
-    assertTrue(compressed.text.contains("Keep line 2"));
-
-    org.json.JSONArray msgs = new org.json.JSONArray()
-      .put(new org.json.JSONObject().put("role", "system").put("content", "System prompt"))
-      .put(new org.json.JSONObject().put("role", "user").put("content", "Turn 1"))
-      .put(new org.json.JSONObject().put("role", "assistant").put("content", new String(new char[900]).replace('\0', 'a')))
-      .put(new org.json.JSONObject().put("role", "user").put("content", "Recent 1"))
-      .put(new org.json.JSONObject().put("role", "assistant").put("content", "Recent 2"))
-      .put(new org.json.JSONObject().put("role", "user").put("content", "Recent 3"))
-      .put(new org.json.JSONObject().put("role", "user").put("content", "Latest message"));
-    OmniRouteEngine.MessagesCompressionResult msgRes = OmniRouteEngine.compressOpenAiMessages(msgs, 260);
-    assertTrue(msgRes.estimatedTokensSaved > 100);
-    assertEquals("System prompt", msgRes.messages.getJSONObject(0).getString("content"));
-    assertEquals("Latest message", msgRes.messages.getJSONObject(6).getString("content"));
-
-    // 5. Mock OpenRouter & Custom OmniRoute verification over HttpsURLConnection
-    java.util.List<String> hitUrls = new java.util.ArrayList<>();
-    java.util.Map<String, String> seenHeaders = new java.util.LinkedHashMap<>();
-    GeminiAccess mockAccess = new GeminiAccess(url -> {
-      hitUrls.add(url.toString());
-      return new StubHttpsConnection(url) {
-        @Override public void setRequestProperty(String k, String v) {
-          super.setRequestProperty(k, v);
-          seenHeaders.put(k, v);
-        }
-        @Override public int getResponseCode() {
-          return url.toString().endsWith("/models") ? 200 : 200;
-        }
-        @Override public java.io.InputStream getInputStream() {
-          return new java.io.ByteArrayInputStream(
-            "{\"data\":[{\"id\":\"anthropic/claude-sonnet-4\"},{\"id\":\"openai/gpt-4.1\"}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-          );
-        }
-      };
-    });
-    GeminiAccess.VerificationResult orRes = mockAccess.verifyAndDetectModel("sk-or-v1-testtoken1234567890", "", c -> {});
-    assertEquals(GeminiAccess.PROVIDER_OPENROUTER, orRes.provider);
-    assertEquals("anthropic/claude-sonnet-4", orRes.model);
-    assertEquals("https://openrouter.ai/api/v1/models", hitUrls.get(0));
-    assertEquals(OmniRouteEngine.OPENROUTER_REFERER, seenHeaders.get("HTTP-Referer"));
-
-    // 6. Single-key cross-gateway resolution (Claude Sonnet, Grok 3, DeepSeek, GPT-4.1 via 1 OpenRouter or GitHub token)
-    OmniRouteEngine.RouteTarget claudeViaOr = OmniRouteEngine.resolveTargetForModel(
-      "anthropic/claude-sonnet-4", "AIzaSyTest1234567890", "", "sk-or-v1-hubtoken1234567890", ""
-    );
-    assertNotNull(claudeViaOr);
-    assertEquals(GeminiAccess.PROVIDER_OPENROUTER, claudeViaOr.provider);
-    assertEquals("anthropic/claude-sonnet-4", claudeViaOr.model);
-
-    OmniRouteEngine.RouteTarget grokViaGh = OmniRouteEngine.resolveTargetForModel(
-      "x-ai/grok-3", "AIzaSyTest1234567890", "", "", "ghp_githubtoken1234567890"
-    );
-    assertNotNull(grokViaGh);
-    assertEquals(GeminiAccess.PROVIDER_GITHUB, grokViaGh.provider);
-    assertEquals("xai/grok-3", grokViaGh.model);
-
-    OmniRouteEngine.RouteTarget freeDeepSeekViaOr = OmniRouteEngine.resolveTargetForModel(
-      "deepseek-reasoner", "", "", "sk-or-v1-hubtoken1234567890", ""
-    );
-    assertNotNull(freeDeepSeekViaOr);
-    assertEquals(GeminiAccess.PROVIDER_OPENROUTER, freeDeepSeekViaOr.provider);
-    assertEquals("deepseek/deepseek-r1:free", freeDeepSeekViaOr.model);
-
-    // 7. Live Server Auto-Router builds deduplicated multi-gateway failover plan and pushes cooling targets to the back
-    OmniRouteEngine.clearCooldowns();
-    OmniRouteEngine.recordFailure(GeminiAccess.PROVIDER_GEMINI, "gemini-2.5-flash", 429);
-    java.util.List<OmniRouteEngine.RouteTarget> livePlan = OmniRouteEngine.buildLiveAutoPlan(
-      "Explain quantum tunneling step by step",
-      false,
-      true,
-      false,
-      "AIzaSyTest1234567890",
-      "",
-      java.util.Arrays.asList("gemini-2.5-flash", "gemini-2.5-pro"),
-      "sk-or-v1-hubtoken1234567890",
-      java.util.Arrays.asList("openrouter/free", "anthropic/claude-sonnet-4", "x-ai/grok-3"),
-      "ghp_githubtoken1234567890",
-      java.util.Arrays.asList("openai/gpt-4.1", "xai/grok-3", "deepseek/DeepSeek-R1")
-    );
-    assertTrue("Live plan must include multiple healthy servers", livePlan.size() >= 6);
-    assertFalse("Cooling-down gemini-2.5-flash must not be first in live plan",
-      "gemini-2.5-flash".equals(livePlan.get(0).model));
-    OmniRouteEngine.clearCooldowns();
-
-    // 8. Model labels & GitHub xAI Grok / OpenRouter Free matching
-    assertEquals("OpenRouter Free", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_OPENROUTER, "openrouter/free"));
-    assertEquals("Grok 3", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_GITHUB, "xai/grok-3"));
-    assertEquals("DeepSeek R1 Free", GeminiAccess.shortModelLabel(GeminiAccess.PROVIDER_OPENROUTER, "deepseek/deepseek-r1:free"));
-    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_GITHUB, "xai/grok-3"));
-    assertTrue(GeminiAccess.isProviderModelMatch(GeminiAccess.PROVIDER_OPENROUTER, "openrouter/free"));
-
-    // 9. Large (>600KB) OpenRouter /models catalog & HTTP 402 insufficient-credits cooldown failover
-    StringBuilder bigCatalog = new StringBuilder("{\"data\":[{\"id\":\"openrouter/free\"}");
-    for (int idx = 0; idx < 6500; idx++) {
-      bigCatalog.append(",{\"id\":\"vendor/model-entry-").append(idx)
-        .append("\",\"description\":\"Extended live gateway catalog metadata padding entry ")
-        .append(idx).append("\"}");
-    }
-    bigCatalog.append("]}");
-    byte[] bigCatalogBytes = bigCatalog.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    assertTrue("Simulated OpenRouter catalog must exceed 600KB", bigCatalogBytes.length > 600_000);
-    GeminiAccess largeCatalogAccess = new GeminiAccess(url -> new StubHttpsConnection(url) {
-      @Override public int getResponseCode() { return 200; }
-      @Override public java.io.InputStream getInputStream() {
-        return new java.io.ByteArrayInputStream(bigCatalogBytes);
-      }
-    });
-    GeminiAccess.VerificationResult largeRes = largeCatalogAccess.verifyAndDetectModel("sk-or-v1-largetoken1234567890", "", c -> {});
-    assertEquals(GeminiAccess.PROVIDER_OPENROUTER, largeRes.provider);
-    assertTrue(largeRes.availableModels.contains("openrouter/free"));
-
-    GeminiAccess.Failure creditFail = GeminiAccess.failure(
-      GeminiAccess.PROVIDER_OPENROUTER, 402, "{\"error\":{\"message\":\"Insufficient credits\"}}"
-    );
-    assertEquals("INSUFFICIENT_CREDITS", creditFail.code);
-    assertEquals(402, creditFail.status);
-
-    OmniRouteEngine.clearCooldowns();
-    long creditNow = 1_700_000_000_000L;
-    OmniRouteEngine.recordFailure(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", 402, creditNow);
-    assertTrue(OmniRouteEngine.isCoolingDown(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", creditNow + 300_000L));
-    java.util.List<String> reorderedAfter402 = OmniRouteEngine.orderAvailableCandidates(
-      GeminiAccess.PROVIDER_OPENROUTER,
-      java.util.Arrays.asList("anthropic/claude-sonnet-4", "openrouter/free", "deepseek/deepseek-chat-v3-0324:free"),
-      creditNow + 10_000L
-    );
-    assertEquals("openrouter/free", reorderedAfter402.get(0));
-    assertEquals("anthropic/claude-sonnet-4", reorderedAfter402.get(2));
-    assertFalse(OmniRouteEngine.isCoolingDown(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4", creditNow + 601_000L));
-    assertTrue("402 on OpenRouter must enable free-only credit protection",
-      OmniRouteEngine.isOpenRouterCreditLimited(creditNow + 10_000L));
-    OmniRouteEngine.markOpenRouterCreditLimited();
-    String pickedAfter402 = GeminiAccess.pickSmartOpenRouterModel(
-      "Build a snake game",
-      java.util.Arrays.asList("anthropic/claude-sonnet-4", "x-ai/grok-3", "deepseek/deepseek-chat-v3-0324:free", "openrouter/free"),
-      true, false, false
-    );
-    assertEquals("deepseek/deepseek-chat-v3-0324:free", pickedAfter402);
-    OmniRouteEngine.clearCooldowns();
-
-    // 10. Live Code Writer streaming <think> split-tag filter, reasoning_content detection, intent routing & JSON salvage
+  @Test public void thinkTagFilterCanvasIntentAndJsonSalvage() throws Exception {
+    // Live Code Writer streaming <think> split-tag filter, intent routing & JSON salvage
     CodeArchitectEngine.ThinkTagFilter filter = new CodeArchitectEngine.ThinkTagFilter();
     StringBuilder streamedHtml = new StringBuilder();
     streamedHtml.append(filter.feed("<thi"));
@@ -1429,11 +905,6 @@ public class AiAgentTest {
     assertFalse(filter.isInsideThink());
     streamedHtml.append(filter.flush());
     assertEquals("<!doctype html><html><body>OK</body></html>", streamedHtml.toString());
-
-    org.json.JSONObject reasonChunk = new org.json.JSONObject("{\"choices\":[{\"delta\":{\"reasoning_content\":\"Planning 3D scene\",\"content\":\"\"}}]}");
-    CodeArchitectEngine.OpenAiDelta reasonDelta = CodeArchitectEngine.extractOpenAiDelta(reasonChunk);
-    assertTrue(reasonDelta.hasReasoning);
-    assertEquals("", reasonDelta.content);
 
     assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("Build a cricket game with live score"));
     assertTrue(CodeArchitectEngine.isInteractiveHtmlBuildRequest("ekta snake game banao"));
@@ -1448,50 +919,6 @@ public class AiAgentTest {
     assertEquals("html", salvagedCanvas.optString("kind"));
     assertEquals("Neon Racer", salvagedCanvas.optString("title"));
     assertTrue(salvagedCanvas.optString("query").contains("3D car racing"));
-  }
-
-  @Test public void nativeVoiceRoutingLanguageFallbackAndWavHeader() {
-    java.util.List<OmniRouteEngine.RouteTarget> geminiFirst = java.util.Collections.singletonList(
-      new OmniRouteEngine.RouteTarget(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.PROVIDER_GEMINI, "AIzaTest1234", "gemini-2.5-flash")
-    );
-    java.util.List<OmniRouteEngine.RouteTarget> openRouterFirst = java.util.Collections.singletonList(
-      new OmniRouteEngine.RouteTarget(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.PROVIDER_OPENROUTER, "sk-or-test", "openrouter/free")
-    );
-
-    // Explicit OpenRouter / GitHub slots always use native voice loop even when primary key is Gemini
-    assertTrue(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_OPENROUTER, GeminiAccess.PROVIDER_GEMINI, true, false, geminiFirst));
-    assertTrue(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_GITHUB, GeminiAccess.PROVIDER_GEMINI, true, false, geminiFirst));
-    // AUTO slot strictly mirrors the top healthy server in buildLiveAutoPlan
-    assertFalse(OmniRouteEngine.shouldUseNativeVoice(JarvisPrefs.SLOT_AUTO, GeminiAccess.PROVIDER_GEMINI, true, false, geminiFirst));
-    assertTrue(OmniRouteEngine.shouldUseNativeVoice(JarvisPrefs.SLOT_AUTO, GeminiAccess.PROVIDER_GEMINI, true, false, openRouterFirst));
-    // Primary non-Gemini provider (e.g. Groq / Grok) uses native voice
-    assertTrue(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.PROVIDER_GROQ, true, false, java.util.Collections.emptyList()));
-    // Primary Gemini uses Gemini Live unless forceNative
-    assertFalse(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.PROVIDER_GEMINI, true, false, java.util.Collections.emptyList()));
-    assertTrue(OmniRouteEngine.shouldUseNativeVoice(GeminiAccess.PROVIDER_GEMINI, GeminiAccess.PROVIDER_GEMINI, true, true, java.util.Collections.emptyList()));
-
-    // Language fallback steps bn-IN -> en-IN -> en-US on service/language errors
-    assertEquals("en-IN", OmniRouteEngine.nextNativeSpeechLanguage(null, "bn-IN", 12));
-    assertEquals("en-US", OmniRouteEngine.nextNativeSpeechLanguage("en-IN", "bn-IN", 5));
-    assertEquals("en-US", OmniRouteEngine.nextNativeSpeechLanguage("en-US", "bn-IN", 11));
-    assertEquals("bn-IN", OmniRouteEngine.nextNativeSpeechLanguage(null, "bn-IN", 7));
-
-    // RIFF/WAVE PCM16 mono 16kHz header verification
-    byte[] pcm = new byte[] { 1, 2, 3, 4, 5, 6 };
-    byte[] wav = OmniRouteEngine.encodePcm16ToWav(pcm, 16000);
-    assertEquals(44 + pcm.length, wav.length);
-    assertEquals('R', wav[0]);
-    assertEquals('I', wav[1]);
-    assertEquals('F', wav[2]);
-    assertEquals('F', wav[3]);
-    assertEquals('W', wav[8]);
-    assertEquals('A', wav[9]);
-    assertEquals('V', wav[10]);
-    assertEquals('E', wav[11]);
-    assertEquals(16000 & 0xff, wav[24] & 0xff);
-    assertEquals((16000 >> 8) & 0xff, wav[25] & 0xff);
-    assertEquals(pcm.length, wav[40] & 0xff);
-    assertEquals(5, wav[48]);
   }
 
   private static class StubHttpsConnection extends javax.net.ssl.HttpsURLConnection {
@@ -1509,111 +936,114 @@ public class AiAgentTest {
     @Override public java.security.cert.Certificate[] getServerCertificates() { return null; }
   }
 
-  @Test public void providerFixesExplicitSlotQuotaTokenParamsAndCatalog() throws Exception {
-    // Custom OmniRoute URL must not hijack a recognisable OpenAI key.
-    assertEquals(GeminiAccess.PROVIDER_OPENAI,
-      GeminiAccess.detectProvider("sk-proj-test1234567890", "gpt-4.1", "https://gateway.example.com/v1"));
-    assertEquals(GeminiAccess.PROVIDER_OPENAI,
-      GeminiAccess.detectProvider("sk-test1234567890", "gpt-5", "https://gateway.example.com/v1"));
-    assertEquals(GeminiAccess.PROVIDER_CUSTOM,
-      GeminiAccess.detectProvider("gatewaykey1234567890", "gpt-4.1", "https://gateway.example.com/v1"));
-    assertEquals(GeminiAccess.PROVIDER_OPENAI, GeminiAccess.detectProvider("", "gpt-5-mini", ""));
+  @Test public void geminiVerifyRejectsNonGeminiKeysWithoutNetwork() throws Exception {
+    final int[] calls = { 0 };
+    GeminiAccess access = new GeminiAccess(url -> {
+      calls[0]++;
+      throw new AssertionError("Non-Gemini key must never reach the network: " + url);
+    });
+    String[] nonGeminiKeys = {
+      "sk-proj-1234567890abcdefghijklmnop",
+      "sk-or-v1-1234567890abcdefghijklmnop",
+      "ghp_1234567890abcdefghijklmnopqrstuv",
+      "gsk_1234567890abcdefghijklmnopqrstuv",
+      "xai-1234567890abcdefghijklmnopqrstuv"
+    };
+    for (String bad : nonGeminiKeys) {
+      try {
+        access.verifyAndDetectModel(bad, "gemini-2.5-flash", c -> {});
+        fail("Expected non-Gemini key to be rejected");
+      } catch (GeminiAccess.Failure expected) {
+        assertEquals("GEMINI_KEY_REQUIRED", expected.code);
+        assertTrue(expected.getMessage().contains("Gemini"));
+      }
+    }
+    try {
+      access.createLiveToken(nonGeminiKeys[0], c -> {});
+      fail("Expected Live token minting to reject a non-Gemini key");
+    } catch (GeminiAccess.Failure expected) {
+      assertEquals("GEMINI_KEY_REQUIRED", expected.code);
+    }
+    assertEquals("A non-Gemini key must not be sent anywhere", 0, calls[0]);
+    // Transcription with a non-Gemini key is a no-op, not a network call.
+    assertEquals("", access.transcribeWavAudio(nonGeminiKeys[0], new byte[100], "bn-IN", c -> {}));
+    assertEquals(0, calls[0]);
+  }
 
+  @Test public void geminiVerifyAndTranscribeUseGeminiEndpointOnly() throws Exception {
+    final java.util.List<String> hitUrls = new java.util.ArrayList<>();
+    final java.util.List<java.util.Map<String, String>> seenHeaders = new java.util.ArrayList<>();
+    GeminiAccess access = new GeminiAccess(url -> new StubHttpsConnection(url) {
+      @Override public int getResponseCode() {
+        hitUrls.add(url.toString());
+        seenHeaders.add(new java.util.LinkedHashMap<>(reqHeaders));
+        return 200;
+      }
+      @Override public java.io.InputStream getInputStream() {
+        String body = url.toString().contains(":generateContent")
+          ? "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"আমি ভালো আছি\"}]}}]}"
+          : "{\"name\":\"models/gemini-2.5-flash\",\"supportedGenerationMethods\":[\"generateContent\"]}";
+        return new java.io.ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      }
+    });
+    // A stale non-Gemini saved model auto-detects back to the Gemini default.
+    GeminiAccess.VerificationResult ver =
+      access.verifyAndDetectModel("AIzaSyD1234567890abcdefghijklmnopqrstu", "gpt-4o", c -> {});
+    assertEquals(GeminiAccess.PROVIDER_GEMINI, ver.provider);
+    assertEquals("Google Gemini", ver.providerLabel());
+    assertEquals(GeminiAccess.DEFAULT_GEMINI_MODEL, ver.model);
+    assertTrue(ver.autoDetectedModel);
+    assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash", hitUrls.get(0));
+    assertEquals("AIzaSyD1234567890abcdefghijklmnopqrstu", seenHeaders.get(0).get("x-goog-api-key"));
+
+    String transcript = access.transcribeWavAudio(
+      "AIzaSyD1234567890abcdefghijklmnopqrstu", new byte[100], "bn-IN", c -> {});
+    assertEquals("আমি ভালো আছি", transcript);
+    assertTrue(hitUrls.get(1).startsWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"));
+    assertEquals("AIzaSyD1234567890abcdefghijklmnopqrstu", seenHeaders.get(1).get("x-goog-api-key"));
+  }
+
+  @Test public void geminiFailureWordingAndQuota() throws Exception {
     // insufficient_quota is distinct from a transient 429 rate limit.
-    GeminiAccess.Failure quota = GeminiAccess.failure(GeminiAccess.PROVIDER_OPENAI, 429,
+    GeminiAccess.Failure quota = GeminiAccess.failure(429,
       "{\"error\":{\"message\":\"You exceeded your current quota\",\"code\":\"insufficient_quota\"}}");
     assertEquals("INSUFFICIENT_QUOTA", quota.code);
-    assertTrue(quota.getMessage().contains("insufficient_quota"));
-    GeminiAccess.Failure rate = GeminiAccess.failure(GeminiAccess.PROVIDER_OPENAI, 429,
-      "{\"error\":{\"message\":\"Rate limit reached\",\"code\":\"rate_limit_exceeded\"}}");
+    assertTrue(quota.getMessage().contains("Gemini"));
+    GeminiAccess.Failure rate = GeminiAccess.failure(429,
+      "{\"error\":{\"message\":\"Rate limit reached\",\"code\":\"RESOURCE_EXHAUSTED\"}}");
     assertEquals("QUOTA_EXCEEDED", rate.code);
-
-    // o-series / GPT-5 require max_completion_tokens on OpenAI and GitHub.
-    assertTrue(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_OPENAI, "o4-mini"));
-    assertTrue(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_OPENAI, "gpt-5"));
-    assertTrue(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_GITHUB, "openai/o3-mini"));
-    assertFalse(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_OPENAI, "gpt-4.1"));
-    assertFalse(GeminiAccess.requiresMaxCompletionTokens(GeminiAccess.PROVIDER_OPENROUTER, "openai/gpt-5"));
-    org.json.JSONObject req = GeminiAccess.putTokenLimit(new org.json.JSONObject(),
-      GeminiAccess.PROVIDER_OPENAI, "o3-mini", 1024);
-    assertEquals(1024, req.getInt("max_completion_tokens"));
-    assertFalse(req.has("max_tokens"));
-
-    // 400 parameter errors are recognised so models are not rotated pointlessly.
-    assertTrue(GeminiAccess.isParameterError(GeminiAccess.failure(GeminiAccess.PROVIDER_OPENAI, 400,
-      "{\"error\":{\"message\":\"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.\"}}")));
-    assertFalse(GeminiAccess.isParameterError(GeminiAccess.failure(GeminiAccess.PROVIDER_OPENAI, 400,
-      "{\"error\":{\"message\":\"context length exceeded\"}}")));
-
-    // Smart GitHub picker is intersected with the discovered catalog.
-    assertEquals("openai/gpt-4o-mini", GeminiAccess.pickSmartGithubModel(
-      "describe this photo", java.util.Arrays.asList("openai/gpt-4o-mini"), false, false, true, false));
-    assertEquals("openai/gpt-4o", GeminiAccess.pickSmartGithubModel(
-      "describe this photo", java.util.Arrays.asList("openai/gpt-4o", "openai/gpt-4o-mini"), false, false, true, false));
-
-    // Same-provider fallback rotation is capped.
-    assertTrue(GeminiAccess.providerFallbackCandidates(GeminiAccess.PROVIDER_GITHUB, "openai/gpt-4o").size() <= 3);
-    assertTrue(GeminiAccess.providerFallbackCandidates(GeminiAccess.PROVIDER_OPENROUTER, "anthropic/claude-sonnet-4").size() <= 3);
-
-    // Explicit-save slot mapping, including the OpenAI slot.
-    assertEquals(GeminiAccess.PROVIDER_OPENAI, MainActivity.slotForProvider(GeminiAccess.PROVIDER_OPENAI));
-    assertEquals(GeminiAccess.PROVIDER_GITHUB, MainActivity.slotForProvider(GeminiAccess.PROVIDER_GITHUB));
-    assertEquals(GeminiAccess.PROVIDER_OPENROUTER, MainActivity.slotForProvider(GeminiAccess.PROVIDER_OPENROUTER));
-    assertEquals(GeminiAccess.PROVIDER_GEMINI, MainActivity.slotForProvider(GeminiAccess.PROVIDER_GEMINI));
-    assertTrue(OmniRouteEngine.shouldUseNativeVoice(
-      GeminiAccess.PROVIDER_OPENAI, GeminiAccess.PROVIDER_OPENAI, true, false, java.util.Collections.emptyList()));
+    GeminiAccess.Failure invalid = GeminiAccess.failure(400,
+      "{\"error\":{\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\"}}");
+    assertEquals("API_KEY_INVALID", invalid.code);
+    assertTrue(invalid.getMessage().contains("Google AI Studio"));
   }
 
-  @Test public void githubVerifyStopsOnTokenLevelErrorsWithoutAzureMasking() throws Exception {
-    final int[] calls = { 0 };
-    try {
-      new GeminiAccess(url -> new StubHttpsConnection(url) {
-        @Override public int getResponseCode() { calls[0]++; return 403; }
-        @Override public java.io.InputStream getErrorStream() {
-          return new java.io.ByteArrayInputStream(
-            "{\"error\":{\"message\":\"token lacks models permission\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-      }).verifyGitHubModels("github_pat_1234567890abcdef1234567890", "openai/gpt-4o", c -> {});
-      fail("Expected GitHub verify to surface the 403");
-    } catch (GeminiAccess.Failure expected) {
-      assertEquals(403, expected.status);
-      assertTrue(expected.getMessage().contains("Models: Read-only"));
-    }
-    assertEquals("401/403/429 must not ping every model or the Azure mirror", 1, calls[0]);
+  @Test public void geminiOnlyMigrationNormalization() {
+    // Saved model names normalize to Gemini; anything else becomes the default.
+    assertEquals("gemini-2.5-pro", JarvisPrefs.normalizeModelName("gemini-2.5-pro"));
+    assertEquals("gemini-2.5-flash", JarvisPrefs.normalizeModelName("models/gemini-2.5-flash"));
+    assertEquals(GeminiAccess.DEFAULT_GEMINI_MODEL, JarvisPrefs.normalizeModelName("gpt-4o"));
+    assertEquals(GeminiAccess.DEFAULT_GEMINI_MODEL, JarvisPrefs.normalizeModelName("anthropic/claude-sonnet-4"));
+    assertEquals(GeminiAccess.DEFAULT_GEMINI_MODEL, JarvisPrefs.normalizeModelName("gemini-3.5-flash"));
+    assertEquals(GeminiAccess.DEFAULT_GEMINI_MODEL, JarvisPrefs.normalizeModelName(""));
+    assertEquals(GeminiAccess.DEFAULT_GEMINI_MODEL, JarvisPrefs.normalizeModelName(null));
+
+    // Migration deletes exactly the obsolete multi-provider prefs and
+    // never notes/reminders/wake/Gemini settings.
+    assertTrue(JarvisPrefs.isObsoletePrefKey("pro.activeSlot"));
+    assertTrue(JarvisPrefs.isObsoletePrefKey("pro.dualBrainModel"));
+    assertTrue(JarvisPrefs.isObsoletePrefKey("pro.githubDiscoveredModels"));
+    assertTrue(JarvisPrefs.isObsoletePrefKey("pro.openrouterModel"));
+    assertTrue(JarvisPrefs.isObsoletePrefKey("pro.omniEndpoint"));
+    assertFalse(JarvisPrefs.isObsoletePrefKey("pro.notes"));
+    assertFalse(JarvisPrefs.isObsoletePrefKey("pro.reminders"));
+    assertFalse(JarvisPrefs.isObsoletePrefKey(JarvisPrefs.WAKE_WORD));
+    assertFalse(JarvisPrefs.isObsoletePrefKey(JarvisPrefs.GEMINI_DISCOVERED_MODELS));
+    assertFalse(JarvisPrefs.isObsoletePrefKey(JarvisPrefs.FALLBACK_MODEL));
+    assertFalse(JarvisPrefs.obsoletePrefKeys().contains("model"));
+    assertFalse(JarvisPrefs.obsoletePrefKeys().contains("provider"));
+
+    assertEquals(GeminiAccess.PROVIDER_GEMINI, JarvisPrefs.activeSlot(null));
   }
 
-  @Test public void openAiVerifyPingsChatAndSurfacesInsufficientQuota() throws Exception {
-    final java.util.List<String> hitUrls = new java.util.ArrayList<>();
-    try {
-      new GeminiAccess(url -> {
-        hitUrls.add(url.toString());
-        return new StubHttpsConnection(url) {
-          @Override public int getResponseCode() {
-            return url.toString().endsWith("/models") ? 200 : 429;
-          }
-          @Override public java.io.InputStream getInputStream() {
-            return new java.io.ByteArrayInputStream(
-              "{\"data\":[{\"id\":\"gpt-4.1\"}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-          }
-          @Override public java.io.InputStream getErrorStream() {
-            return new java.io.ByteArrayInputStream(
-              "{\"error\":{\"message\":\"You exceeded your current quota\",\"code\":\"insufficient_quota\"}}"
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-          }
-        };
-      }).verifyAndDetectModel("sk-proj-test1234567890abcdef", "", c -> {});
-      fail("Expected OpenAI verify chat ping to surface insufficient_quota");
-    } catch (GeminiAccess.Failure expected) {
-      assertEquals("INSUFFICIENT_QUOTA", expected.code);
-    }
-    assertTrue(hitUrls.contains("https://api.openai.com/v1/models"));
-    assertTrue(hitUrls.contains("https://api.openai.com/v1/chat/completions"));
-  }
-
-  @Test public void streamsGitHubModelsAndOpenRouterButKeepsGroqNonStreaming() {
-    assertTrue(AiAgent.shouldStreamOpenAi(GeminiAccess.PROVIDER_GITHUB));
-    assertTrue(AiAgent.shouldStreamOpenAi(GeminiAccess.PROVIDER_OPENROUTER));
-    assertTrue(AiAgent.shouldStreamOpenAi(GeminiAccess.PROVIDER_OPENAI));
-    assertFalse(AiAgent.shouldStreamOpenAi(GeminiAccess.PROVIDER_GROQ));
-  }
 }

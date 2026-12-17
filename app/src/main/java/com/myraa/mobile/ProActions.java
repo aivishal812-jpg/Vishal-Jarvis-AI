@@ -103,8 +103,8 @@ final class ProActions {
 
       if (needsArchitect) {
         String key = "";
-        try { key = CredentialVault.read(activity.getSharedPreferences("myraa.mobile.v1", android.content.Context.MODE_PRIVATE)); } catch (Exception ignored) { key = ""; }
-        if (!key.isEmpty() || DualBrainRouter.hasSecondaryBrain(activity)) {
+        try { key = GeminiAccess.sanitizeKey(CredentialVault.read(activity.getSharedPreferences("myraa.mobile.v1", android.content.Context.MODE_PRIVATE))); } catch (Exception ignored) { key = ""; }
+        if (GeminiAccess.isGeminiKey(key)) {
           final String finalTitle = CodeArchitectEngine.deriveTitle(specHint.isEmpty() ? rawText : specHint, titleArg);
           final String finalSpec = !queryArg.isEmpty()
             ? queryArg
@@ -162,7 +162,7 @@ final class ProActions {
   }
 
   /**
-   * Resiliently normalizes open_canvas payloads from Gemini Live, Gemini Flash, Groq, or Grok.
+   * Resiliently normalizes open_canvas payloads from Gemini Live and Gemini Flash.
    * Accepts standard keys (q/options/answer/explain, front/back, label/value) as well as common
    * LLM aliases (question/choices/correctAnswer, term/definition, name/amount), wrapper objects,
    * markdown code fences, and Bengali numeric strings. Rejects genuinely empty/invalid items so

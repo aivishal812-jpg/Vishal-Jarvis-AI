@@ -272,7 +272,7 @@ final class Real3DGeneratorClient {
         out.put("repoId", repoId);
         if (hfToken.isEmpty()) {
           out.put("ok", true).put("mode", "catalog_fallback").put("glbUrl", matched.glbUrl)
-            .put("message", "Settings → Dual-Brain & 3D Keys-এ ফ্রি Hugging Face টোকেন (hf_…) দিলে " + repoId + " ক্লাউড 3D ব্রিজ চালু হবে। এখনই রিয়েল PBR 3D লোড হচ্ছে।");
+            .put("message", "Settings → 3D Cloud Studio Keys-এ ফ্রি Hugging Face টোকেন (hf_…) দিলে " + repoId + " ক্লাউড 3D ব্রিজ চালু হবে। এখনই রিয়েল PBR 3D লোড হচ্ছে।");
           return out;
         }
         String metaUrl = "https://huggingface.co/api/models/" + repoId;

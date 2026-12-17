@@ -263,7 +263,7 @@ public final class MobileTools {
   }
 
   /**
-   * Compact, high-signal system prompt tailored for Groq's TPM limits (~70% fewer tokens than full prompt)
+   * Compact, high-signal system prompt for tight Gemini token budgets (~70% fewer tokens than full prompt)
    * while preserving every phone capability, internal research, and master writing/coding quality.
    */
   public static String compactSystemPrompt(String personality, JSONArray memory) {
@@ -321,137 +321,6 @@ public final class MobileTools {
     JSONObject value = new JSONObject();
     try { for (int i = 0; i < values.length; i += 2) value.put(String.valueOf(values[i]), values[i + 1]); } catch (JSONException ignored) { }
     return value;
-  }
-
-  /** OpenAI / xAI Grok / Groq compatible function tool definitions with lowercase JSON Schema types. */
-  public static JSONArray openAiTools() {
-    JSONArray source = declarations();
-    JSONArray tools = new JSONArray();
-    for (int i = 0; i < source.length(); i++) {
-      JSONObject decl = source.optJSONObject(i);
-      if (decl == null) continue;
-      JSONObject fn = new JSONObject();
-      try {
-        fn.put("name", decl.optString("name"));
-        fn.put("description", decl.optString("description"));
-        JSONObject params = decl.optJSONObject("parameters");
-        if (params != null) fn.put("parameters", lowercaseSchemaTypes(params));
-        tools.put(new JSONObject().put("type", "function").put("function", fn));
-      } catch (JSONException ignored) { }
-    }
-    return tools;
-  }
-
-  /**
-   * Compact OpenAI tool schema for Groq (~60% fewer tokens than openAiTools) to prevent
-   * HTTP 413/429 TPM overflows and reduce strict tool_use_failed schema errors on Llama/Qwen.
-   */
-  public static JSONArray compactOpenAiTools() {
-    JSONArray tools = new JSONArray();
-    JSONArray actions = new JSONArray()
-      .put("open_app").put("open_url").put("play_media").put("search_youtube").put("search_web")
-      .put("call").put("send_message").put("cancel_send").put("sim_info")
-      .put("set_flashlight").put("open_wifi_settings").put("open_settings_panel")
-      .put("set_alarm").put("set_timer").put("create_event").put("navigate_to")
-      .put("share_text").put("copy_text").put("media_control").put("set_volume")
-      .put("device_status").put("list_apps").put("open_camera")
-      .put("set_reminder").put("list_reminders").put("cancel_reminder").put("save_note").put("list_notes").put("delete_note")
-      .put("read_notifications").put("clear_notifications").put("read_calendar").put("get_weather").put("daily_briefing")
-      .put("ring_phone").put("open_jarvis_settings").put("set_busy_mode").put("reply_notification").put("lock_screen")
-      .put("research_knowledge").put("read_screen").put("install_app")
-      .put("screen_action").put("open_canvas").put("vault_save").put("vault_query").put("vault_update").put("proactive_control").put("mute_voice").put("wifi_vault")
-      .put("open_map").put("mcp_tool");
-    JSONObject props = json(
-      "action", json("type", "string", "enum", actions, "description", "Android action to run."),
-      "app", json("type", "string", "description", "App name (open_app/install_app), chat app (whatsapp/sms/telegram/instagram/messenger), or player (spotify/youtube_music/youtube)."),
-      "url", json("type", "string", "description", "https:// URL for open_url or read_screen."),
-      "query", json("type", "string", "description", "Search/research/vault query or song/artist for play_media."),
-      "recipient", json("type", "string", "description", "Exact spoken contact name, phone number, or @username."),
-      "text", json("type", "string", "description", "Full message body (essays, emails, verified code), note, reminder, copy/share text, screen_action type text, vault detail, or open_canvas code/HTML."),
-      "sim", json("type", "string", "description", "Optional SIM '1' or '2'."),
-      "confirm", json("type", "boolean", "description", "Send directly (default true); false only for draft; true only for explicit sensitive tap confirmation."),
-      "enabled", json("type", "boolean", "description", "On/off for set_flashlight, set_busy_mode, proactive_control, or mute_voice."),
-      "autoReply", json("type", "boolean", "description", "Enable auto-reply in set_busy_mode."),
-      "panel", json("type", "string", "description", "System panel: home, wifi, bluetooth, sound, display, battery, location, apps, notifications, data, airplane, accessibility, nfc."),
-      "hour", json("type", "integer", "description", "Alarm hour 0-23."),
-      "minute", json("type", "integer", "description", "Alarm minute 0-59."),
-      "seconds", json("type", "integer", "description", "Timer seconds."),
-      "label", json("type", "string", "description", "Alarm or timer label."),
-      "title", json("type", "string", "description", "Event, Canvas HUD, or Vault record title."),
-      "beginTime", json("type", "number", "description", "Event start epoch ms."),
-      "endTime", json("type", "number", "description", "Event end epoch ms."),
-      "location", json("type", "string", "description", "Event location."),
-      "description", json("type", "string", "description", "Event description."),
-      "destination", json("type", "string", "description", "Maps destination."),
-      "atTime", json("type", "number", "description", "Reminder fire epoch ms."),
-      "inMinutes", json("type", "integer", "description", "Reminder minutes from now."),
-      "repeat", json("type", "string", "description", "Reminder repeat: none, daily, weekly."),
-      "reminderId", json("type", "string", "description", "Reminder id to cancel."),
-      "noteId", json("type", "string", "description", "Note id to delete."),
-      "days", json("type", "integer", "description", "Calendar days ahead (1-31)."),
-      "city", json("type", "string", "description", "City for weather/briefing."),
-      "limit", json("type", "integer", "description", "Notification count (1-20)."),
-      "command", json("type", "string", "description", "Media key: play_pause, next, previous."),
-      "level", json("type", "integer", "description", "Volume 0-100."),
-      "direction", json("type", "string", "description", "Volume step (up/down) or finance direction (lent/borrowed/spent/received)."),
-      "operation", json("type", "string", "description", "Autopilot screen_action: inspect, tap, type, scroll_down, scroll_up, back, stop."),
-      "target", json("type", "string", "description", "Visible button/input label for screen_action."),
-      "elementIndex", json("type", "integer", "description", "Element index from screen_action(inspect)."),
-      "submit", json("type", "boolean", "description", "Press Enter/Search after screen_action(type)."),
-      "kind", json("type", "string", "description", "Canvas HUD kind: code, html, python, diagram, math, graph, flashcards, quiz, chart."),
-      "language", json("type", "string", "description", "Code language for open_canvas."),
-      "items", json("type", "string", "description", "REQUIRED JSON array string for open_canvas graph [\"x^2 - 4x + 3\"], quiz, flashcards, chart; or JSON object args for mcp_tool(mode='call')."),
-      "category", json("type", "string", "description", "Vault category: finance, study, people, promises, dates, preferences, general, all."),
-      "person", json("type", "string", "description", "Person name for vault_save/vault_query."),
-      "amount", json("type", "number", "description", "Money amount for vault_save(finance)."),
-      "status", json("type", "string", "description", "Vault status: open, done, settled, all."),
-      "vaultId", json("type", "string", "description", "Vault record id for vault_update."),
-      "delete", json("type", "boolean", "description", "True to delete record in vault_update."),
-      "mode", json("type", "string", "description", "proactive_control: status|toggle. wifi_vault: save|show|connect|list|delete|settings. mcp_tool: list|save|discover|call|delete.")
-    );
-    try {
-      tools.put(new JSONObject().put("type", "function").put("function", json(
-        "name", ACTION,
-        "description", "Run an Android phone action or internal brain lookup (research_knowledge, read_screen, send_message, call, open_app, install_app, play_media, device_status, reminders, notes, weather, controls).",
-        "parameters", json("type", "object", "properties", props, "required", new JSONArray().put("action"))
-      )));
-      tools.put(new JSONObject().put("type", "function").put("function", json(
-        "name", REMEMBER,
-        "description", "Save one short durable personal fact about the user (no secrets/passwords/OTPs).",
-        "parameters", json("type", "object",
-          "properties", json("fact", json("type", "string", "description", "Short personal fact under 240 chars.")),
-          "required", new JSONArray().put("fact"))
-      )));
-    } catch (JSONException ignored) { }
-    return tools;
-  }
-
-  private static JSONObject lowercaseSchemaTypes(JSONObject schema) {
-    if (schema == null) return new JSONObject();
-    JSONObject copy = new JSONObject();
-    java.util.Iterator<String> keys = schema.keys();
-    while (keys.hasNext()) {
-      String key = keys.next();
-      Object val = schema.opt(key);
-      try {
-        if ("type".equals(key) && val instanceof String) {
-          copy.put(key, ((String) val).toLowerCase(Locale.ROOT));
-        } else if (val instanceof JSONObject) {
-          copy.put(key, lowercaseSchemaTypes((JSONObject) val));
-        } else if (val instanceof JSONArray) {
-          JSONArray arr = (JSONArray) val;
-          JSONArray outArr = new JSONArray();
-          for (int i = 0; i < arr.length(); i++) {
-            Object item = arr.opt(i);
-            outArr.put(item instanceof JSONObject ? lowercaseSchemaTypes((JSONObject) item) : item);
-          }
-          copy.put(key, outArr);
-        } else {
-          copy.put(key, val);
-        }
-      } catch (JSONException ignored) { }
-    }
-    return copy;
   }
 
   private MobileTools() { }

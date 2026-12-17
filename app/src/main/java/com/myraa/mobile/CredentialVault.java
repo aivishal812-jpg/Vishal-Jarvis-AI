@@ -11,7 +11,14 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** The existing Keystore alias and preference format are shared by the UI and jobs. */
+/**
+ * Encrypted credential storage. The primary slot holds only the main
+ * Gemini API key; Hugging Face / 3D-service keys are separate features
+ * and are kept as-is. Secondary AI-provider tokens from older builds
+ * are only ever cleared (see {@link #clearObsoleteProviderTokens}).
+ * The existing Keystore alias and preference format are shared by the
+ * UI and jobs.
+ */
 final class CredentialVault {
   private static final String ALIAS = "myraa.mobile.gemini.v1";
   private static SecretKey key() throws Exception {
@@ -29,40 +36,29 @@ final class CredentialVault {
   static String read(SharedPreferences prefs) throws Exception {
     return readNamed(prefs, "keyCipher", "keyIv");
   }
+  /**
+   * True only when a decryptable Gemini-format key is saved. A leftover
+   * non-Gemini primary key from an older build counts as missing.
+   */
   static boolean hasValidPrimaryKey(SharedPreferences prefs) {
     if (prefs == null || !prefs.contains("keyCipher") || !prefs.contains("keyIv")) return false;
     try {
-      String val = read(prefs);
-      return val != null && !GeminiAccess.sanitizeKey(val).isEmpty();
+      return GeminiAccess.isGeminiKey(read(prefs));
     } catch (Exception ignored) {
       return false;
     }
   }
-  static void writeGithubToken(SharedPreferences.Editor editor, String value) throws Exception {
-    if (value == null || value.trim().isEmpty()) {
-      editor.remove("ghTokenCipher").remove("ghTokenIv");
-      return;
-    }
-    writeNamed(editor, "ghTokenCipher", "ghTokenIv", value.trim());
+  /** True when secondary AI-provider tokens from an older build are still stored. */
+  static boolean hasObsoleteProviderTokens(SharedPreferences prefs) {
+    return prefs != null
+      && (prefs.contains("ghTokenCipher") || prefs.contains("ghTokenIv")
+        || prefs.contains("orTokenCipher") || prefs.contains("orTokenIv"));
   }
-  static String readGithubToken(SharedPreferences prefs) {
-    try { return readNamed(prefs, "ghTokenCipher", "ghTokenIv"); } catch (Exception e) { return ""; }
-  }
-  static boolean hasGithubToken(SharedPreferences prefs) {
-    return prefs != null && prefs.contains("ghTokenCipher") && prefs.contains("ghTokenIv");
-  }
-  static void writeOpenRouterToken(SharedPreferences.Editor editor, String value) throws Exception {
-    if (value == null || value.trim().isEmpty()) {
-      editor.remove("orTokenCipher").remove("orTokenIv");
-      return;
-    }
-    writeNamed(editor, "orTokenCipher", "orTokenIv", value.trim());
-  }
-  static String readOpenRouterToken(SharedPreferences prefs) {
-    try { return readNamed(prefs, "orTokenCipher", "orTokenIv"); } catch (Exception e) { return ""; }
-  }
-  static boolean hasOpenRouterToken(SharedPreferences prefs) {
-    return prefs != null && prefs.contains("orTokenCipher") && prefs.contains("orTokenIv");
+  /** Deletes secondary AI-provider tokens; never touches the Gemini/HF/3D keys. */
+  static void clearObsoleteProviderTokens(SharedPreferences.Editor editor) {
+    if (editor == null) return;
+    editor.remove("ghTokenCipher").remove("ghTokenIv")
+      .remove("orTokenCipher").remove("orTokenIv");
   }
   static void writeHfToken(SharedPreferences.Editor editor, String value) throws Exception {
     if (value == null || value.trim().isEmpty()) {

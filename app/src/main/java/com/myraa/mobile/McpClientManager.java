@@ -118,13 +118,11 @@ final class McpClientManager {
 
   // ------------------------------------------------------------ GitHub preset
 
-  /** 1-tap official GitHub MCP preset (reuses the encrypted GitHub PAT if the token is blank). */
+  /** 1-tap official GitHub MCP preset. The token must be supplied here explicitly;
+   *  the app no longer stores a GitHub Models PAT to reuse (Gemini-only build). */
   public static JSONObject connectGitHubOfficialPreset(Context context, String rawToken) {
     String supplied = rawToken == null ? "" : rawToken.trim();
-    String effectiveToken = !supplied.isEmpty()
-        ? supplied
-        : CredentialVault.readGithubToken(JarvisPrefs.get(context));
-    return saveServer(context, GITHUB_OFFICIAL_MCP_NAME, GITHUB_OFFICIAL_MCP_URL, effectiveToken);
+    return saveServer(context, GITHUB_OFFICIAL_MCP_NAME, GITHUB_OFFICIAL_MCP_URL, supplied);
   }
 
   // -------------------------------------------------------------- validation
