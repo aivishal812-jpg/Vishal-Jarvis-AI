@@ -33,6 +33,7 @@ public final class SpeechEnhancer {
   private float noiseRms = 0.02f;
   private float speechRms = 0.08f;
   private float agcGain = 1f;
+  private float prevFrameGain = 1f;
   private float envelope = 0.08f;
   private int speechHold;
   private int noiseHold;
@@ -158,8 +159,9 @@ public final class SpeechEnhancer {
     applyAgc(output, vad);
     for (int i = 0; i < samples; i++) {
       float y = output[i];
-      if (y > 0.97f) y = 0.97f;
-      if (y < -0.97f) y = -0.97f;
+      // Soft knee instead of hard clipping (hard clip = crackle sent to Gemini).
+      float ay = Math.abs(y);
+      if (ay > 0.8f) y = Math.signum(y) * (0.8f + 0.17f * (float) Math.tanh((ay - 0.8f) / 0.17f));
       int v = Math.round(y * 32767f);
       pcm[offset + i * 2] = (byte) (v & 0xff);
       pcm[offset + i * 2 + 1] = (byte) ((v >> 8) & 0xff);
@@ -305,7 +307,7 @@ public final class SpeechEnhancer {
       envelope = 0.88f * envelope + 0.12f * rms;
       float target = lightMode ? TARGET_RMS * 0.9f : (outdoorBoost ? TARGET_RMS * 1.1f : TARGET_RMS);
       float desired = envelope > 1e-4f ? target / envelope : 1f;
-      if (desired > 3.0f) desired = 3.0f;
+      if (desired > 2.2f) desired = 2.2f;
       if (desired < 0.45f) desired = 0.45f;
       agcGain += 0.08f * (desired - agcGain);
     } else {
@@ -313,7 +315,12 @@ public final class SpeechEnhancer {
       agcGain += 0.03f * (1f - agcGain);
     }
     float frameGain = (!vad && calibrated && !speaking) ? Math.min(agcGain, 1f) * 0.45f : agcGain;
-    for (int i = 0; i < output.length; i++) output[i] *= frameGain;
+    // Ramp gain across the frame: step changes every 20 ms are zipper noise.
+    for (int i = 0; i < output.length; i++) {
+      float t = output.length <= 1 ? 1f : i / (float) (output.length - 1);
+      output[i] *= prevFrameGain + (frameGain - prevFrameGain) * t;
+    }
+    prevFrameGain = frameGain;
   }
 
   static void fft(float[] re, float[] im, boolean inverse) {

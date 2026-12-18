@@ -203,7 +203,7 @@ public final class AudioCaptureEngine {
     sessionId = recorder.getAudioSessionId();
     hardwareNs = enableNs(sessionId);
     hardwareAec = enableAec(sessionId);
-    hardwareAgc = enableAgc(sessionId);
+    hardwareAgc = false; // software AGC only: hw+sw double AGC pumps and crackles
     enhancer.reset();
     enhancer.setLightMode(hardwareNs);
     running.set(true);
@@ -368,7 +368,7 @@ public final class AudioCaptureEngine {
         sessionId = recorder.getAudioSessionId();
         hardwareNs = enableNs(sessionId);
         hardwareAec = enableAec(sessionId);
-        hardwareAgc = enableAgc(sessionId);
+        hardwareAgc = false; // software AGC only: hw+sw double AGC pumps and crackles
         enhancer.setLightMode(hardwareNs);
         return true;
       } catch (InterruptedException interrupted) {

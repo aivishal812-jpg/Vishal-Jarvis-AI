@@ -123,7 +123,12 @@ function pcm16ToFloats(uint8Array: Uint8Array): Float32Array {
   );
   const floats = new Float32Array(int16.length);
   for (let i = 0; i < int16.length; i++) {
-    floats[i] = int16[i] / 32768.0;
+    // Soft-knee limiter: Gemini peaks near full scale; hard clipping at the
+    // DAC (after volume boost) is heard as khar-khar crackle. tanh knee
+    // above 0.8 keeps peaks smooth instead of squared off.
+    const x = int16[i] / 32768.0;
+    const ax = Math.abs(x);
+    floats[i] = ax <= 0.8 ? x : Math.sign(x) * (0.8 + 0.18 * Math.tanh((ax - 0.8) / 0.18));
   }
   return floats;
 }
@@ -293,8 +298,17 @@ export class GaplessPcmPlayer {
       try { void this.ctx.resume?.()?.catch(() => undefined); } catch { /* noop */ }
     }
     while (this.queue.length) {
-      const floats = this.queue.shift()!;
+      // Coalesce tiny network chunks into >=80 ms buffers: hundreds of
+      // micro buffer-sources make Android WebView audio crackle under load.
+      let floats = this.queue.shift()!;
       this.queuedSamples -= floats.length;
+      while (floats.length < 1920 && this.queue.length) {
+        const next = this.queue.shift()!;
+        this.queuedSamples -= next.length;
+        const merged = new Float32Array(floats.length + next.length);
+        merged.set(floats); merged.set(next, floats.length);
+        floats = merged;
+      }
       const generation = this.generation;
       try {
         const buffer = this.ctx.createBuffer(1, floats.length, 24000);
@@ -447,7 +461,9 @@ export class MyraaAudioSession {
     if (!this.outputGainNode) return;
     // No extra boost multiplier on top of the setting: at the old 165% x 1.15
     // the loudspeaker echo fed back into the mic and tripped barge-in/VAD.
-    const gain = this.outputVolumePercent <= 0 ? 0 : this.outputVolumePercent / 100;
+    const gain = this.outputVolumePercent <= 0 ? 0
+      : this.outputVolumePercent <= 100 ? this.outputVolumePercent / 100
+      : 1 + ((this.outputVolumePercent - 100) / 100) * 0.35; // 140% -> 1.14x, not 1.4x into the limiter
     try {
       if (this.outputAudioCtx) {
         this.outputGainNode.gain.setTargetAtTime(gain, this.outputAudioCtx.currentTime, 0.015);
@@ -464,7 +480,7 @@ export class MyraaAudioSession {
   private duckPlayback(): void {
     if (this.ducked || !this.outputGainNode || !this.outputAudioCtx) return;
     this.ducked = true;
-    try { this.outputGainNode.gain.setTargetAtTime((this.outputVolumePercent / 100) * 0.25, this.outputAudioCtx.currentTime, 0.03); } catch { /* noop */ }
+    try { this.outputGainNode.gain.setTargetAtTime(Math.min(1, this.outputVolumePercent / 100) * 0.25, this.outputAudioCtx.currentTime, 0.05); } catch { /* noop */ }
   }
   private restorePlaybackGain(): void {
     if (!this.ducked) return;
@@ -741,7 +757,11 @@ export class MyraaAudioSession {
           }
 
           this.inputAudioCtx = new AudioContextClass({ sampleRate: 16000 });
-          this.outputAudioCtx = new AudioContextClass({ sampleRate: 24000 });
+          // Device-native rate (usually 48 kHz): forcing a 24 kHz context makes
+          // Android HAL resample with tiny buffers -> crackle. Buffers are
+          // still declared 24 kHz; WebAudio resamples them properly.
+          try { this.outputAudioCtx = new AudioContextClass({ latencyHint: 'playback' }); }
+          catch { this.outputAudioCtx = new AudioContextClass(); }
 
           // Ensure Audio Contexts are active and resumed to bypass browser security blocks
           if (this.inputAudioCtx.state === "suspended") {
@@ -762,11 +782,11 @@ export class MyraaAudioSession {
           this.outputAnalyser.smoothingTimeConstant = 0.8;
           if (typeof this.outputAudioCtx.createDynamicsCompressor === 'function') {
             const comp = this.outputAudioCtx.createDynamicsCompressor();
-            comp.threshold.value = -10;
-            comp.knee.value = 12;
-            comp.ratio.value = 8;
-            comp.attack.value = 0.003;
-            comp.release.value = 0.12;
+            comp.threshold.value = -6;
+            comp.knee.value = 6;
+            comp.ratio.value = 12;
+            comp.attack.value = 0.001;
+            comp.release.value = 0.25;
             this.outputCompressor = comp;
             this.outputGainNode.connect(comp);
             comp.connect(this.outputAnalyser);
