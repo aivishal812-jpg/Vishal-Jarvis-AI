@@ -138,14 +138,14 @@ final class HyperIsland {
         .put("protocol", 3)
         .put("business", "jarvis_voice_call")
         .put("updatable", true)
-        .put("ticker", "Jarvis Voice")
+        .put("ticker", "VJ Voice")
         .put("enableFloat", true)
         .put("isShowNotification", true)
         // Header: logo avatar left + title + timer (chatInfo, ideal for
         // calls per ToolKit docs). No template actions -> no icon chips.
         .put("chatInfo", new JSONObject()
           .put("type", 1)
-          .put("title", "Jarvis Voice • Jarvis")
+          .put("title", "VJ Voice • VJ")
           .put("picProfile", "miui.focus.pic_logo")
           .put("picProfileDark", "miui.focus.pic_logo")
           .put("timerInfo", timer))
@@ -154,8 +154,8 @@ final class HyperIsland {
 
       return new JSONObject()
         .put("param_v2", paramV2)
-        .put("title", "Jarvis Voice")
-        .put("content", "Jarvis")
+        .put("title", "VJ Voice")
+        .put("content", "VJ")
         .put("isShowNotification", true)
         .toString();
     } catch (JSONException e) {

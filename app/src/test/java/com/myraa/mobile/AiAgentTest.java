@@ -192,7 +192,7 @@ public class AiAgentTest {
     assertTrue(fullSet.contains("open_map"));
     assertTrue(fullSet.contains("mcp_tool"));
     assertEquals("live_voice_call_v2", LiveVoiceService.CHANNEL_ID);
-    assertEquals("V Jarvis Voice", LiveVoiceService.PILL_TITLE);
+    assertEquals("VJ Voice", LiveVoiceService.PILL_TITLE);
     assertEquals("Jarvis", LiveVoiceService.BRAND_SUBTITLE);
     assertEquals("xyz.penpencil.physicswala", MobileActions.resolvePlayPackage("ফিজিক্সওয়ালা অ্যাপটি"));
     assertEquals("com.spotify.music", MobileActions.resolvePlayPackage("স্পটিফাইটা"));

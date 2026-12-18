@@ -19,7 +19,7 @@ public class HyperIslandTest {
 
     // Header: chatInfo with ring avatar + title + count-up timer.
     JSONObject chatInfo = paramV2.getJSONObject("chatInfo");
-    assertEquals("Jarvis Voice • Jarvis", chatInfo.getString("title"));
+    assertEquals("VJ Voice • VJ", chatInfo.getString("title"));
     assertEquals("miui.focus.pic_orb", chatInfo.getString("picProfile"));
     assertEquals(1, chatInfo.getJSONObject("timerInfo").getInt("timerType"));
     assertEquals(1_700_000_000_000L,

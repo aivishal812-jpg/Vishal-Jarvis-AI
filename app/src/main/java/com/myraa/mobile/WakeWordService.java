@@ -37,7 +37,7 @@ public final class WakeWordService extends Service {
 
   /** Loose on purpose: recognisers spell "Jarvis" many ways in Bengali, Hindi and English. */
   static final Pattern WAKE = Pattern.compile(
-    "(?iu)((?:hey|hi|hay|হেই|হে|হাই|हे|है)\\s*(?:সার্ভিস|সারভিস|service|सर्विस)|j\\s?[ae]+\\s?r?\\s?[vbw][iey]+[szhj]|jarv|jervis|jarbis|garvis|charvis|"
+    "(?iu)((?:hey|hi|hay|হেই|হে|হাই|हे|है)\\s*(?:সার্ভিস|সারভিস|service|सर्विस|v\\s?j|vee\\s?jay|ভি\\s?জে|ভিজে|वी\\s?जे)|j\\s?[ae]+\\s?r?\\s?[vbw][iey]+[szhj]|jarv|jervis|jarbis|garvis|charvis|"
     + "[জযঝ]া?র?্?\\s?[ভব]্?[িী][সশষজ]|জার্ভ|জারভ|"
     + "[जझय]ा?र?्?\\s?[वबभ][िी][सशज]|जार्व|जारव)");
   static volatile boolean running;
@@ -166,7 +166,7 @@ public final class WakeWordService extends Service {
       stopForeground(true); stopSelf(); return START_NOT_STICKY;
     }
     try {
-      Notification n = foregroundNotification("Say \"Hey Jarvis\" to talk");
+      Notification n = foregroundNotification("Say \"Hey VJ\" or \"Hey Jarvis\" to talk");
       if (Build.VERSION.SDK_INT >= 30) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
       else startForeground(NOTIFICATION_ID, n);
     } catch (RuntimeException e) { lastStatus = "Android blocked the microphone in background; open the app once"; stopSelf(); return START_NOT_STICKY; }
@@ -245,7 +245,7 @@ public final class WakeWordService extends Service {
       PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     PendingIntent stop = PendingIntent.getService(this, 12, new Intent(this, WakeWordService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now)
-      .setContentTitle("Vishal Jarvis is listening for its name").setContentText(text)
+      .setContentTitle("VJ is listening for its name").setContentText(text)
       .setContentIntent(open).setOngoing(true).setShowWhen(false)
       .addAction(new Notification.Action.Builder(null, "Turn off", stop).build()).build();
   }
@@ -358,7 +358,7 @@ public final class WakeWordService extends Service {
       lastActivityAt = listenStartedAt;
       BeepMuter.mute(this); // silence the start "ding"
       recognizer.startListening(intent);
-      status("Listening · say \"Hey Jarvis\"");
+      status("Listening · say \"Hey VJ\" or \"Hey Jarvis\"");
     } catch (RuntimeException e) {
       listening = false;
       release();

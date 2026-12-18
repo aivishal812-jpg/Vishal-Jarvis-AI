@@ -374,7 +374,7 @@ app.innerHTML = `
       <div class="settings-account-card">
         <span class="settings-avatar" aria-hidden="true"></span>
         <span class="settings-account-text">
-          <strong>Jarvis Voice</strong>
+          <strong>VJ Voice</strong>
           <small id="settings-account-sub">Gemini</small>
         </span>
         <span id="settings-version-pill" class="settings-free-pill">v2.5.0</span>
@@ -500,8 +500,8 @@ app.innerHTML = `
       <div class="settings-account-card">
         <span class="settings-avatar" aria-hidden="true"></span>
         <span class="settings-account-text">
-          <strong>Jarvis Voice</strong>
-          <small id="about">Vishal Jarvis for Android</small>
+          <strong>VJ Voice</strong>
+          <small id="about">VJ for Android</small>
         </span>
       </div>
       <p class="muted" id="about-display"></p>
@@ -1337,7 +1337,7 @@ function refreshSettings() {
   el('settings-account-sub').textContent = normalizeGeminiModel(state.model);
   el('settings-version-pill').textContent = state.version ? `v${state.version}` : '';
   el('about-display').textContent = hzNote;
-  el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · com.myraa.mobile`.trim();
+  el('about').textContent = `VJ for Android ${state.version || ''} · com.myraa.mobile`.trim();
   syncModelFromState();
   stagedImageFlag = state.pro?.imageAttached === true;
   if (!stagedImageFlag) stagedImageThumb = null;

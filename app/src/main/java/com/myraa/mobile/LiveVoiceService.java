@@ -24,7 +24,7 @@ public final class LiveVoiceService extends Service {
 
   static final String CHANNEL_ID = "live_voice_call_v2";
   static final String LEGACY_CHANNEL_ID = "live_voice";
-  static final String PILL_TITLE = "Jarvis Voice";
+  static final String PILL_TITLE = "VJ Voice";
   static final String BRAND_SUBTITLE = "Jarvis";
   static final int NOTIFICATION_ID = 42;
 
@@ -157,7 +157,7 @@ public final class LiveVoiceService extends Service {
       PILL_TITLE,
       NotificationManager.IMPORTANCE_HIGH
     );
-    channel.setDescription("Ongoing V Jarvis Voice live call controls");
+    channel.setDescription("Ongoing VJ Voice live call controls");
     channel.setSound(null, null);
     channel.enableVibration(false);
     channel.setShowBadge(false);
