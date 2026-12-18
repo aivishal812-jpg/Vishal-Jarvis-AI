@@ -396,7 +396,7 @@ public final class MessageAutomationService extends AccessibilityService {
       PaymentGuard.onForeground(this, pkg);
       if (!PaymentGuard.active() && !PaymentGuard.isPaymentPackage(pkg) && !isIgnoredSystemPackage(pkg)) {
         long now = System.currentTimeMillis();
-        if (now - lastSnapshotScanAt >= 650L) {
+        if (now - lastSnapshotScanAt >= 3000L) { // battery: was 650ms full-tree scans
           lastSnapshotScanAt = now;
           try {
             AccessibilityNodeInfo src = getRootInActiveWindow();

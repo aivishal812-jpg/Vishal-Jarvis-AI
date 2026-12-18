@@ -30,7 +30,7 @@ public final class WakeWordService extends Service {
   static final String POKE = "com.myraa.mobile.WAKE_POKE";
   private static final int NOTIFICATION_ID = 512;
   private static final String CHANNEL = "wake_word";
-  private static final long WATCHDOG_INTERVAL_MS = 6000L;
+  private static final long WATCHDOG_INTERVAL_MS = 60000L; // battery: was 6s
   private static final long STUCK_LISTENING_MS = 18000L;
   private static final long STUCK_IDLE_MS = 15000L;
   private static final long PARTIAL_WAKE_GRACE_MS = 1400L;
@@ -235,7 +235,7 @@ public final class WakeWordService extends Service {
           wakeLock.setReferenceCounted(false);
         }
       }
-      if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
+      if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(10000L); // battery: never hold permanently; FGS+AudioRecord keep us alive
     } catch (RuntimeException ignored) { }
   }
 
@@ -360,7 +360,7 @@ public final class WakeWordService extends Service {
         status(PhoneCallGuard.isCarrierCallActive() ? "Paused during phone call" : LiveVoiceService.running ? "Paused during the voice call" : otherMic ? "Paused: another app is using the microphone" : "Talking with you");
       }
       handler.removeCallbacks(loopTask);
-      handler.postDelayed(loopTask, otherMic || LiveVoiceService.running || PhoneCallGuard.isCarrierCallActive() ? 1000 : 400);
+      handler.postDelayed(loopTask, 5000); // battery: was 400-1000ms polling
       return;
     }
     if (listening) return;

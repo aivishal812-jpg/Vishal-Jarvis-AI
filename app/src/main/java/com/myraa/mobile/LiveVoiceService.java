@@ -229,7 +229,7 @@ public final class LiveVoiceService extends Service {
           wakeLock.setReferenceCounted(false);
         }
       }
-      if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
+      if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(2*60*60*1000L); // failsafe timeout
     } catch (RuntimeException ignored) { }
     try {
       if (wifiLock == null) {
