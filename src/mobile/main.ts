@@ -45,10 +45,13 @@ interface McpServerMeta {
 }
 interface PermissionState { microphone: boolean; contacts: boolean; camera: boolean; notifications: boolean; overlay: boolean; phone?: boolean; sms?: boolean; accessibility?: boolean }
 interface Turn { role: string; text: string; at?: number }
+interface ChatSummary { id: string; title: string; updatedAt: number; count: number }
+interface ProfileInfo { name?: string; email?: string; dob?: string; phone?: string; address?: string; notes?: string }
 interface AppState {
   history: Turn[]; model: string; liveModel?: string; quality: string; language: string;
   keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
   ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; wifiVault?: WifiNetworkMeta[]; mcpServers?: McpServerMeta[]; permissions?: PermissionState;
+  profile?: ProfileInfo;
   textScale?: number; voiceVolume?: number; safeGraphics?: boolean; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
   lastFailedTask?: {id: string; text: string; message: string};
   pro?: {
@@ -65,7 +68,9 @@ interface Bridge {
   startCodingJob?(title: string, spec: string, draft: string, mode: string): string; retryCodingJob?(): string; cancelCodingJob?(): void;
   cancel(): void; startLive(id: string): void; startLiveNative?(id: string): void; endLive(): void; renewLive?(id: string): void; speak(text: string): void; stopSpeech(): void;
   startNativeCapture?(): string; stopNativeCapture?(): void; audioDiagnostics?(): string;
-  clearHistory(): void; clearKey(): void; openSettings(): void; mobileAction(id: string, name: string, args: string): void;
+  clearHistory(): void; clearKey(): void; openSettings(): void;
+  listChats?(): string; newChat?(): string; openChat?(id: string): string; deleteChat?(id: string): string;
+  appendLiveTurn?(role: string, text: string): void; saveProfile?(json: string): void; mobileAction(id: string, name: string, args: string): void;
   openFloatingSettings(): void; cancelMobileAction(id: string): void; rememberFact(text: string): string;
   deleteFact(id: string): void; clearMemory(): void; copyText(text: string): void; shareText(text: string): void;
   saveVaultItem?(json: string): string; deleteVaultItem?(id: string): void; toggleVaultStatus?(id: string, status: string): void;
@@ -254,95 +259,39 @@ app.innerHTML = `
     <span class="model-chevron" aria-hidden="true">${CHEVRON_ICON}</span>
   </button>
 
-  <button id="chat-toggle-btn" class="chat-toggle-trigger" aria-label="Toggle text chat panel" aria-pressed="false">${CHAT_ICON}</button>
-
   <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
-  <nav id="nav-drawer" class="nav-drawer" aria-label="Controls">
+  <nav id="nav-drawer" class="nav-drawer" aria-label="Previous chats">
     <div class="drawer-top">
       <span class="drawer-ghost-menu" aria-hidden="true">${MENU_ICON}</span>
       <button id="drawer-close" class="drawer-close" aria-label="Close menu">${ICONS.close}</button>
     </div>
-    <div class="drawer-glass-card">
-      <div class="drawer-group">
-        <div class="drawer-row-head">
-          ${ICONS.theme}
-          <span>Brightness</span>
-        </div>
-        <button id="theme-button" class="brightness-switch" role="switch" aria-checked="false" aria-label="Toggle Dark and Warm Glass Light mode">
-          <span class="switch-label">Dark</span>
-          <span class="switch-pill-track">
-            <span class="switch-knob" aria-hidden="true"></span>
-            <span id="theme-pill" class="switch-pill-text">Dark</span>
-          </span>
-        </button>
-      </div>
-
-      <div class="drawer-group">
-        <div class="drawer-row-head">
-          ${ICONS.memory}
-          <span>Memory</span>
-        </div>
-        <button id="memory-button" class="drawer-memory-btn" aria-label="Open Memory">
-          <span class="memory-orb-left">
-            <span class="memory-orb-ring" aria-hidden="true">${MEMORY_RING_ICON}</span>
-            <span id="memory-count-inline" class="memory-inline-count">0</span>
-          </span>
-          <i id="memory-badge" class="drawer-badge">0</i>
-        </button>
-      </div>
-
-      <div class="drawer-group">
-        <div class="drawer-row-head">
-          ${STUDIO_ICON}
-          <span>Studio</span>
-        </div>
-        <button id="studio-button" class="drawer-memory-btn" aria-label="Open Coding and Math Studio">
-          <span class="memory-orb-left">
-            <span class="memory-orb-ring" aria-hidden="true">${STUDIO_ICON}</span>
-            <span id="studio-count-inline" class="memory-inline-count">0</span>
-          </span>
-          <i id="studio-badge" class="drawer-badge">0</i>
-        </button>
-      </div>
-
-      <div class="drawer-group">
-        <div class="drawer-row-head">
-          ${WIFI_ICON}
-          <span>Wi-Fi Vault</span>
-        </div>
-        <button id="wifi-button" class="drawer-memory-btn" aria-label="Open Encrypted Wi-Fi Vault">
-          <span class="memory-orb-left">
-            <span class="memory-orb-ring" aria-hidden="true">${WIFI_ICON}</span>
-            <span id="wifi-count-inline" class="memory-inline-count">0</span>
-          </span>
-          <i id="wifi-badge" class="drawer-badge">0</i>
-        </button>
-      </div>
-
-      <div class="drawer-group">
-        <div class="drawer-row-head">
-          ${MCP_ICON}
-          <span>MCP Tools</span>
-        </div>
-        <button id="mcp-button" class="drawer-memory-btn" aria-label="Open MCP Tool Servers">
-          <span class="memory-orb-left">
-            <span class="memory-orb-ring" aria-hidden="true">${MCP_ICON}</span>
-            <span id="mcp-count-inline" class="memory-inline-count">0</span>
-          </span>
-          <i id="mcp-badge" class="drawer-badge">0</i>
-        </button>
-      </div>
-
-      <button id="drawer-model-btn" class="drawer-settings-btn" aria-label="Select Gemini model">
-        <span>Model</span>
+    <button type="button" id="drawer-new-chat" class="drawer-new-chat">
+      <span class="drawer-new-chat-plus" aria-hidden="true">+</span><span>New chat</span>
+    </button>
+    <div class="drawer-chats-label">Previous chats</div>
+    <div id="drawer-chat-list" class="drawer-chat-list" role="list"></div>
+    <div class="drawer-bottom">
+      <button type="button" id="drawer-my-info" class="drawer-my-info" aria-label="My Info">
+        <span id="my-info-avatar" class="my-info-avatar" aria-hidden="true">?</span>
+        <span class="my-info-text"><strong id="my-info-name">My Info</strong><small id="my-info-sub">Name, Gmail, date of birth…</small></span>
       </button>
-
-      <button id="settings" class="drawer-settings-btn" aria-label="Settings">
-        ${ICONS.settings}
-        <span>Settings</span>
+      <button type="button" id="settings" class="drawer-settings-btn" aria-label="Settings">
+        ${ICONS.settings}<span>Settings</span>
       </button>
     </div>
   </nav>
+
+  <dialog id="profile-dialog" class="profile-dialog" aria-label="My Info">
+    <form method="dialog" class="dialog-heading"><h2>My Info</h2><button aria-label="Close My Info" value="close">${ICONS.close}</button></form>
+    <p class="muted">Saved only on this phone. Jarvis does not send this anywhere.</p>
+    <label>Full name<input id="profile-name" type="text" autocomplete="name" placeholder="Your name"></label>
+    <label>Gmail / Email<input id="profile-email" type="email" autocomplete="email" placeholder="you@gmail.com"></label>
+    <label>Date of birth<input id="profile-dob" type="date"></label>
+    <label>Phone<input id="profile-phone" type="tel" autocomplete="tel" placeholder="+91 …"></label>
+    <label>Address<input id="profile-address" type="text" autocomplete="street-address" placeholder="Home address"></label>
+    <label>Other info<textarea id="profile-notes" rows="3" placeholder="Anything else you want to keep here"></textarea></label>
+    <div class="button-row"><button type="button" id="profile-save" class="primary">Save My Info</button></div>
+  </dialog>
 
   <aside id="live-code-bar" class="live-code-bar" hidden role="status" aria-live="polite">
     <span class="live-pulse-dot active" aria-hidden="true"></span>
@@ -428,7 +377,7 @@ app.innerHTML = `
           <strong>Jarvis Voice</strong>
           <small id="settings-account-sub">Gemini</small>
         </span>
-        <span id="settings-version-pill" class="settings-free-pill">v2.4.0</span>
+        <span id="settings-version-pill" class="settings-free-pill">v2.5.0</span>
       </div>
       <div class="settings-pro-card">
         <strong>Want more Jarvis?</strong>
@@ -535,6 +484,14 @@ app.innerHTML = `
     </section>
 
     <section class="settings-subpage settings-scroll" data-settings-subpage="advanced" hidden>
+      <div class="button-row">
+        <button type="button" id="memory-button">Memory &amp; Vault</button>
+        <button type="button" id="studio-button">Studio</button>
+      </div>
+      <div class="button-row">
+        <button type="button" id="wifi-button">Wi-Fi Vault</button>
+        <button type="button" id="mcp-button">MCP Tools</button>
+      </div>
       <label class="check"><input id="reduce-motion" type="checkbox"> Reduce motion and animation</label>
       <p class="muted" id="diagnostics"></p>
     </section>
@@ -701,9 +658,138 @@ function setStageState(next: StageActivityState) {
 }
 
 function setDrawerOpen(open: boolean) {
+  if (open) { renderDrawerChats(); renderMyInfo(); }
   el('nav-drawer').classList.toggle('open', open);
   el('drawer-backdrop').classList.toggle('open', open);
   el('menu-toggle').setAttribute('aria-expanded', String(open));
+}
+
+
+// ---- Previous chats (ChatGPT/Gemini-style drawer) + My Info ----
+const PROFILE_KEY = 'jarvis-profile-info';
+function chatListData(): { activeId: string; chats: ChatSummary[] } {
+  try {
+    if (bridge?.listChats) return JSON.parse(bridge.listChats());
+  } catch { /* fall through to preview */ }
+  const firstUser = (state.history || []).find(t => t.role === 'user');
+  return {
+    activeId: 'preview',
+    chats: state.history?.length
+      ? [{ id: 'preview', title: (firstUser?.text || 'Chat').slice(0, 48), updatedAt: Date.now(), count: state.history.length }]
+      : [],
+  };
+}
+function reloadStateFromBridge() {
+  if (bridge) { try { state = JSON.parse(bridge.getState()); } catch { /* keep */ } }
+  turnModelBadges.clear();
+  renderChatMessages(true);
+}
+function renderDrawerChats() {
+  const list = document.getElementById('drawer-chat-list');
+  if (!list) return;
+  const { activeId, chats } = chatListData();
+  list.replaceChildren();
+  if (!chats.length) {
+    const empty = document.createElement('div');
+    empty.className = 'drawer-chats-empty';
+    empty.textContent = 'No previous chats yet. Start talking or typing — it will be saved here.';
+    list.appendChild(empty);
+    return;
+  }
+  for (const chat of chats) {
+    const row = document.createElement('div');
+    row.className = `drawer-chat-row${chat.id === activeId ? ' active' : ''}`;
+    row.setAttribute('role', 'listitem');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'drawer-chat-open';
+    const title = document.createElement('span');
+    title.className = 'drawer-chat-title';
+    title.textContent = chat.title || 'New chat';
+    const date = document.createElement('small');
+    date.className = 'drawer-chat-date';
+    date.textContent = chat.updatedAt
+      ? new Date(chat.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+      : '';
+    open.append(title, date);
+    open.onclick = () => {
+      vibe(8);
+      bridge?.openChat?.(chat.id);
+      reloadStateFromBridge();
+      setDrawerOpen(false);
+      setChatOpen(true);
+    };
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'drawer-chat-delete';
+    del.setAttribute('aria-label', `Delete chat: ${chat.title || 'New chat'}`);
+    del.textContent = '🗑';
+    del.onclick = () => {
+      if (!confirm(`Delete this chat?\n“${chat.title || 'New chat'}”`)) return;
+      vibe(10);
+      bridge?.deleteChat?.(chat.id);
+      reloadStateFromBridge();
+      renderDrawerChats();
+      toast('Chat deleted.', 1600);
+    };
+    row.append(open, del);
+    list.appendChild(row);
+  }
+}
+function profileInfo(): ProfileInfo {
+  if (state.profile && Object.keys(state.profile).length) return state.profile;
+  try { return JSON.parse(localStorage.getItem(PROFILE_KEY) || '{}'); } catch { return {}; }
+}
+function renderMyInfo() {
+  const info = profileInfo();
+  const name = (info.name || '').trim();
+  const avatar = document.getElementById('my-info-avatar');
+  if (avatar) avatar.textContent = name ? name.charAt(0).toUpperCase() : '?';
+  const nameEl = document.getElementById('my-info-name');
+  if (nameEl) nameEl.textContent = name || 'My Info';
+  const sub = document.getElementById('my-info-sub');
+  if (sub) sub.textContent = info.email || 'Name, Gmail, date of birth…';
+}
+function openProfile() {
+  setDrawerOpen(false);
+  const info = profileInfo();
+  el<HTMLInputElement>('profile-name').value = info.name || '';
+  el<HTMLInputElement>('profile-email').value = info.email || '';
+  el<HTMLInputElement>('profile-dob').value = info.dob || '';
+  el<HTMLInputElement>('profile-phone').value = info.phone || '';
+  el<HTMLInputElement>('profile-address').value = info.address || '';
+  el<HTMLTextAreaElement>('profile-notes').value = info.notes || '';
+  const dlg = el<HTMLDialogElement>('profile-dialog');
+  if (!dlg.open) dlg.showModal();
+}
+function saveProfile() {
+  const info: ProfileInfo = {
+    name: el<HTMLInputElement>('profile-name').value.trim(),
+    email: el<HTMLInputElement>('profile-email').value.trim(),
+    dob: el<HTMLInputElement>('profile-dob').value,
+    phone: el<HTMLInputElement>('profile-phone').value.trim(),
+    address: el<HTMLInputElement>('profile-address').value.trim(),
+    notes: el<HTMLTextAreaElement>('profile-notes').value.trim(),
+  };
+  state.profile = info;
+  if (bridge?.saveProfile) bridge.saveProfile(JSON.stringify(info));
+  else localStorage.setItem(PROFILE_KEY, JSON.stringify(info));
+  renderMyInfo();
+  el<HTMLDialogElement>('profile-dialog').close();
+  toast('My Info saved on this phone.', 1800);
+}
+// Voice Live turns land in the active chat session, like typed chats.
+let livePendingUser = '';
+let livePendingModel = '';
+function flushLiveTurn() {
+  const user = livePendingUser.trim();
+  const model = livePendingModel.trim();
+  livePendingUser = '';
+  livePendingModel = '';
+  if (!bridge?.appendLiveTurn) return;
+  if (user) bridge.appendLiveTurn('user', user);
+  if (model) bridge.appendLiveTurn('model', model);
+  if (user || model) reloadStateFromBridge();
 }
 
 function sanitizeKeyInput(raw: string): string {
@@ -849,11 +935,6 @@ function setChatOpen(open: boolean) {
   const sheet = el('chat-sheet');
   sheet.classList.toggle('open', open);
   sheet.setAttribute('aria-hidden', String(!open));
-  const toggleBtn = document.getElementById('chat-toggle-btn');
-  if (toggleBtn) {
-    toggleBtn.classList.toggle('active', open);
-    toggleBtn.setAttribute('aria-pressed', String(open));
-  }
   liveOrb?.setPaused(open);
   if (open) {
     renderChatMessages(true);
@@ -1094,8 +1175,8 @@ function renderMemory() {
   el('memory-count').textContent = String(totalCount);
   const inlineCount = document.getElementById('memory-count-inline');
   if (inlineCount) inlineCount.textContent = String(totalCount);
-  const badge = el('memory-badge');
-  badge.textContent = String(totalCount);
+  const badge = document.getElementById('memory-badge');
+  if (badge) badge.textContent = String(totalCount);
 
   // Settings quick facts list
   const settingsList = el('memory-list');
@@ -1315,6 +1396,7 @@ function openSettings() {
 
 function openMemory() {
   setDrawerOpen(false);
+  el<HTMLDialogElement>('settings-panel').close();
   renderMemory();
   el<HTMLDialogElement>('memory-dialog').showModal();
 }
@@ -1413,6 +1495,7 @@ function renderStudioVault() {
 
 function openStudio() {
   setDrawerOpen(false);
+  el<HTMLDialogElement>('settings-panel').close();
   renderStudioVault();
   el<HTMLDialogElement>('studio-dialog').showModal();
 }
@@ -1549,6 +1632,7 @@ function renderWifiVault() {
 
 function openWifiVault() {
   setDrawerOpen(false);
+  el<HTMLDialogElement>('settings-panel').close();
   renderWifiVault();
   const dlg = el<HTMLDialogElement>('wifi-dialog');
   if (!dlg.open) dlg.showModal();
@@ -1633,6 +1717,7 @@ function renderMcpServers() {
 
 function openMcpDialog() {
   setDrawerOpen(false);
+  el<HTMLDialogElement>('settings-panel').close();
   renderMcpServers();
   const dlg = el<HTMLDialogElement>('mcp-dialog');
   if (!dlg.open) dlg.showModal();
@@ -1663,6 +1748,7 @@ function liveState(value: LiveState | 'thinking') {
   void stage;
   // Fullscreen particle-orb Live screen mirrors the same state machine.
   if (value === 'disconnected') {
+    flushLiveTurn();
     clearTimeout(liveThinkingTimer);
     if (document.getElementById('live-orb-screen')?.dataset.liveState !== 'error') liveOrb?.hide();
     liveMuted = false;
@@ -1672,7 +1758,7 @@ function liveState(value: LiveState | 'thinking') {
       clearTimeout(liveThinkingTimer);
       vibe(6); // subtle haptic as the assistant starts speaking
     }
-    if (value === 'listening') { liveOrb?.flushTranscript(); liveTranscriptNeedsClear = true; }
+    if (value === 'listening') { flushLiveTurn(); liveOrb?.flushTranscript(); liveTranscriptNeedsClear = true; }
     if (value === 'speaking') liveUserCaption = '';
     liveOrb?.setAnalysers(liveSession?.inputAnalyser ?? null, liveSession?.outputAnalyser ?? null);
     liveOrb?.show(value as LiveOrbState);
@@ -1868,7 +1954,6 @@ function initLiveOrb() {
   liveOrb = new LiveOrbScreen(el('live-orb-screen'), {
     onClose: () => { vibe(10); stopVoice(); setStageState('idle'); },
     onToggleMute: toggleLiveMute,
-    onSettings: () => openSettings(),
     onStartLive: () => toggleVoiceMic(),
     onToggleCamera: () => toggleLiveCamera(),
     onFlipCamera: () => { void flipLiveCamera(); },
@@ -2147,10 +2232,13 @@ window.MyraaEvents = event => {
     }
     if (event.role === 'user' && event.text) {
       liveUserCaption = String(event.text);
+      livePendingUser = liveUserCaption;
       if (!liveMuted) liveOrb?.setUserCaption(liveUserCaption);
       if (!event.partial) { liveTranscriptNeedsClear = true; liveNativeDeltaSeen = false; }
     }
     if (event.role === 'model' && event.text) {
+      if (event.delta) livePendingModel += String(event.text);
+      else if (event.final && !liveNativeDeltaSeen) livePendingModel = String(event.text);
       if (liveTranscriptNeedsClear) { liveOrb?.clearTranscript(); liveTranscriptNeedsClear = false; }
       if (event.delta) { liveNativeDeltaSeen = true; liveOrb?.appendTranscript(String(event.text)); }
       else if (event.final && !liveNativeDeltaSeen) liveOrb?.appendTranscriptFinal(String(event.text));
@@ -2343,12 +2431,14 @@ function toggleVoiceMic() {
     onTranscription: (role, text) => {
       if (!text) return;
       if (role === 'model') {
+        livePendingModel += text;
         clearTimeout(liveThinkingTimer);
         if (liveTranscriptNeedsClear) { liveOrb?.clearTranscript(); liveTranscriptNeedsClear = false; }
         liveOrb?.appendTranscript(text);
       } else {
         if (liveCameraStream) sendLiveCameraFrame();
         liveUserCaption = (liveUserCaption + text).slice(-240);
+        livePendingUser = liveUserCaption;
         if (!liveMuted) liveOrb?.setUserCaption(liveUserCaption);
         // User finished speaking -> thinking ring until audio starts.
         clearTimeout(liveThinkingTimer);
@@ -2413,7 +2503,6 @@ function toggleVoiceMic() {
 // ---------- Event Wiring ----------
 el('menu-toggle').onclick = () => { vibe(8); setDrawerOpen(true); };
 el('model-switcher-btn').onclick = openModelPicker;
-el('drawer-model-btn').onclick = openModelPicker;
 el('gemini-refresh').onclick = () => {
   if (!bridge?.refreshGeminiModels) { toast('Gemini model sync runs inside the Android app.'); return; }
   const btn = el<HTMLButtonElement>('gemini-refresh');
@@ -2432,7 +2521,6 @@ for (const portalBtn of document.querySelectorAll<HTMLButtonElement>('[data-port
     }
   };
 }
-el('chat-toggle-btn').onclick = () => { vibe(8); setChatOpen(!chatOpen); };
 el('chat-minimize-btn').onclick = () => { vibe(6); setChatOpen(false); };
 el('chat-clear-btn').onclick = () => {
   if (confirm('Clear conversation history on this device?')) {
@@ -2466,6 +2554,17 @@ el<HTMLTextAreaElement>('chat-input').addEventListener('keydown', event => {
 el('drawer-close').onclick = () => setDrawerOpen(false);
 el('drawer-backdrop').onclick = () => setDrawerOpen(false);
 el('settings').onclick = openSettings;
+el('drawer-new-chat').onclick = () => {
+  vibe(8);
+  flushLiveTurn();
+  bridge?.newChat?.();
+  reloadStateFromBridge();
+  setDrawerOpen(false);
+  setChatOpen(false);
+  toast('New chat started.', 1400);
+};
+el('drawer-my-info').onclick = () => { vibe(8); openProfile(); };
+el('profile-save').onclick = saveProfile;
 for (const row of document.querySelectorAll<HTMLElement>('[data-settings-page]')) {
   row.onclick = () => showSettingsPage(row.dataset.settingsPage || null);
 }
@@ -2686,11 +2785,6 @@ el('studio-open-map').onclick = () => {
   if (!bridge?.openMapLibre) { toast('3D Vector Map runs inside the Android app.'); return; }
   bridge.openMapLibre('');
 };
-el('theme-button').onclick = () => {
-  vibe(8);
-  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-  applyTheme(next);
-};
 el('pro-settings').onclick = () => {
   if (!bridge?.openProSettings) { toast('Jarvis Pro settings run inside the Android app.'); return; }
   bridge.openProSettings();
@@ -2883,8 +2977,6 @@ function applyTheme(value: string) {
   const isLight = resolved === 'light';
   document.documentElement.dataset.theme = resolved;
   el<HTMLSelectElement>('theme').value = value;
-  el('theme-pill').textContent = isLight ? 'Light' : 'Dark';
-  el('theme-button').setAttribute('aria-checked', String(isLight));
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) meta.content = '#191919'; // home stage is always charcoal
   bridge?.setSystemBarTheme?.(isLight);
@@ -2904,7 +2996,7 @@ el<HTMLInputElement>('reduce-motion').addEventListener('change', () => {
   localStorage.setItem(MOTION_KEY, String(reduce));
 });
 
-for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dialog', 'mcp-dialog', 'model-picker-dialog']) {
+for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dialog', 'mcp-dialog', 'model-picker-dialog', 'profile-dialog']) {
   const dialog = el<HTMLDialogElement>(id);
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
 }
@@ -2937,6 +3029,7 @@ window.__mobileDiagnostics = () => ({ audio: lastAudioDiag || {} });
 window.MyraaNativeAudio = (payload, speech) => { liveSession?.ingestNativePcm(payload, !!speech); };
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'dark');
+renderMyInfo();
 applyVoiceVolume(currentVoiceVolume(), false);
 const reduceMotion = localStorage.getItem(MOTION_KEY) === 'true';
 el<HTMLInputElement>('reduce-motion').checked = reduceMotion;

@@ -2153,3 +2153,91 @@ html,body,#app{background:#191919}
 .settings-subpage .button-row button.danger{color:#ff8f8f}
 .settings-subpage .check{flex-direction:row;align-items:center;gap:12px;min-height:52px}
 .settings-subpage .muted{color:rgba(245,242,236,.6);font-size:13.5px;line-height:1.5}
+
+/* ---------- v2.5.0 drawer = previous chats; My Info + Settings bottom ---------- */
+/* Drawer trigger: equal 16px margins, aligned to safe area, a touch higher. */
+.menu-trigger{
+  top:max(var(--chrome-side),calc(env(safe-area-inset-top) + 4px)) !important;
+  left:max(var(--chrome-side),env(safe-area-inset-left));
+}
+.nav-drawer{
+  width:min(86vw,340px);
+  padding:max(var(--chrome-side),calc(env(safe-area-inset-top) + 4px)) var(--chrome-side) var(--chrome-bottom);
+  gap:10px;overflow:hidden;
+  background:rgba(25,25,25,.97);color:#f5f2ec;
+}
+.drawer-new-chat{
+  flex:none;width:100%;min-height:52px;padding:0 16px;
+  display:flex;align-items:center;gap:12px;
+  border:0;border-radius:16px;background:#f5f2ec;color:#191919;
+  font-size:15.5px;font-weight:600;text-align:left;
+}
+.drawer-new-chat-plus{font-size:22px;line-height:1;font-weight:500}
+.drawer-chats-label{
+  flex:none;padding:8px 4px 0;font-size:12.5px;font-weight:600;
+  letter-spacing:.8px;text-transform:uppercase;color:rgba(245,242,236,.5);
+}
+.drawer-chat-list{
+  flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  display:flex;flex-direction:column;gap:2px;
+}
+.drawer-chats-empty{padding:14px 4px;color:rgba(245,242,236,.55);font-size:14px;line-height:1.5}
+.drawer-chat-row{display:flex;align-items:center;border-radius:14px}
+.drawer-chat-row.active{background:rgba(255,255,255,.09)}
+.drawer-chat-open{
+  flex:1;min-width:0;min-height:52px;padding:8px 10px;
+  display:flex;flex-direction:column;justify-content:center;gap:2px;
+  background:transparent;border:0;color:#f5f2ec;text-align:left;
+}
+.drawer-chat-title{
+  font-size:15px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.drawer-chat-date{font-size:12px;color:rgba(245,242,236,.45)}
+.drawer-chat-delete{
+  flex:none;width:44px;height:44px;padding:0;border:0;border-radius:50%;
+  background:transparent;font-size:16px;opacity:.55;
+}
+.drawer-chat-delete:active{background:rgba(255,90,90,.18);opacity:1}
+.drawer-bottom{
+  flex:none;display:flex;align-items:center;gap:10px;
+  padding-top:12px;border-top:1px solid rgba(255,255,255,.09);
+}
+.drawer-my-info{
+  flex:1;min-width:0;display:flex;align-items:center;gap:11px;
+  padding:6px;background:transparent;border:0;color:#f5f2ec;text-align:left;border-radius:16px;
+}
+.drawer-my-info:active{background:rgba(255,255,255,.08)}
+.my-info-avatar{
+  flex:none;width:46px;height:46px;border-radius:50%;
+  display:grid;place-items:center;
+  background:linear-gradient(145deg,#d9a441,#a86f1d);color:#191919;
+  font-size:19px;font-weight:700;
+}
+.my-info-text{display:flex;flex-direction:column;gap:1px;min-width:0}
+.my-info-text strong{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.my-info-text small{font-size:12px;color:rgba(245,242,236,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drawer-bottom .drawer-settings-btn{
+  flex:none;width:auto;min-height:52px;padding:0 16px;
+  display:flex;align-items:center;gap:9px;
+  border:0;border-radius:16px;background:rgba(255,255,255,.09);color:#f5f2ec;
+  font-size:15px;font-weight:600;
+}
+.drawer-bottom .drawer-settings-btn svg{width:20px;height:20px}
+/* My Info profile page */
+.profile-dialog{
+  width:min(92vw,440px);max-height:88dvh;overflow-y:auto;
+  border:0;border-radius:24px;background:#1e1e1e;color:#f5f2ec;padding:20px;
+}
+.profile-dialog::backdrop{background:rgba(0,0,0,.6)}
+.profile-dialog label{display:flex;flex-direction:column;gap:8px;font-size:14px;font-weight:550;margin-top:14px}
+.profile-dialog input,.profile-dialog textarea{
+  min-height:52px;border-radius:14px;padding:12px 14px;
+  background:#2a2a2a;border:1px solid rgba(255,255,255,.1);color:#f5f2ec;font-size:15px;
+  color-scheme:dark;
+}
+.profile-dialog .muted{color:rgba(245,242,236,.6);font-size:13.5px}
+.profile-dialog .button-row{margin-top:18px;display:flex}
+.profile-dialog .button-row button{
+  flex:1;min-height:52px;border:0;border-radius:14px;
+  background:#f5f2ec;color:#191919;font-size:15px;font-weight:600;
+}

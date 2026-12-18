@@ -1030,6 +1030,8 @@ public class MainActivity extends Activity {
       AiTaskStore.Task failed = AiTaskStore.get(this).latestFailure();
       if (failed != null) value.put("lastFailedTask", json("id", failed.id, "text", failed.prompt, "message", failed.error));
     } catch (Exception ignored) { }
+    ChatSessions.ensure(this);
+    try { value.put("profile", ChatSessions.profile(this)); } catch (Exception ignored) {}
     try { value.put("history", new JSONArray(prefs.getString("history", "[]"))); } catch (Exception ignored) { try { value.put("history", new JSONArray()); } catch (Exception unused) {} }
     try { value.put("audio", audioCapture == null ? new JSONObject() : audioCapture.diagnostics()); } catch (Exception ignored) {}
     return value;
@@ -1355,6 +1357,12 @@ public class MainActivity extends Activity {
       emit(json("type", "settings", "status", "cleared", "state", state(), "message", "Saved Gemini API key removed."));
     }
     @JavascriptInterface public void clearHistory() { cancel(); AiTaskCoordinator.cancelAll(MainActivity.this); AiTaskStore.get(MainActivity.this).clearHistory(); }
+    @JavascriptInterface public String listChats() { return ChatSessions.listJson(MainActivity.this); }
+    @JavascriptInterface public String newChat() { cancel(); return ChatSessions.newChat(MainActivity.this); }
+    @JavascriptInterface public String openChat(String id) { cancel(); return ChatSessions.openChat(MainActivity.this, id); }
+    @JavascriptInterface public String deleteChat(String id) { return ChatSessions.deleteChat(MainActivity.this, id); }
+    @JavascriptInterface public void appendLiveTurn(String role, String text) { ChatSessions.appendTurn(MainActivity.this, role, text); }
+    @JavascriptInterface public void saveProfile(String json) { ChatSessions.saveProfile(MainActivity.this, json); }
     @JavascriptInterface public void openSettings() { runOnUiThread(() -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())))); }
     @JavascriptInterface public String rememberFact(String text) {
       boolean saved = addFact(text);

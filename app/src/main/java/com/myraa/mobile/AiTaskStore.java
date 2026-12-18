@@ -135,6 +135,7 @@ final class AiTaskStore extends SQLiteOpenHelper {
         next.put(new JSONObject().put("role", "user").put("text", task.prompt).put("at", now).put("taskId", id));
         next.put(new JSONObject().put("role", "model").put("text", reply).put("at", now).put("taskId", id));
         if (!prefs.edit().putString("history", next.toString()).commit()) throw new java.io.IOException("Could not save the reply on this device.");
+        ChatSessions.syncActiveFromHistory(app);
       }
       ContentValues v = new ContentValues(); v.put("status", "completed"); v.put("result", reply); v.put("error", ""); v.put("updated_at", System.currentTimeMillis());
       getWritableDatabase().update("tasks", v, "request_id=? AND status IN ('queued','running')", new String[]{id});
@@ -145,7 +146,7 @@ final class AiTaskStore extends SQLiteOpenHelper {
   }
   void clearHistory() {
     synchronized (LOCK) {
-      app.getSharedPreferences("myraa.mobile.v1", Context.MODE_PRIVATE).edit().putString("history", "[]").commit();
+      ChatSessions.clearActive(app);
       getWritableDatabase().delete("tasks", null, null);
     }
   }

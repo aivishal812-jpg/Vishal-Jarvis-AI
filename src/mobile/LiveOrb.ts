@@ -325,7 +325,6 @@ void main() {
 export interface LiveOrbCallbacks {
   onClose(): void;
   onToggleMute(): void;
-  onSettings(): void;
   onStartLive?(): void;
   onToggleCamera?(): void;
   onFlipCamera?(): void;
@@ -338,7 +337,6 @@ const CLOSE_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden=
 const VIDEO_ICON = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/></svg>`;
 const VIDEO_OFF_ICON = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/><line x1="3" y1="3" x2="21" y2="21"/></svg>`;
 const FLIP_ICON = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 15a8 8 0 0 1-14 3l-2-2"/><path d="M20 3v5h-5M4 21v-5h5"/></svg>`;
-const GEAR_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10 2.99V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>`;
 
 const QUAD_VERTICES = 6; // two triangles, aKind=0, clip-space corners
 
@@ -418,7 +416,6 @@ export class LiveOrbScreen {
       <div class="live-orb-transcript" role="log" aria-live="polite" aria-label="Assistant transcript"></div>
       <div class="live-orb-tool-pill" role="status" aria-live="polite" hidden></div>
       <div class="live-orb-user-caption" aria-live="polite"></div>
-      <button type="button" class="live-orb-gear" aria-label="Settings">${GEAR_ICON}</button>
       <div class="live-orb-status" role="status" aria-live="polite"></div>
       <button type="button" class="live-orb-btn live-orb-close" aria-label="End voice session">${CLOSE_ICON}</button>
       <button type="button" class="live-orb-btn live-orb-camera" aria-label="Turn on live camera" aria-pressed="false">${VIDEO_ICON}</button>
@@ -439,7 +436,6 @@ export class LiveOrbScreen {
     this.cameraBtn.onclick = () => callbacks.onToggleCamera?.();
     this.flipBtn.onclick = () => callbacks.onFlipCamera?.();
     (host.querySelector('.live-orb-close') as HTMLButtonElement).onclick = () => callbacks.onClose();
-    (host.querySelector('.live-orb-gear') as HTMLButtonElement).onclick = () => callbacks.onSettings();
     this.micBtn.onclick = () => {
       if (this.state === 'idle') callbacks.onStartLive?.();
       else callbacks.onToggleMute();
