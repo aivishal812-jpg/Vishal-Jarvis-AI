@@ -156,6 +156,23 @@ public final class WakeWordService extends Service {
     return wasBusy;
   }
 
+  /**
+   * Synchronously releases the wake recognizer for a real carrier call.
+   * Unlike pauseForLive(), no BeepMuter mute: streams must stay audible
+   * for the call, and PhoneCallGuard unmutes everything right after.
+   * paused() keeps the loop from re-arming until the call ends.
+   */
+  static void pauseForPhoneCall() {
+    WakeWordService svc = activeInstance;
+    if (svc == null) return;
+    svc.handler.removeCallbacks(svc.loopTask);
+    svc.handler.removeCallbacks(svc.partialWakeTask);
+    svc.pendingPartialCommand = null;
+    svc.listening = false;
+    svc.release();
+    if (running) svc.status("Paused during phone call");
+  }
+
   static void stop(Context context) { context.stopService(new Intent(context, WakeWordService.class)); lastStatus = "off"; }
 
   @Override public IBinder onBind(Intent intent) { return null; }
@@ -251,7 +268,7 @@ public final class WakeWordService extends Service {
   }
 
   /** Pause only while the mic is needed elsewhere: a Live call, Jarvis speaking, or right after a wake. */
-  private boolean paused() { return LiveVoiceService.running || LiveVoiceService.liveSessionClaimed || VoiceCommandActivity.active || AiTaskEvents.speaking || micBusy() || SystemClock.elapsedRealtime() < cooldownUntil; }
+  private boolean paused() { return PhoneCallGuard.isCarrierCallActive() || LiveVoiceService.running || LiveVoiceService.liveSessionClaimed || VoiceCommandActivity.active || AiTaskEvents.speaking || micBusy() || SystemClock.elapsedRealtime() < cooldownUntil; }
 
   /** Watch other recordings so the keyboard microphone (Gboard voice typing etc.) always wins. */
   private void watchMicrophone() {
@@ -329,11 +346,11 @@ public final class WakeWordService extends Service {
     if (paused()) {
       release();
       BeepMuter.unmuteNow();
-      if (LiveVoiceService.running || otherMic || VoiceCommandActivity.active) {
-        status(LiveVoiceService.running ? "Paused during the voice call" : otherMic ? "Paused: another app is using the microphone" : "Talking with you");
+      if (PhoneCallGuard.isCarrierCallActive() || LiveVoiceService.running || otherMic || VoiceCommandActivity.active) {
+        status(PhoneCallGuard.isCarrierCallActive() ? "Paused during phone call" : LiveVoiceService.running ? "Paused during the voice call" : otherMic ? "Paused: another app is using the microphone" : "Talking with you");
       }
       handler.removeCallbacks(loopTask);
-      handler.postDelayed(loopTask, otherMic || LiveVoiceService.running ? 1000 : 400);
+      handler.postDelayed(loopTask, otherMic || LiveVoiceService.running || PhoneCallGuard.isCarrierCallActive() ? 1000 : 400);
       return;
     }
     if (listening) return;

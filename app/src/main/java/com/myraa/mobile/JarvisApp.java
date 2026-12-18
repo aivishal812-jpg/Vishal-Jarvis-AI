@@ -8,6 +8,7 @@ public final class JarvisApp extends Application {
     super.onCreate();
     CrashLog.install(this);
     try { BeepMuter.restore(this); } catch (RuntimeException ignored) { }
+    try { PhoneCallGuard.ensureMonitoring(this); } catch (RuntimeException ignored) { }
     try { ReminderScheduler.rescheduleAll(this); } catch (RuntimeException ignored) { }
   }
 }

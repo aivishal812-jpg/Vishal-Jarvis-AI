@@ -468,16 +468,23 @@ public final class MobileActions {
     try{
       Intent intent=new Intent(Intent.ACTION_CALL,Uri.fromParts("tel","+"+digits,null));
       if(handle!=null)intent.putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE,handle);
+      // Hand audio over BEFORE dialling: end Live silently, release the
+      // mic/focus/mode, disconnect VJ's own Telecom call and pause the wake
+      // recognizer, or the carrier call gets no audio either way.
+      PhoneCallGuard.prepareOutgoingCall(activity);
       boolean placed=launcher.open(intent);
       if(placed){
         String simNote=accounts.size()>1&&choice>0?" on SIM "+choice:"";
         finish(id,"call_started","Calling "+label+simNote+". The call is being placed now.");
       }else{
+        PhoneCallGuard.outgoingCallFailed(activity);
         finish(id,"failed","Android did not start the call. Check the Phone permission and that a dialer app exists.");
       }
     }catch(SecurityException e){
+      PhoneCallGuard.outgoingCallFailed(activity);
       finish(id,"permission_required","Allow the Phone permission for Vishal Jarvis so it can place calls directly.");
     }catch(RuntimeException e){
+      PhoneCallGuard.outgoingCallFailed(activity);
       finish(id,"failed","Android did not start the call. Nothing was dialled.");
     }
   }

@@ -34,3 +34,17 @@ assert.match(actions, /ACTION_IMAGE_CAPTURE/, 'the camera action must keep its f
 assert.match(ui, /runMobileWithFollowUp/, '"open X and play Y" must keep the two-step path');
 assert.ok(!ui.includes('if (!text || busy) return;'), 'phone commands must not be blocked by the busy lock');
 console.log('Background scheduling, SIM prompt, existing UI and export contracts passed.');
+
+// Carrier-call audio handover (2.7.4): placing a real call must end Live
+// and release audio first, or neither side hears the other.
+const guard = read('app/src/main/java/com/myraa/mobile/PhoneCallGuard.java');
+assert.ok(actions.indexOf('PhoneCallGuard.prepareOutgoingCall') > -1
+  && actions.indexOf('PhoneCallGuard.prepareOutgoingCall') < actions.indexOf('boolean placed=launcher.open(intent)'),
+  'handover runs before ACTION_CALL is launched');
+assert.ok(guard.includes('JarvisCallConnectionService.endCall()'), 'own Telecom call disconnects');
+assert.ok(guard.includes('BeepMuter.unmuteNow()'), 'streams unmuted for the call');
+assert.ok(guard.includes('WakeWordService.pauseForPhoneCall()'), 'wake recognizer paused');
+assert.ok(guard.includes('WakeWordService.poke(context)'), 'wake word resumes after call');
+const wake = read('app/src/main/java/com/myraa/mobile/WakeWordService.java');
+assert.ok(wake.includes('PhoneCallGuard.isCarrierCallActive()'), 'wake loop stays paused during carrier call');
+assert.ok(activity.includes('PhoneCallGuard.setLiveHandoverHook'), 'Live end hook registered');

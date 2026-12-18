@@ -332,6 +332,14 @@ public class MainActivity extends Activity {
       public void onDiagnostics(JSONObject diagnostics){emit(json("type","native-capture","ok",true,"diagnostics",diagnostics));}
       public void onError(String message){emit(json("type","native-capture","ok",false,"message",message));}
     });
+    // Real carrier call taking over: end Live silently (no chime, no wake
+    // restart) so mic/focus/mode are free for the call. PhoneCallGuard
+    // resumes the wake word when telephony returns to idle.
+    PhoneCallGuard.setLiveHandoverHook(() -> {
+      cancelLive(false);
+      safeEvalJs("window.dispatchEvent(new Event('myraa:stop-live'))");
+    });
+    PhoneCallGuard.ensureMonitoring(this);
     if(!stopLiveRegistered){
       IntentFilter liveFilter=new IntentFilter(LiveVoiceService.STOP);
       liveFilter.addAction(LiveVoiceService.PAUSE);
@@ -1259,6 +1267,11 @@ public class MainActivity extends Activity {
     private void startLiveInternal(String id, boolean forceNative) {
       if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
       runOnUiThread(() -> {
+        if (PhoneCallGuard.isCarrierCallActive()) {
+          // Never fight a real phone call for the microphone.
+          emit(json("type", "live-error", "id", id, "message", "A phone call is in progress. End the call first, then talk to VJ."));
+          return;
+        }
         LiveVoiceService.claimSession();
         boolean wakeWasActive = WakeWordService.pauseForLive();
         cancelLive(false, false);
