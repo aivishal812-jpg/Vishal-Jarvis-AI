@@ -117,12 +117,17 @@ public final class JarvisCallConnectionService extends ConnectionService {
     JarvisConnection(Context context) { this.appContext = context; }
 
     @Override public void onDisconnect() {
-      // System/island hangup: end the Live session exactly like the in-app X.
+      // System/island hangup during an active session: end Live exactly
+      // like the in-app X (chime once, via STOP). If no session is running
+      // (e.g. system tearing down after task removal), stay silent and do
+      // not resurrect the service just to play a sound.
       if (activeConnection == this) activeConnection = null;
-      try {
-        appContext.startService(new Intent(appContext, LiveVoiceService.class)
-          .setAction(LiveVoiceService.STOP));
-      } catch (RuntimeException ignored) { }
+      if (LiveVoiceService.running) {
+        try {
+          appContext.startService(new Intent(appContext, LiveVoiceService.class)
+            .setAction(LiveVoiceService.STOP));
+        } catch (RuntimeException ignored) { }
+      }
       try {
         setDisconnected(new DisconnectCause(DisconnectCause.LOCAL));
         destroy();

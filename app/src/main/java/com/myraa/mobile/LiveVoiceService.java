@@ -79,7 +79,7 @@ public final class LiveVoiceService extends Service {
   @Override public int onStartCommand(Intent intent, int flags, int id) {
     String action = intent == null ? null : intent.getAction();
     if (STOP.equals(action)) {
-      end();
+      end(true); // explicit hangup (island/notification/Telecom): chime once
       return START_NOT_STICKY;
     }
     if (PAUSE.equals(action)) {
@@ -333,10 +333,16 @@ public final class LiveVoiceService extends Service {
     }
   }
 
-  private void end() {
-    // Hangup chime (same sound as start), exactly once: island/notification/
-    // Telecom hangup and in-app X all funnel through STOP -> end().
-    if (running && !endChimePlayed) {
+  /**
+   * Full session teardown. The hangup chime plays ONLY for an explicit
+   * hangup action while the session is active (playChime=true, deduped);
+   * task removal / process teardown must be completely silent.
+   * Always disconnects the Telecom connection so no call lingers in the
+   * system after hangup (a lingering self-managed call made Telecom play
+   * its call-end tone when the task was later swiped from Recents).
+   */
+  private void end(boolean playChime) {
+    if (playChime && running && !endChimePlayed) {
       endChimePlayed = true;
       LiveChime.playEnd(this);
     }
@@ -349,14 +355,29 @@ public final class LiveVoiceService extends Service {
     callStartTimeMs = 0L;
     sendBroadcast(new Intent(STOP).setPackage(getPackageName()));
     stopForeground(true);
+    cancelCallNotification();
     stopSelf();
   }
 
+  private void cancelCallNotification() {
+    try {
+      NotificationManager manager = getSystemService(NotificationManager.class);
+      if (manager != null) manager.cancel(NOTIFICATION_ID);
+    } catch (RuntimeException ignored) { }
+  }
+
   @Override public void onTaskRemoved(Intent root) {
-    end();
+    // Swiped from Recents: silent cleanup only — no chime, no call tone.
+    end(false);
+    super.onTaskRemoved(root);
   }
 
   @Override public void onDestroy() {
+    // Reached via stopService() on in-app hangup too: tear the Telecom
+    // call down here as well, silently, so nothing lingers in the system.
+    JarvisCallConnectionService.endCall();
+    stopForeground(true);
+    cancelCallNotification();
     releaseLocks();
     running = false;
     if (instanceSessionSeq == SESSION_SEQ.get()) {

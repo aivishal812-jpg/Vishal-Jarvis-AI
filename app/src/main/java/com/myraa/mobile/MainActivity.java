@@ -2522,7 +2522,17 @@ public class MainActivity extends Activity {
       }
     });
     if (stopVoiceService) {
+      // Disconnect the Telecom call NOW, on hangup: stopService() alone
+      // left the self-managed connection lingering in the system, and
+      // Telecom played its call-end tone later when the task was swiped
+      // from Recents. Silent here — the hangup chime already played once
+      // in endLive() (explicit X) or not at all (lifecycle teardown).
+      JarvisCallConnectionService.endCall();
       stopService(new Intent(this, LiveVoiceService.class));
+      try {
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        if (nm != null) nm.cancel(LiveVoiceService.NOTIFICATION_ID);
+      } catch (RuntimeException ignored) { }
     }
     if (audioCapture != null) audioCapture.stop();
     HttpsURLConnection connection = liveConnection; liveConnection = null; if (connection != null) connection.disconnect();
