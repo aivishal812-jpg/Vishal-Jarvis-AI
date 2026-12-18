@@ -11,7 +11,7 @@ import { BrowserSpeechEnhancer } from '../mobile/voiceEnhance';
  * - Input & Output AnalyserNodes for real-time waveform visuals.
  */
 
-export type LiveState = "disconnected" | "connecting" | "listening" | "speaking";
+export type LiveState = "disconnected" | "connecting" | "reconnecting" | "listening" | "speaking";
 
 // PCM Conversion Helper: converts Float32Array [-1.0, 1.0] to signed Int16 Raw PCM Little Endian
 function floatTo16BitPCM(input: Float32Array): ArrayBuffer {
@@ -870,7 +870,7 @@ export class MyraaAudioSession {
               // Wait for Gemini Live connection
             } else if (data.status === "reconnecting") {
               this.liveReady = false;
-              if (this.currentState !== "disconnected") this.setState("connecting");
+              if (this.currentState !== "disconnected") this.setState("reconnecting");
             } else if (data.status === "connected") {
               this.liveReady = true;
               this.setState("listening");

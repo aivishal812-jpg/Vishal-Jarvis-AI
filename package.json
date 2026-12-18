@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test && npm run build:mobile-assets",
     "build:android-tests": "pwsh -NoProfile -File scripts/build-android-tests.ps1",
-    "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts && tsx tests/world-taste.test.ts && tsx tests/live-voice.test.ts"
+    "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts && tsx tests/world-taste.test.ts && tsx tests/live-voice.test.ts && tsx tests/live-orb.test.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",
