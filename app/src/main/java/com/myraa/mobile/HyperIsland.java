@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
@@ -140,13 +141,13 @@ final class HyperIsland {
         .put("ticker", "Jarvis Voice")
         .put("enableFloat", true)
         .put("isShowNotification", true)
-        // Header: ring avatar left + title + timer (chatInfo, ideal for
+        // Header: logo avatar left + title + timer (chatInfo, ideal for
         // calls per ToolKit docs). No template actions -> no icon chips.
         .put("chatInfo", new JSONObject()
           .put("type", 1)
           .put("title", "Jarvis Voice • Jarvis")
-          .put("picProfile", "miui.focus.pic_orb")
-          .put("picProfileDark", "miui.focus.pic_orb")
+          .put("picProfile", "miui.focus.pic_logo")
+          .put("picProfileDark", "miui.focus.pic_logo")
           .put("timerInfo", timer))
         .put("param_island", paramIsland)
         .put("textButton", textButton);
@@ -172,6 +173,8 @@ final class HyperIsland {
       Bundle pics = new Bundle();
       pics.putParcelable("miui.focus.pic_orb",
         Icon.createWithBitmap(createRingBitmap(muted)));
+      pics.putParcelable("miui.focus.pic_logo",
+        Icon.createWithBitmap(createLogoBitmap(muted)));
       pics.putParcelable("miui.focus.pic_hangup",
         Icon.createWithResource(context, R.drawable.ic_call_hangup));
       pics.putParcelable("miui.focus.pic_mute",
@@ -223,6 +226,40 @@ final class HyperIsland {
       int alpha = (int) (70 + 120 * r);
       paint.setColor(Color.argb(alpha, Color.red(dot), Color.green(dot), Color.blue(dot)));
       canvas.drawCircle(px, py, size * 0.013f, paint);
+    }
+    return bmp;
+  }
+
+  /**
+   * Vishal Jarvis app logo (variant 8): dark teal rounded square, amber
+   * frame, white voice-waveform bars; bars grey when muted. Used for the
+   * expanded island header avatar and the CallStyle notification avatar.
+   * The small island pill keeps the dotted ring (createRingBitmap).
+   */
+  static Bitmap createLogoBitmap(boolean muted) {
+    int size = 192;
+    Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+    Canvas canvas = new Canvas(bmp);
+    Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    float inset = size * 0.10f;
+    float radius = size * 0.20f;
+    RectF square = new RectF(inset, inset, size - inset, size - inset);
+    paint.setStyle(Paint.Style.FILL);
+    paint.setColor(Color.rgb(16, 42, 40));
+    canvas.drawRoundRect(square, radius, radius, paint);
+    paint.setStyle(Paint.Style.STROKE);
+    paint.setStrokeWidth(size * 0.028f);
+    paint.setColor(muted ? Color.rgb(150, 150, 155) : Color.rgb(255, 190, 110));
+    canvas.drawRoundRect(square, radius, radius, paint);
+    paint.setStyle(Paint.Style.FILL);
+    paint.setColor(muted ? Color.rgb(170, 170, 175) : Color.rgb(245, 242, 235));
+    float cx = size / 2f, cy = size / 2f;
+    for (int i = 0; i < 7; i++) {
+      double h = (50 + 140 * Math.exp(-Math.pow(i - 3, 2) / 4.0)) / 340.0 * size * 0.56;
+      float x = cx + (i - 3) * size * 0.085f;
+      float w = size * 0.048f;
+      canvas.drawRoundRect(new RectF(x - w / 2, cy - (float) h / 2, x + w / 2, cy + (float) h / 2),
+        w / 2, w / 2, paint);
     }
     return bmp;
   }

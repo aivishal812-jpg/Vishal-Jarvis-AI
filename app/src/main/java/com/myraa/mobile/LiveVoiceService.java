@@ -329,9 +329,9 @@ public final class LiveVoiceService extends Service {
     return activeOrbBitmap;
   }
 
-  /** Jarvis dotted-ring avatar for the native CallStyle card (matches island). */
+  /** Jarvis logo avatar for the native CallStyle card (matches app icon). */
   private static Bitmap createOrbAvatarBitmap(boolean muted) {
-    return HyperIsland.createRingBitmap(muted);
+    return HyperIsland.createLogoBitmap(muted);
   }
 
   private void toggleMute() {
