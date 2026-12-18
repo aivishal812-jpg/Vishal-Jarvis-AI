@@ -1918,3 +1918,62 @@ html,body,#app{background:#191919}
 .live-orb-status{bottom:max(126px,calc(env(safe-area-inset-bottom) + 118px))}
 :root[data-live-active="true"] .live-orb-status{bottom:max(118px,calc(env(safe-area-inset-bottom) + 110px))}
 .live-orb-user-caption{bottom:max(160px,calc(env(safe-area-inset-bottom) + 152px))}
+
+/* ---------- Live camera + chrome hit-area fixes (v2.1.7) ---------- */
+/* X bug root cause: .composer-bar sets pointer-events:auto, which
+   re-enabled taps on the invisible composer during Live even though
+   .composer-dock had pointer-events:none. Its camera button sits exactly
+   under the X button, so X opened the camera. Kill hit-testing on the
+   whole subtree while Live owns the screen. */
+:root[data-live-active="true"] .composer-dock,
+:root[data-live-active="true"] .composer-dock *,
+:root[data-live-active="true"] .menu-trigger,
+:root[data-live-active="true"] .model-switcher-pill,
+:root[data-live-active="true"] .chat-toggle-trigger{
+  pointer-events:none !important;
+  visibility:hidden;
+}
+/* Bottom chrome: X left, camera next to mic right; 60px targets, no overlap
+   with composer (right padding 104px) or each other. */
+.live-orb-camera{right:100px}
+.live-orb-camera.is-active{background:rgba(255,255,255,.24);color:#fff}
+.live-orb-flip{
+  right:172px;width:48px;height:48px;
+  bottom:max(40px,calc(env(safe-area-inset-bottom) + 32px));
+}
+.live-orb-flip[hidden]{display:none}
+.live-orb-camera-dot{
+  position:absolute;top:max(26px,calc(env(safe-area-inset-top) + 18px));left:24px;
+  width:10px;height:10px;border-radius:50%;background:#ff5a4e;
+  box-shadow:0 0 0 4px rgba(255,90,78,.22);pointer-events:none;
+}
+.live-orb-camera-dot[hidden]{display:none}
+/* Live camera preview fills the stage behind orb/glow/transcript. */
+.live-orb-video{
+  position:absolute;inset:0;width:100%;height:100%;
+  object-fit:cover;pointer-events:none;background:#000;
+}
+.live-orb-video[hidden]{display:none}
+.live-orb-video-scrim{
+  position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(to bottom,rgba(10,10,10,.55) 0%,rgba(10,10,10,0) 34%,rgba(10,10,10,0) 68%,rgba(10,10,10,.5) 100%);
+}
+.live-orb-video-scrim[hidden]{display:none}
+.live-orb-screen[data-camera="true"] .live-orb-transcript{
+  text-shadow:0 1px 14px rgba(0,0,0,.65);
+}
+.live-orb-screen[data-camera="true"] .live-orb-status{
+  bottom:max(118px,calc(env(safe-area-inset-bottom) + 110px));
+  text-shadow:0 1px 10px rgba(0,0,0,.7);
+}
+/* Lag: cheaper glass + no per-word filter animation (paint-heavy). */
+.composer-bar{backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.model-switcher-pill{backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+@keyframes live-orb-word-in{
+  from{opacity:0;transform:translateY(4px)}
+  to{opacity:1;transform:translateY(0)}
+}
+/* Idle home: composer stops before camera+mic buttons (no overlap). */
+.composer-dock{
+  padding-right:max(176px,calc(env(safe-area-inset-right) + 168px));
+}

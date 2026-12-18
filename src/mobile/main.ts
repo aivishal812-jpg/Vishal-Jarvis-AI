@@ -107,6 +107,10 @@ let liveThinkingTimer: ReturnType<typeof setTimeout> | undefined;
 let liveTranscriptNeedsClear = false;
 let liveNativeDeltaSeen = false;
 let liveUserCaption = '';
+let liveCameraStream: MediaStream | null = null;
+let liveCameraTimer: ReturnType<typeof setInterval> | undefined;
+let liveCameraFacing: 'environment' | 'user' = 'environment';
+let liveCameraStarting = false;
 let busy = false;
 let requestId = '';
 let foreground = true;
@@ -180,6 +184,7 @@ function cancelMobileActions() {
 }
 
 function stopVoice() {
+  stopLiveCamera();
   clearTimeout(liveThinkingTimer);
   document.documentElement.dataset.liveActive = 'false';
   if (liveOrb && document.getElementById('live-orb-screen')?.dataset.liveState !== 'error') liveOrb.hide();
@@ -1606,6 +1611,92 @@ function liveState(value: LiveState | 'thinking') {
   }
 }
 
+// ---- Live camera (Gemini Live video): preview + ~1fps JPEG frames ----
+// Frames ride the existing realtimeInput.video path in LiveTransport
+// (image/jpeg), the same format Gemini Live expects for camera input.
+function sendLiveCameraFrame() {
+  if (!liveCameraStream || !liveSession) return;
+  try {
+    const frame = liveOrb?.captureJpegBase64(768, 0.6);
+    if (frame) liveSession.sendVideoFrame(frame);
+  } catch { /* one bad frame must never kill the audio session */ }
+}
+
+async function startLiveCamera() {
+  if (liveCameraStream || liveCameraStarting) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast('Live camera এই ডিভাইসে পাওয়া যাচ্ছে না। / Live camera is unavailable on this device.', 3200);
+    return;
+  }
+  liveCameraStarting = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: liveCameraFacing },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 15, max: 24 },
+      },
+      audio: false,
+    });
+    liveCameraStream = stream;
+    liveOrb?.setCameraPreview(stream);
+    liveOrb?.setCameraActive(true);
+    clearInterval(liveCameraTimer);
+    // First frame soon after start so "what do you see?" works immediately,
+    // then a steady 1fps (Gemini Live video rate; more only adds lag/cost).
+    setTimeout(sendLiveCameraFrame, 350);
+    liveCameraTimer = setInterval(sendLiveCameraFrame, 1000);
+    if (nativeLiveActive && !liveSession) {
+      toast('Camera preview চালু, কিন্তু Jarvis দেখতে পেতে Gemini Live লাগবে। / Preview on; Gemini Live is needed for Jarvis to see.', 3400);
+    }
+  } catch {
+    liveCameraStream = null;
+    liveOrb?.setCameraActive(false);
+    toast('Camera permission দাও, তাহলেই Jarvis দেখতে পাবে। Voice চলতেই থাকবে। / Allow Camera permission so Jarvis can see. Voice keeps working.', 3800);
+  } finally {
+    liveCameraStarting = false;
+  }
+}
+
+function stopLiveCamera() {
+  clearInterval(liveCameraTimer);
+  liveCameraTimer = undefined;
+  if (liveCameraStream) {
+    for (const track of liveCameraStream.getTracks()) {
+      try { track.stop(); } catch { /* already stopped */ }
+    }
+    liveCameraStream = null;
+  }
+  liveOrb?.setCameraPreview(null);
+  liveOrb?.setCameraActive(false);
+}
+
+function toggleLiveCamera() {
+  vibe(10);
+  if (liveCameraStream || liveCameraStarting) { stopLiveCamera(); return; }
+  // From idle home: start the Live session and the camera together, so
+  // tapping video is one tap to "Jarvis, look at this".
+  const idle = !liveSession && !nativeLiveActive;
+  if (idle) toggleVoiceMic();
+  void startLiveCamera();
+}
+
+async function flipLiveCamera() {
+  if (!liveCameraStream) return;
+  vibe(8);
+  liveCameraFacing = liveCameraFacing === 'environment' ? 'user' : 'environment';
+  const old = liveCameraStream;
+  liveCameraStream = null;
+  for (const track of old.getTracks()) { try { track.stop(); } catch { /* ignore */ } }
+  await startLiveCamera();
+  if (!liveCameraStream) {
+    // Flip failed (single-camera device): restore the previous facing.
+    liveCameraFacing = liveCameraFacing === 'environment' ? 'user' : 'environment';
+    await startLiveCamera();
+  }
+}
+
 function toggleLiveMute() {
   liveMuted = !liveMuted;
   vibe(8);
@@ -1622,6 +1713,8 @@ function initLiveOrb() {
     onToggleMute: toggleLiveMute,
     onSettings: () => openSettings(),
     onStartLive: () => toggleVoiceMic(),
+    onToggleCamera: () => toggleLiveCamera(),
+    onFlipCamera: () => { void flipLiveCamera(); },
   });
   liveOrb.show('idle');
 }
@@ -2670,11 +2763,13 @@ for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dial
 
 
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopLiveCamera();
   if (document.hidden && !backgroundLive && !permissionPrompt) stopVoice();
 });
 window.addEventListener('myraa:lifecycle', event => {
   const detail = (event as CustomEvent).detail;
   foreground = !!detail?.active; permissionPrompt = !!detail?.permissionPrompt; backgroundLive = !!detail?.backgroundLive;
+  if (!foreground) stopLiveCamera();
   if (!foreground && !backgroundLive && !detail?.permissionPrompt) stopVoice();
   liveOrb?.setPaused(!foreground || chatOpen);
 });

@@ -116,6 +116,8 @@ public class MainActivity extends Activity {
   private volatile String pendingExportHtml = "";
   private volatile String pendingExportTitle = "";
   private ValueCallback<Uri[]> pendingFileChooserCallback;
+  /** WebView getUserMedia request held while Android runtime permission is asked. */
+  private PermissionRequest pendingWebPermission;
   private volatile byte[] pendingExportPng;
   private volatile String pendingExportPngName = "jarvis-3d-render.png";
   private volatile byte[] pendingExportVideo;
@@ -580,34 +582,33 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
           String reqOrigin = request.getOrigin() == null ? "" : request.getOrigin().toString().replaceAll("/$", "");
           String[] resources = request.getResources();
-          if (foreground && ORIGIN.equals(reqOrigin) && web != null && (ORIGIN + "/assets/mobile.html").equals(web.getUrl()) && resources != null) {
-            ArrayList<String> grantList = new ArrayList<>();
-            for (String res : resources) {
-              if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
-                  && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                grantList.add(res);
-              } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
-                  && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                grantList.add(res);
-              }
-            }
-            if (!grantList.isEmpty()) {
-              request.grant(grantList.toArray(new String[0]));
-              return;
+          boolean ownPage = foreground && ORIGIN.equals(reqOrigin) && web != null
+              && (ORIGIN + "/assets/mobile.html").equals(web.getUrl()) && resources != null;
+          if (!ownPage) { request.deny(); return; }
+          ArrayList<String> grantList = new ArrayList<>();
+          ArrayList<String> needRuntime = new ArrayList<>();
+          for (String res : resources) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+              if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) grantList.add(res);
+              else needRuntime.add(Manifest.permission.RECORD_AUDIO);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+              if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) grantList.add(res);
+              else needRuntime.add(Manifest.permission.CAMERA);
             }
           }
-          request.deny();
-          if (foreground && resources != null) {
-            boolean askedCamera = Arrays.asList(resources).contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE);
-            if (askedCamera) {
-              requestPermissions(new String[]{Manifest.permission.CAMERA}, PERMISSION_REQUEST);
-              emit(json("type", "error", "service", "ar", "message",
-                "Allow Camera permission to use Real-World AR Vision, then tap AR Vision again."));
-            } else {
-              emit(json("type", "error", "service", "live", "message",
-                "Microphone access was blocked. Allow Microphone in Settings → Permissions, then tap Talk again."));
-            }
+          if (needRuntime.isEmpty()) {
+            if (!grantList.isEmpty()) request.grant(grantList.toArray(new String[0]));
+            else request.deny();
+            return;
           }
+          // Live camera/mic: hold the WebView request, ask Android once,
+          // then grant it in onRequestPermissionsResult so a single tap on
+          // the video button works instead of deny-then-tap-again.
+          if (pendingWebPermission != null) {
+            try { pendingWebPermission.deny(); } catch (RuntimeException ignored) {}
+          }
+          pendingWebPermission = request;
+          requestPermissions(needRuntime.toArray(new String[0]), PERMISSION_REQUEST);
         });
       }
     });
@@ -3130,7 +3131,28 @@ public class MainActivity extends Activity {
   @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
     super.onRequestPermissionsResult(request, permissions, results);
     if (request == TASK_NOTIFICATION_REQUEST) { emit(json("type", "permissions", "state", state())); return; }
-    if (request == PERMISSION_REQUEST || request == ProActions.CALENDAR_REQUEST) { emit(json("type", "permissions", "state", state())); return; }
+    if (request == PERMISSION_REQUEST || request == ProActions.CALENDAR_REQUEST) {
+      if (pendingWebPermission != null) {
+        PermissionRequest webRequest = pendingWebPermission;
+        pendingWebPermission = null;
+        ArrayList<String> grantList = new ArrayList<>();
+        String[] resources = webRequest.getResources();
+        if (resources != null) {
+          for (String res : resources) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) grantList.add(res);
+            else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) grantList.add(res);
+          }
+        }
+        try {
+          if (!grantList.isEmpty()) webRequest.grant(grantList.toArray(new String[0]));
+          else webRequest.deny();
+        } catch (RuntimeException ignored) {}
+      }
+      emit(json("type", "permissions", "state", state()));
+      return;
+    }
     if (request == CAMERA_FOR_PHOTO_REQUEST) {
       if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchCamera();
       else emit(json("type", "image-attached", "ok", false, "message", "Camera permission was denied. You can still choose a photo from the gallery."));

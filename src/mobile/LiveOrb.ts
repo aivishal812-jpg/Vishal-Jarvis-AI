@@ -134,11 +134,19 @@ export class WordRevealBuffer {
 
 /** Adaptive quality tiers: particle count + DPR cap per tier. */
 export const LIVE_ORB_TIERS = [
-  { particles: 9000, dpr: 2 },
-  { particles: 6000, dpr: 1.75 },
-  { particles: 4000, dpr: 1.5 },
-  { particles: 2400, dpr: 1.25 },
+  { particles: 7000, dpr: 1.75 },
+  { particles: 5000, dpr: 1.5 },
+  { particles: 3200, dpr: 1.35 },
+  { particles: 2000, dpr: 1.15 },
 ] as const;
+
+/** Frame size for a Live camera JPEG: longest side capped, aspect kept. */
+export function cameraFrameSize(videoWidth: number, videoHeight: number, maxSide = 768): { width: number; height: number } {
+  const w = Math.max(1, Math.round(videoWidth || 0));
+  const h = Math.max(1, Math.round(videoHeight || 0));
+  const scale = Math.min(1, maxSide / Math.max(w, h));
+  return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
+}
 
 /**
  * Given the current tier and a smoothed frame time, decide the next tier.
@@ -146,8 +154,10 @@ export const LIVE_ORB_TIERS = [
  * headroom, so it never oscillates visibly.
  */
 export function nextQualityTier(tier: number, frameMsEma: number): number {
-  if (frameMsEma > 20 && tier < LIVE_ORB_TIERS.length - 1) return tier + 1;
-  if (frameMsEma < 8.5 && tier > 0) return tier - 1;
+  // >19ms EMA means sustained sub-60fps on any display: shed load.
+  // Climb back only with clear 120Hz-class headroom, never oscillate.
+  if (frameMsEma > 19 && tier < LIVE_ORB_TIERS.length - 1) return tier + 1;
+  if (frameMsEma < 7.5 && tier > 0) return tier - 1;
   return tier;
 }
 
@@ -163,12 +173,14 @@ uniform float uEnergy;
 uniform float uWarm;
 uniform float uAlpha;
 uniform float uPointSize;
+uniform float uRot;
+uniform float uSpeak;
 varying vec4 vColor;
 
 void main() {
   float seed = aSeedRing.x;
   // Slow continuous rotation (Y) with a gentle fixed tilt (X).
-  float rot = uTime * 0.14;
+  float rot = uRot;
   float cy = cos(rot), sy = sin(rot);
   vec3 d = vec3(aDir.x * cy + aDir.z * sy, aDir.y, -aDir.x * sy + aDir.z * cy);
   float tilt = 0.32;
@@ -177,7 +189,13 @@ void main() {
 
   // Breathing + audio-reactive displacement along the surface normal.
   float breath = 1.0 + sin(uTime * 0.9 + seed * 6.2831) * 0.008;
-  float pulse = 1.0 + uEnergy * (0.02 + seed * 0.05);
+  // Speaking style: a voice-driven wave travels over the sphere surface,
+  // so the orb ripples and shimmers with the voice instead of only
+  // scaling uniformly. Amplitude is zero outside speaking (uSpeak).
+  float wave = sin(aDir.y * 7.0 - uTime * 5.2 + seed * 12.566)
+             * sin(aDir.x * 5.0 + uTime * 3.7);
+  float pulse = 1.0 + uEnergy * (0.02 + seed * 0.05)
+              + uSpeak * (0.015 + uEnergy * 0.075) * wave;
   vec2 spherePos = uCenter + d.xy * uRadius * breath * pulse;
 
   // Collapsed ring: every particle lands on a thin dotted circle.
@@ -198,10 +216,11 @@ void main() {
   vec3 warmCol = vec3(0.98, 0.88, 0.74);
   vec3 coolCol = vec3(0.82, 0.93, 0.94);
   vec3 col = mix(coolCol, warmCol, uWarm);
-  col *= 0.75 + depth * 0.35 + uEnergy * 0.25;
+  col *= 0.75 + depth * 0.35 + uEnergy * 0.25 + uSpeak * uEnergy * 0.22 * (0.5 + 0.5 * wave);
 
   vColor = vec4(col, alpha);
-  gl_PointSize = uPointSize * mix(0.75 + depth * 0.6, 1.0, uRing) * (0.8 + seed * 0.45);
+  gl_PointSize = uPointSize * mix(0.75 + depth * 0.6, 1.0, uRing) * (0.8 + seed * 0.45)
+               * (1.0 + uSpeak * uEnergy * 0.35 * (0.5 + 0.5 * wave));
 }
 `;
 
@@ -223,12 +242,17 @@ export interface LiveOrbCallbacks {
   onSettings(): void;
   /** Home idle: mic button / orb tap starts the Live session in place. */
   onStartLive?(): void;
+  onToggleCamera?(): void;
+  onFlipCamera?(): void;
   onHide?(): void;
 }
 
 const MIC_ICON = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5 10.5v1.5a7 7 0 0 0 14 0v-1.5M12 19v3M8.5 22h7"/></svg>`;
 const MIC_OFF_ICON = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5 10.5v1.5a7 7 0 0 0 14 0v-1.5M12 19v3M8.5 22h7"/><line x1="4" y1="4" x2="20" y2="20"/></svg>`;
 const CLOSE_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
+const VIDEO_ICON = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/></svg>`;
+const VIDEO_OFF_ICON = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5"/><line x1="3" y1="3" x2="21" y2="21"/></svg>`;
+const FLIP_ICON = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 15a8 8 0 0 1-14 3l-2-2"/><path d="M20 3v5h-5M4 21v-5h5"/></svg>`;
 const GEAR_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10 2.99V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>`;
 
 export class LiveOrbScreen {
@@ -243,6 +267,13 @@ export class LiveOrbScreen {
   private toolPillTimer: ReturnType<typeof setTimeout> | undefined;
   private statusEl: HTMLElement;
   private micBtn: HTMLButtonElement;
+  private cameraBtn: HTMLButtonElement;
+  private flipBtn: HTMLButtonElement;
+  private videoEl: HTMLVideoElement;
+  private cameraActive = false;
+  private captureCanvas: HTMLCanvasElement | null = null;
+  private captionTimer: ReturnType<typeof setTimeout> | undefined;
+  private pendingCaption: string | null = null;
 
   private gl: WebGLRenderingContext | null = null;
   private ctx2d: CanvasRenderingContext2D | null = null;
@@ -271,6 +302,8 @@ export class LiveOrbScreen {
   private warm: Spring = { value: 1, velocity: 0 };
   private alpha: Spring = { value: 0, velocity: 0 };
   private energy: Spring = { value: 0, velocity: 0 };
+  private speak: Spring = { value: 0, velocity: 0 };
+  private rotation = 0;
 
   private inputAnalyser: AnalyserNode | null = null;
   private outputAnalyser: AnalyserNode | null = null;
@@ -290,6 +323,8 @@ export class LiveOrbScreen {
     this.callbacks = callbacks;
     host.classList.add('live-orb-screen');
     host.innerHTML = `
+      <video class="live-orb-video" autoplay muted playsinline aria-hidden="true" hidden></video>
+      <div class="live-orb-video-scrim" aria-hidden="true" hidden></div>
       <div class="live-orb-glow live-orb-glow-warm" aria-hidden="true"></div>
       <div class="live-orb-glow live-orb-glow-cool" aria-hidden="true"></div>
       <canvas class="live-orb-canvas" aria-hidden="true"></canvas>
@@ -299,6 +334,9 @@ export class LiveOrbScreen {
       <button type="button" class="live-orb-gear" aria-label="Settings">${GEAR_ICON}</button>
       <div class="live-orb-status" role="status" aria-live="polite"></div>
       <button type="button" class="live-orb-btn live-orb-close" aria-label="End voice session">${CLOSE_ICON}</button>
+      <button type="button" class="live-orb-btn live-orb-camera" aria-label="Turn on live camera" aria-pressed="false">${VIDEO_ICON}</button>
+      <button type="button" class="live-orb-btn live-orb-flip" aria-label="Flip camera" hidden>${FLIP_ICON}</button>
+      <div class="live-orb-camera-dot" aria-hidden="true" hidden></div>
       <button type="button" class="live-orb-btn live-orb-mic" aria-label="Mute microphone" aria-pressed="false">${MIC_ICON}</button>
     `;
     this.canvas = host.querySelector('.live-orb-canvas') as HTMLCanvasElement;
@@ -309,6 +347,11 @@ export class LiveOrbScreen {
     this.toolPillEl = host.querySelector('.live-orb-tool-pill') as HTMLElement;
     this.statusEl = host.querySelector('.live-orb-status') as HTMLElement;
     this.micBtn = host.querySelector('.live-orb-mic') as HTMLButtonElement;
+    this.cameraBtn = host.querySelector('.live-orb-camera') as HTMLButtonElement;
+    this.flipBtn = host.querySelector('.live-orb-flip') as HTMLButtonElement;
+    this.videoEl = host.querySelector('.live-orb-video') as HTMLVideoElement;
+    this.cameraBtn.onclick = () => callbacks.onToggleCamera?.();
+    this.flipBtn.onclick = () => callbacks.onFlipCamera?.();
     (host.querySelector('.live-orb-close') as HTMLButtonElement).onclick = () => callbacks.onClose();
     (host.querySelector('.live-orb-gear') as HTMLButtonElement).onclick = () => callbacks.onSettings();
     this.micBtn.onclick = () => {
@@ -357,6 +400,7 @@ export class LiveOrbScreen {
     this.setUserCaption('');
     this.hideToolPill();
     this.setMuted(false);
+    this.setCameraActive(false);
     this.setState('idle');
     if (!document.hidden && !this.paused) this.startLoop();
   }
@@ -421,8 +465,70 @@ export class LiveOrbScreen {
   /** Separate subtle caption for the user's own words (extra, non-orb). */
   setUserCaption(text: string) {
     const clean = (text || '').trim();
-    this.userCaptionEl.textContent = clean.length > 140 ? `…${clean.slice(-140)}` : clean;
-    this.userCaptionEl.classList.toggle('has-text', clean.length > 0);
+    const shown = clean.length > 140 ? `…${clean.slice(-140)}` : clean;
+    if (!shown) {
+      clearTimeout(this.captionTimer);
+      this.pendingCaption = null;
+      this.userCaptionEl.textContent = '';
+      this.userCaptionEl.classList.remove('has-text');
+      return;
+    }
+    // Transcription chunks can arrive many times a second; coalesce DOM
+    // writes to ~8/s so caption updates never compete with the orb loop.
+    this.pendingCaption = shown;
+    if (this.captionTimer) return;
+    const apply = () => {
+      this.captionTimer = undefined;
+      if (this.pendingCaption === null) return;
+      this.userCaptionEl.textContent = this.pendingCaption;
+      this.userCaptionEl.classList.add('has-text');
+      this.pendingCaption = null;
+    };
+    apply();
+    this.captionTimer = setTimeout(apply, 120);
+  }
+
+  // ---- live camera ------------------------------------------------------
+
+  get isCameraActive(): boolean { return this.cameraActive; }
+
+  setCameraPreview(stream: MediaStream | null) {
+    this.videoEl.srcObject = stream;
+    if (stream) void this.videoEl.play().catch(() => { /* autoplay muted: should not fail */ });
+  }
+
+  setCameraActive(active: boolean) {
+    this.cameraActive = active;
+    this.host.dataset.camera = String(active);
+    this.videoEl.hidden = !active;
+    const scrim = this.host.querySelector('.live-orb-video-scrim') as HTMLElement | null;
+    if (scrim) scrim.hidden = !active;
+    const dot = this.host.querySelector('.live-orb-camera-dot') as HTMLElement | null;
+    if (dot) dot.hidden = !active;
+    this.flipBtn.hidden = !active;
+    this.cameraBtn.innerHTML = active ? VIDEO_OFF_ICON : VIDEO_ICON;
+    this.cameraBtn.setAttribute('aria-pressed', String(active));
+    this.cameraBtn.setAttribute('aria-label', active ? 'Turn off live camera' : 'Turn on live camera');
+    this.cameraBtn.classList.toggle('is-active', active);
+    if (!active) this.videoEl.srcObject = null;
+  }
+
+  /** One JPEG frame (base64, no data: prefix) from the preview, or null. */
+  captureJpegBase64(maxSide = 768, quality = 0.6): string | null {
+    const vw = this.videoEl.videoWidth;
+    const vh = this.videoEl.videoHeight;
+    if (!this.cameraActive || !vw || !vh || this.videoEl.readyState < 2) return null;
+    const { width, height } = cameraFrameSize(vw, vh, maxSide);
+    if (!this.captureCanvas) this.captureCanvas = document.createElement('canvas');
+    const canvas = this.captureCanvas;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(this.videoEl, 0, 0, width, height);
+    const url = canvas.toDataURL('image/jpeg', quality);
+    const comma = url.indexOf(',');
+    return comma >= 0 ? url.slice(comma + 1) : null;
   }
 
   /** Separate pill announcing a phone action in progress (extra, non-orb). */
@@ -527,7 +633,7 @@ export class LiveOrbScreen {
       this.gl = gl;
       this.program = prog;
       this.buffer = buf;
-      for (const name of ['uViewport', 'uCenter', 'uRadius', 'uRing', 'uTime', 'uEnergy', 'uWarm', 'uAlpha', 'uPointSize']) {
+      for (const name of ['uViewport', 'uCenter', 'uRadius', 'uRing', 'uTime', 'uEnergy', 'uWarm', 'uAlpha', 'uPointSize', 'uRot', 'uSpeak']) {
         this.uniforms[name] = gl.getUniformLocation(prog, name);
       }
       this.canvas.addEventListener('webglcontextlost', this.onContextLost, false);
@@ -650,6 +756,13 @@ export class LiveOrbScreen {
 
     const reduced = document.documentElement.dataset.motion === 'reduced';
     const target = liveOrbTarget(this.state, this.width, this.height);
+    if (this.cameraActive && this.state !== 'connecting' && this.state !== 'reconnecting' && this.state !== 'error') {
+      // Camera mode: live video fills the stage, orb parks small at the
+      // bottom centre (same spot as speaking) so the surface stays visible.
+      target.centerY = liveOrbTarget('speaking', this.width, this.height).centerY;
+      target.radius = 0.09;
+      target.ring = this.state === 'thinking' ? 1 : 0;
+    }
     // Spring tuning: position/radius glide, ring/warm crossfade slower.
     const stiff = reduced ? 260 : 42;
     const damp = reduced ? 34 : 11.5;
@@ -667,10 +780,19 @@ export class LiveOrbScreen {
     const idlePulse = this.state === 'thinking' ? 0.16 + 0.1 * Math.sin(this.simTime * 3.4) : 0;
     springStep(this.energy, reduced ? 0 : Math.max(level, idlePulse), dt, 90, 16);
 
-    if (!reduced) this.simTime += dt;
+    springStep(this.speak, !reduced && this.state === 'speaking' ? 1 : 0, dt, 26, 10);
+    if (!reduced) {
+      this.simTime += dt;
+      // Rotation quickens with the voice while speaking, calm otherwise.
+      this.rotation += dt * (0.14 + this.speak.value * (0.3 + this.energy.value * 1.1));
+    }
 
-    const centerX = this.width / 2;
-    const centerYpx = this.centerY.value * this.height;
+    // Gentle drift/orbit while speaking: the small orb wanders a slow
+    // lissajous path, wider when the voice is stronger. Idle is still.
+    const driftAmt = reduced ? 0 : this.speak.value * (0.35 + this.energy.value);
+    const centerX = this.width / 2 + Math.sin(this.simTime * 0.83) * this.width * 0.028 * driftAmt;
+    const centerYpx = this.centerY.value * this.height
+      + Math.cos(this.simTime * 1.07) * this.height * 0.012 * driftAmt;
     const radiusPx = this.radius.value * this.width;
 
     // Glow follows the sphere via transform/opacity only (compositor).
@@ -698,6 +820,8 @@ export class LiveOrbScreen {
         gl.uniform1f(this.uniforms.uWarm, Math.min(1, Math.max(0, this.warm.value)));
         gl.uniform1f(this.uniforms.uAlpha, Math.min(1, Math.max(0, this.alpha.value)));
         gl.uniform1f(this.uniforms.uPointSize, 2.1 * this.dpr);
+        gl.uniform1f(this.uniforms.uRot, this.rotation);
+        gl.uniform1f(this.uniforms.uSpeak, Math.min(1, Math.max(0, this.speak.value)));
         gl.drawArrays(gl.POINTS, 0, LIVE_ORB_TIERS[this.tier].particles);
       }
     } else if (this.ctx2d) {
@@ -716,7 +840,7 @@ export class LiveOrbScreen {
     const scale = this.dpr;
     ctx.clearRect(0, 0, w, h);
     const count = Math.min(2400, LIVE_ORB_TIERS[this.tier].particles);
-    const rot = this.simTime * 0.14;
+    const rot = this.rotation;
     const cy = Math.cos(rot);
     const sy = Math.sin(rot);
     const warm = Math.min(1, Math.max(0, this.warm.value));

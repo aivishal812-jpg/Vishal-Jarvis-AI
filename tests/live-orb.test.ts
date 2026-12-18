@@ -4,6 +4,7 @@
  * particle generation, and adaptive quality tiers.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   liveOrbTarget,
   springStep,
@@ -11,6 +12,7 @@ import {
   WordRevealBuffer,
   nextQualityTier,
   LIVE_ORB_TIERS,
+  cameraFrameSize,
   type Spring,
 } from '../src/mobile/LiveOrb';
 
@@ -115,4 +117,24 @@ function runSpring(fps: number, seconds: number): Spring {
   for (const tier of LIVE_ORB_TIERS) assert.ok(tier.dpr <= 2, 'DPR capped at 2');
 }
 
-console.log('Live orb state/spring/transcript/particle/quality tests passed.');
+// ---- live camera frame sizing ---------------------------------------------
+{
+  assert.deepEqual(cameraFrameSize(1920, 1080), { width: 768, height: 432 });
+  assert.deepEqual(cameraFrameSize(720, 1280), { width: 432, height: 768 });
+  assert.deepEqual(cameraFrameSize(640, 480), { width: 640, height: 480 }, 'small frames untouched');
+  assert.deepEqual(cameraFrameSize(0, 0), { width: 1, height: 1 }, 'degenerate input safe');
+}
+
+// ---- X button hit-area regression ------------------------------------------
+// The invisible composer during Live must not intercept taps meant for X:
+// .composer-bar re-enables pointer-events, so the live-active rule has to
+// kill hit-testing on the whole composer subtree.
+{
+  const css = readFileSync(new URL('../src/mobile/mobile.css', import.meta.url), 'utf8');
+  assert.match(css, /\[data-live-active="true"\] \.composer-dock,\s*\n:root\[data-live-active="true"\] \.composer-dock \*/,
+    'live-active composer subtree pointer-events kill-switch present');
+  assert.match(css, /\.live-orb-camera\{right:100px\}/, 'camera button beside mic, no overlap');
+  assert.match(css, /\.live-orb-close\{left:28px\}/, 'X stays bottom-left');
+}
+
+console.log('Live orb state/spring/transcript/particle/quality/camera tests passed.');
