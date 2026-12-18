@@ -67,11 +67,19 @@ final class HyperIsland {
   }
 
   /**
-   * Builds the miui.focus.param JSON: pill = Jarvis dotted ring + count-up
-   * timer only (no text); expanded card = ring + timer with labeled red
-   * Hang up and grey Mute/Unmute buttons (same PendingIntents as the
-   * notification). Action refs live in baseInfo.actions AND the param_v2
-   * dictionary, per the documented schema.
+   * Builds the miui.focus.param JSON matching the ChatGPT expanded-island
+   * layout: chatInfo header (ring avatar left, "Jarvis Voice • Jarvis"
+   * title, count-up timer) and, BELOW it, a full-width row of two equal
+   * pill text buttons (param_v2.textButton, Component 18): pink/red
+   * "Hang up" and pale "Mute"/"Unmute", icon + text.
+   *
+   * Schema verified against D4vidDf/HyperIsland-ToolKit source:
+   * ParamV2.textButton: List<TextButtonInfo> (singular key), TextButtonInfo
+   * fields type/actionTitle/actionIcon/actionBgColor/actionTitleColor/
+   * actionIntentType/actionIntent/action; ChatInfo fields title/content/
+   * picProfile/picProfileDark/timerInfo. Standard template actions
+   * (baseInfo.actions) render as icon chips on the right, so they are NOT
+   * used here. Pill/small island: ring + timer only.
    */
   static String buildFocusParam(boolean muted, long callStartTimeMs) {
     try {
@@ -98,42 +106,55 @@ final class HyperIsland {
         .put("smallIslandArea", new JSONObject()
           .put("picInfo", new JSONObject().put("type", 1).put("pic", "miui.focus.pic_orb")));
 
-      JSONArray actions = new JSONArray()
+      // Component 18 text buttons: pill row below the header, equal width.
+      JSONArray textButton = new JSONArray()
         .put(new JSONObject()
-          .put("type", 0)
-          .put("action", "miui.focus.action_hangup")
+          .put("type", 1)
           .put("actionTitle", "Hang up")
+          .put("actionIcon", "miui.focus.pic_hangup")
+          .put("actionIconDark", "miui.focus.pic_hangup")
+          .put("actionBgColor", "#F26D6D")
+          .put("actionBgColorDark", "#F26D6D")
+          .put("actionTitleColor", "#2B0A0A")
+          .put("actionTitleColorDark", "#2B0A0A")
           .put("actionIntentType", 3) // service
-          .put("actionBgColor", "#E53935"))
+          .put("actionIntent", "miui.focus.action_hangup")
+          .put("action", "miui.focus.action_hangup"))
         .put(new JSONObject()
-          .put("type", 0)
-          .put("action", "miui.focus.action_mute")
+          .put("type", 1)
           .put("actionTitle", muted ? "Unmute" : "Mute")
+          .put("actionIcon", "miui.focus.pic_mute")
+          .put("actionIconDark", "miui.focus.pic_mute")
+          .put("actionBgColor", "#F3E9E4")
+          .put("actionBgColorDark", "#F3E9E4")
+          .put("actionTitleColor", "#1C1C1E")
+          .put("actionTitleColorDark", "#1C1C1E")
           .put("actionIntentType", 3)
-          .put("actionBgColor", "#3A3A3C"));
+          .put("actionIntent", "miui.focus.action_mute")
+          .put("action", "miui.focus.action_mute"));
 
       JSONObject paramV2 = new JSONObject()
         .put("protocol", 3)
         .put("business", "jarvis_voice_call")
         .put("updatable", true)
-        .put("ticker", "Jarvis")
+        .put("ticker", "Jarvis Voice")
         .put("enableFloat", true)
         .put("isShowNotification", true)
-        .put("baseInfo", new JSONObject()
+        // Header: ring avatar left + title + timer (chatInfo, ideal for
+        // calls per ToolKit docs). No template actions -> no icon chips.
+        .put("chatInfo", new JSONObject()
           .put("type", 1)
-          .put("title", "Jarvis")
-          .put("content", muted ? "Muted" : "Listening")
-          .put("picFunction", "miui.focus.pic_orb")
-          // Expanded card buttons: actions MUST be referenced here, not only
-          // in the param_v2 dictionary, or HyperOS renders icon-only chips.
-          .put("actions", actions))
+          .put("title", "Jarvis Voice • Jarvis")
+          .put("picProfile", "miui.focus.pic_orb")
+          .put("picProfileDark", "miui.focus.pic_orb")
+          .put("timerInfo", timer))
         .put("param_island", paramIsland)
-        .put("actions", actions);
+        .put("textButton", textButton);
 
       return new JSONObject()
         .put("param_v2", paramV2)
-        .put("title", "Jarvis")
-        .put("content", muted ? "Muted" : "Listening")
+        .put("title", "Jarvis Voice")
+        .put("content", "Jarvis")
         .put("isShowNotification", true)
         .toString();
     } catch (JSONException e) {
@@ -151,6 +172,11 @@ final class HyperIsland {
       Bundle pics = new Bundle();
       pics.putParcelable("miui.focus.pic_orb",
         Icon.createWithBitmap(createRingBitmap(muted)));
+      pics.putParcelable("miui.focus.pic_hangup",
+        Icon.createWithResource(context, R.drawable.ic_call_hangup));
+      pics.putParcelable("miui.focus.pic_mute",
+        Icon.createWithResource(context,
+          muted ? R.drawable.ic_call_mic_on : R.drawable.ic_call_mic_off));
       Bundle actions = new Bundle();
       actions.putParcelable("miui.focus.action_hangup", new Notification.Action.Builder(
         Icon.createWithResource(context, R.drawable.ic_call_hangup), "Hang up", hangUpIntent).build());

@@ -1,6 +1,7 @@
 package com.myraa.mobile;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -9,48 +10,57 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public class HyperIslandTest {
-  @Test public void focusParamHasPillTimerAndActions() throws Exception {
+  @Test public void focusParamMatchesChatGptLayout() throws Exception {
     String json = HyperIsland.buildFocusParam(false, 1_700_000_000_000L);
     assertNotNull(json);
-    JSONObject root = new JSONObject(json);
-    JSONObject paramV2 = root.getJSONObject("param_v2");
+    JSONObject paramV2 = new JSONObject(json).getJSONObject("param_v2");
     assertEquals("jarvis_voice_call", paramV2.getString("business"));
     assertTrue(paramV2.getBoolean("updatable"));
-    assertEquals("Jarvis", paramV2.getJSONObject("baseInfo").getString("title"));
-    // Island areas carry ring + timer only, never the "Jarvis Voice" text.
-    assertTrue(!islandText(paramV2).contains("Jarvis Voice"));
-    // Expanded-card buttons must be referenced from baseInfo.actions with
-    // text labels and colors, or HyperOS renders icon-only chips.
-    JSONArray cardActions = paramV2.getJSONObject("baseInfo").getJSONArray("actions");
-    assertEquals(2, cardActions.length());
-    assertEquals("Hang up", cardActions.getJSONObject(0).getString("actionTitle"));
-    assertEquals("#E53935", cardActions.getJSONObject(0).getString("actionBgColor"));
-    assertEquals("Mute", cardActions.getJSONObject(1).getString("actionTitle"));
-    assertEquals("#3A3A3C", cardActions.getJSONObject(1).getString("actionBgColor"));
 
+    // Header: chatInfo with ring avatar + title + count-up timer.
+    JSONObject chatInfo = paramV2.getJSONObject("chatInfo");
+    assertEquals("Jarvis Voice • Jarvis", chatInfo.getString("title"));
+    assertEquals("miui.focus.pic_orb", chatInfo.getString("picProfile"));
+    assertEquals(1, chatInfo.getJSONObject("timerInfo").getInt("timerType"));
+    assertEquals(1_700_000_000_000L,
+      chatInfo.getJSONObject("timerInfo").getLong("timerWhen"));
+
+    // No baseInfo / template actions: those render as right-side icon chips.
+    assertFalse(paramV2.has("baseInfo"));
+    assertFalse(paramV2.has("actions"));
+    assertFalse(chatInfo.has("actions"));
+
+    // Below header: param_v2.textButton pill row, Hang up + Mute labeled.
+    JSONArray buttons = paramV2.getJSONArray("textButton");
+    assertEquals(2, buttons.length());
+    JSONObject hangUp = buttons.getJSONObject(0);
+    assertEquals(1, hangUp.getInt("type"));
+    assertEquals("Hang up", hangUp.getString("actionTitle"));
+    assertEquals("#F26D6D", hangUp.getString("actionBgColor"));
+    assertEquals("#F26D6D", hangUp.getString("actionBgColorDark"));
+    assertEquals("miui.focus.pic_hangup", hangUp.getString("actionIcon"));
+    assertEquals("miui.focus.action_hangup", hangUp.getString("actionIntent"));
+    assertEquals(3, hangUp.getInt("actionIntentType"));
+    JSONObject mute = buttons.getJSONObject(1);
+    assertEquals("Mute", mute.getString("actionTitle"));
+    assertEquals("#F3E9E4", mute.getString("actionBgColor"));
+    assertEquals("miui.focus.pic_mute", mute.getString("actionIcon"));
+    assertEquals("miui.focus.action_mute", mute.getString("actionIntent"));
+
+    // Pill: ring + timer.
     JSONObject island = paramV2.getJSONObject("param_island");
     assertEquals("miui.focus.pic_orb",
       island.getJSONObject("smallIslandArea").getJSONObject("picInfo").getString("pic"));
     JSONObject timer = island.getJSONObject("bigIslandArea")
       .getJSONObject("sameWidthDigitInfo").getJSONObject("timerInfo");
-    assertEquals(1, timer.getInt("timerType")); // count up
+    assertEquals(1, timer.getInt("timerType"));
     assertEquals(1_700_000_000_000L, timer.getLong("timerWhen"));
-
-    JSONArray actions = paramV2.getJSONArray("actions");
-    assertEquals(2, actions.length());
-    assertEquals("Hang up", actions.getJSONObject(0).getString("actionTitle"));
-    assertEquals("Mute", actions.getJSONObject(1).getString("actionTitle"));
   }
 
   @Test public void mutedStateReflected() throws Exception {
     JSONObject paramV2 = new JSONObject(HyperIsland.buildFocusParam(true, 1L))
       .getJSONObject("param_v2");
-    assertEquals("Unmute", paramV2.getJSONArray("actions").getJSONObject(1).getString("actionTitle"));
-    assertTrue(paramV2.getJSONObject("baseInfo").getString("content").contains("Muted"));
-    assertEquals("Unmute", paramV2.getJSONObject("baseInfo").getJSONArray("actions")
-      .getJSONObject(1).getString("actionTitle"));
-  }
-  private static String islandText(JSONObject paramV2) throws Exception {
-    return paramV2.getJSONObject("param_island").toString();
+    assertEquals("Unmute",
+      paramV2.getJSONArray("textButton").getJSONObject(1).getString("actionTitle"));
   }
 }
