@@ -34,6 +34,14 @@ ASSETS="app/src/main/assets"
 OUT="app/build/local"
 rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/gen"
 
+# Legacy launcher PNGs are generated from the VJ logo so every density
+# matches the adaptive vector icon (binary PNGs are not committed).
+if python3 -c "import PIL" 2>/dev/null; then
+  python3 scripts/generate-launcher-icons.py
+else
+  pip install --quiet pillow && python3 scripts/generate-launcher-icons.py
+fi
+
 # 1. Resources first, so R.java exists for the widget and other resource users.
 "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"
 sed 's/<manifest /<manifest package="com.myraa.mobile" /' "$MANIFEST" > "$OUT/AndroidManifest.xml"
