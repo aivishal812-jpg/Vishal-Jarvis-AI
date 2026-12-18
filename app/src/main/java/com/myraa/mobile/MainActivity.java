@@ -1016,7 +1016,7 @@ public class MainActivity extends Activity {
         "fallbackModel", JarvisPrefs.fallbackModel(this), "reminders", ReminderStore.all(this).length(), "notes", NoteStore.all(this).length(),
         "vaultCount", KnowledgeVaultStore.all(this).length(),
         "imageAttached", ImageAttachment.hasStaged(),
-        "fileAttached", FileAttachment.stagedSummary(), "sketchfab"), "meshy"), "tripo"), "rodin"), "studio3d"), "cesium"),
+        "fileAttached", FileAttachment.stagedSummary(),
         "maxRefreshHz", maxDisplayRefreshHz,
         "geminiModels", geminiArr,
         "activeModelLabel", geminiModelLabel(activeModel),
