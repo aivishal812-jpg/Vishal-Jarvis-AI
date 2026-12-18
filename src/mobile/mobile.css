@@ -2002,3 +2002,12 @@ html,body,#app{background:#191919}
   bottom:max(126px,calc(env(safe-area-inset-bottom) + 118px));
 }
 .live-orb-canvas{will-change:auto;contain:strict}
+
+/* v2.2.1: negotiated camera quality badge (e.g. 4K · 60fps) */
+.live-orb-camera-badge{
+  position:absolute;top:max(20px,calc(env(safe-area-inset-top) + 12px));left:44px;
+  padding:4px 10px;border-radius:999px;background:rgba(10,10,10,.45);
+  color:rgba(245,242,236,.92);font-size:12px;font-weight:600;letter-spacing:.3px;
+  pointer-events:none;
+}
+.live-orb-camera-badge[hidden]{display:none}

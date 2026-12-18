@@ -86,6 +86,25 @@ export function buildParticles(count: number): Float32Array {
     out[o + 3] = s - Math.floor(s);
     out[o + 4] = ((i * 0.6180339887498949) % 1) * Math.PI * 2;
   }
+  // CRITICAL: Fibonacci y decreases monotonically with index, so drawing
+  // a quality-tier PREFIX of the unshuffled buffer slices the sphere
+  // horizontally (flat cut, top half missing - seen on device at the
+  // 2600-particle tier, cut at d.y ~= -0.12). Deterministically shuffle
+  // so ANY prefix is a uniform sample of the whole sphere.
+  let rngState = 0x9e3779b9;
+  const rand = () => {
+    rngState ^= rngState << 13; rngState ^= rngState >>> 17; rngState ^= rngState << 5;
+    return (rngState >>> 0) / 4294967296;
+  };
+  for (let i = count - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    if (j === i) continue;
+    for (let k = 0; k < 5; k++) {
+      const tmp = out[i * 5 + k];
+      out[i * 5 + k] = out[j * 5 + k];
+      out[j * 5 + k] = tmp;
+    }
+  }
   return out;
 }
 
@@ -128,6 +147,43 @@ export const LIVE_ORB_TIERS = [
   { particles: 2600, dpr: 1.2 },
   { particles: 1800, dpr: 1.0 },
 ] as const;
+
+/** Camera capability ladder: each phone runs at its own maximum. */
+export interface CameraRung { width: number; height: number; frameRate: number; label: string }
+export const CAMERA_LADDER: CameraRung[] = [
+  { width: 3840, height: 2160, frameRate: 60, label: '4K' },
+  { width: 3840, height: 2160, frameRate: 30, label: '4K' },
+  { width: 2560, height: 1440, frameRate: 60, label: '1440p' },
+  { width: 1920, height: 1080, frameRate: 60, label: '1080p' },
+  { width: 1920, height: 1080, frameRate: 30, label: '1080p' },
+  { width: 1280, height: 720, frameRate: 30, label: '720p' },
+];
+
+export interface CameraCapabilities {
+  maxWidth?: number; maxHeight?: number; maxFrameRate?: number;
+}
+
+/** Highest ladder rung the device capabilities can sustain. */
+export function pickCameraRung(caps: CameraCapabilities | null | undefined): number {
+  if (!caps || (!caps.maxWidth && !caps.maxHeight && !caps.maxFrameRate)) return 0;
+  const maxW = Math.max(caps.maxWidth || 0, caps.maxHeight || 0);
+  const maxH = Math.min(caps.maxWidth || Infinity, caps.maxHeight || Infinity);
+  const maxFps = caps.maxFrameRate || 0;
+  for (let i = 0; i < CAMERA_LADDER.length; i++) {
+    const rung = CAMERA_LADDER[i];
+    if (maxW >= rung.width && maxH >= rung.height && (maxFps === 0 || maxFps >= rung.frameRate)) return i;
+  }
+  return CAMERA_LADDER.length - 1;
+}
+
+/** Badge text from actual negotiated track settings, e.g. '4K · 60fps'. */
+export function cameraQualityLabel(width: number, height: number, frameRate?: number): string {
+  const long = Math.max(width || 0, height || 0);
+  const name = long >= 3600 ? '4K' : long >= 2400 ? '1440p' : long >= 1800 ? '1080p'
+    : long >= 1200 ? '720p' : long > 0 ? `${long}p` : 'Camera';
+  const fps = frameRate && frameRate > 0 ? Math.round(frameRate) : 0;
+  return fps ? `${name} \u00b7 ${fps}fps` : name;
+}
 
 export function cameraFrameSize(videoWidth: number, videoHeight: number, maxSide = 768): { width: number; height: number } {
   const w = Math.max(1, Math.round(videoWidth || 0));
@@ -368,6 +424,7 @@ export class LiveOrbScreen {
       <button type="button" class="live-orb-btn live-orb-camera" aria-label="Turn on live camera" aria-pressed="false">${VIDEO_ICON}</button>
       <button type="button" class="live-orb-btn live-orb-flip" aria-label="Flip camera" hidden>${FLIP_ICON}</button>
       <div class="live-orb-camera-dot" aria-hidden="true" hidden></div>
+      <div class="live-orb-camera-badge" aria-hidden="true" hidden></div>
       <button type="button" class="live-orb-btn live-orb-mic" aria-label="Mute microphone" aria-pressed="false">${MIC_ICON}</button>
     `;
     this.canvas = host.querySelector('.live-orb-canvas') as HTMLCanvasElement;
@@ -555,7 +612,14 @@ export class LiveOrbScreen {
     this.cameraBtn.setAttribute('aria-pressed', String(active));
     this.cameraBtn.setAttribute('aria-label', active ? 'Turn off live camera' : 'Turn on live camera');
     this.cameraBtn.classList.toggle('is-active', active);
-    if (!active) this.videoEl.srcObject = null;
+    if (!active) { this.videoEl.srcObject = null; this.setCameraQuality(null); }
+  }
+
+  setCameraQuality(label: string | null) {
+    const badge = this.host.querySelector('.live-orb-camera-badge') as HTMLElement | null;
+    if (!badge) return;
+    badge.hidden = !label;
+    if (label) badge.textContent = label;
   }
 
   async captureJpegBase64Async(maxSide = 768, quality = 0.55): Promise<string | null> {

@@ -1,9 +1,9 @@
-# Vishal Jarvis AI (Android) — v2.2.0
+# Vishal Jarvis AI (Android) — v2.2.1
 
 বাংলা-প্রথম Android AI অ্যাসিস্ট্যান্ট: Gemini টেক্সট চ্যাট, Gemini Live ভয়েস কল, 3D রোবট ক্যারেক্টার এবং ফোন কন্ট্রোল।
 
 > **সরাসরি ডাউনলোড লিংক (সবসময় সর্বশেষ APK):**
-> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.2.0.apk
+> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.2.1.apk
 
 ## APK ডাউনলোড
 
@@ -12,6 +12,11 @@
 3. এই ভার্সন থেকে প্রতিটি বিল্ড একই কী-তে সাইন হয়, তাই নতুন APK পুরনোটার **উপরেই আপডেট** হিসেবে বসবে; ডেটা মুছবে না।
    আগের অন্য-কী-তে সাইন করা কোনো ভার্সন থাকলে শুধু সেই একবারই আনইনস্টল করতে হবে।
 4. Actions → **Artifacts** (zip) পথটি এখনো আছে, কিন্তু দৈনন্দিন ব্যবহারে উপরের সরাসরি লিংকই সহজ।
+
+## v2.2.1-এ নতুন
+
+- **Orb অর্ধেক কাটা bug fix:** quality tier কমলে particle buffer-এর প্রথম অংশই আঁকা হত, আর সেগুলো ছিল শুধু নিচের অর্ধেক — তাই orb-এর উপরের অর্ধেক সমানভাবে কাটা দেখাত। এখন particle order shuffle করা, যেকোনো tier-এই পুরো গোল orb।
+- **Live camera সর্বোচ্চ quality:** প্রতিটি ফোনে তার camera-র maximum অনুযায়ী চলবে — 4K60 থাকলে 4K60, 1080p60 থাকলে 1080p60। Camera চালু হলে উপরে badge-এ আসল quality দেখাবে (যেমন `4K · 60fps`)।
 
 ## v2.2.0-এ নতুন
 

@@ -2,7 +2,7 @@ import './mobile.css';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction } from './actions';
-import { LiveOrbScreen, type LiveOrbState } from './LiveOrb';
+import { LiveOrbScreen, CAMERA_LADDER, pickCameraRung, cameraQualityLabel, type LiveOrbState } from './LiveOrb';
 import { cameraContextNote, screenReadGuard } from './liveRouting';
 import { ICONS, type StageActivityState } from './visualizer';
 import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
@@ -116,6 +116,10 @@ let liveCameraStarting = false;
 let liveCameraIntent = false;
 let liveCameraFrameInFlight = false;
 let liveCameraLastFrameAt = 0;
+let liveCameraRung = 0;
+let liveCameraHealthTimer: ReturnType<typeof setInterval> | undefined;
+let liveCameraLastDropped = 0;
+let liveCameraLastTotal = 0;
 function liveCameraOn(): boolean { return liveCameraIntent || liveCameraStarting || !!liveCameraStream; }
 let busy = false;
 let requestId = '';
@@ -1633,10 +1637,43 @@ function sendLiveCameraFrame(force = false) {
   const session = liveSession;
   // Async JPEG encode (toBlob/OffscreenCanvas) keeps capture off the orb's
   // frame path; sync fallback inside captureJpegBase64Async if needed.
-  void (liveOrb?.captureJpegBase64Async(768, 0.55) ?? Promise.resolve(null))
+  void (liveOrb?.captureJpegBase64Async(1024, 0.65) ?? Promise.resolve(null))
     .then(frame => { if (frame && liveSession === session) session.sendVideoFrame(frame); })
     .catch(() => { /* one bad frame must never kill the audio session */ })
     .finally(() => { liveCameraFrameInFlight = false; });
+}
+
+function updateCameraBadge() {
+  const track = liveCameraStream?.getVideoTracks()[0];
+  const settings = track?.getSettings?.() ?? {};
+  liveOrb?.setCameraQuality(
+    cameraQualityLabel(settings.width || 0, settings.height || 0, settings.frameRate),
+  );
+}
+
+/** If the preview drops many frames (heat/load), step down one rung. */
+function startCameraHealthWatch() {
+  clearInterval(liveCameraHealthTimer);
+  liveCameraLastDropped = 0;
+  liveCameraLastTotal = 0;
+  liveCameraHealthTimer = setInterval(() => {
+    const video = document.querySelector('.live-orb-video') as HTMLVideoElement | null;
+    const quality = video?.getVideoPlaybackQuality?.();
+    if (!quality || !liveCameraStream) return;
+    const dropped = quality.droppedVideoFrames - liveCameraLastDropped;
+    const total = quality.totalVideoFrames - liveCameraLastTotal;
+    liveCameraLastDropped = quality.droppedVideoFrames;
+    liveCameraLastTotal = quality.totalVideoFrames;
+    if (total < 120 || dropped / total < 0.35) return;
+    if (liveCameraRung >= CAMERA_LADDER.length - 1) return;
+    liveCameraRung += 1;
+    const rung = CAMERA_LADDER[liveCameraRung];
+    const track = liveCameraStream.getVideoTracks()[0];
+    void track?.applyConstraints({
+      width: { ideal: rung.width }, height: { ideal: rung.height },
+      frameRate: { ideal: rung.frameRate },
+    }).then(updateCameraBadge).catch(() => { /* session continues */ });
+  }, 5000);
 }
 
 async function startLiveCamera() {
@@ -1648,16 +1685,47 @@ async function startLiveCamera() {
   }
   liveCameraStarting = true;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: liveCameraFacing },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 15, max: 24 },
-      },
-      audio: false,
-    });
+    // Max capability per phone: ask for the top of the ladder first
+    // (4K60), read the track's real capabilities, then pin the highest
+    // rung this camera can sustain (4K60 / 1080p60 / ... per device).
+    let stream: MediaStream | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < CAMERA_LADDER.length && !stream; attempt++) {
+      const rung = CAMERA_LADDER[attempt];
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: liveCameraFacing },
+            width: { ideal: rung.width },
+            height: { ideal: rung.height },
+            frameRate: { ideal: rung.frameRate },
+          },
+          audio: false,
+        });
+        liveCameraRung = attempt;
+      } catch (err) { lastError = err; }
+    }
+    if (!stream) throw lastError ?? new Error('camera unavailable');
+    const track = stream.getVideoTracks()[0];
+    if (track) {
+      try {
+        const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : null;
+        const best = pickCameraRung(caps ? {
+          maxWidth: caps.width?.max, maxHeight: caps.height?.max, maxFrameRate: caps.frameRate?.max,
+        } : null);
+        if (best !== liveCameraRung) {
+          const rung = CAMERA_LADDER[best];
+          await track.applyConstraints({
+            width: { ideal: rung.width }, height: { ideal: rung.height },
+            frameRate: { ideal: rung.frameRate },
+          });
+          liveCameraRung = best;
+        }
+      } catch { /* keep negotiated stream; badge shows actual settings */ }
+    }
     liveCameraStream = stream;
+    updateCameraBadge();
+    startCameraHealthWatch();
     liveOrb?.setCameraPreview(stream);
     liveOrb?.setCameraActive(true);
     // Tell the model NOW that visual questions are camera questions.
@@ -1688,6 +1756,8 @@ function stopLiveCamera(notify = true) {
   liveCameraIntent = false;
   clearInterval(liveCameraTimer);
   liveCameraTimer = undefined;
+  clearInterval(liveCameraHealthTimer);
+  liveCameraHealthTimer = undefined;
   if (liveCameraStream) {
     for (const track of liveCameraStream.getTracks()) {
       try { track.stop(); } catch { /* already stopped */ }

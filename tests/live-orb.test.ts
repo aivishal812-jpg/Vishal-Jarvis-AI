@@ -15,6 +15,9 @@ import {
   cameraFrameSize,
   projectToClip,
   clampOrbGeometry,
+  CAMERA_LADDER,
+  pickCameraRung,
+  cameraQualityLabel,
   type Spring,
 } from '../src/mobile/LiveOrb';
 
@@ -167,6 +170,44 @@ function runSpring(fps: number, seconds: number): Spring {
   // Clamp keeps the whole sphere on stage.
   const c = clampOrbGeometry(200, 40, 130, 400, 800, 12);
   assert.ok(c.centerY - c.radiusPx >= 12 - 0.001, 'top never clipped');
+}
+
+// ---- tier prefix = whole sphere, never a horizontal slice (v2.2.1) -------
+// Regression: Fibonacci y is monotonic in index; drawing a reduced tier
+// prefix of the unshuffled buffer cut the orb flat (top half missing on
+// device). Every tier prefix must span the full y range, mean ~0.
+{
+  const all = buildParticles(LIVE_ORB_TIERS[0].particles);
+  for (const tier of LIVE_ORB_TIERS) {
+    let minY = 1, maxY = -1, sumY = 0;
+    const octants = new Array(8).fill(0);
+    for (let i = 0; i < tier.particles; i++) {
+      const x = all[i * 5], y = all[i * 5 + 1], z = all[i * 5 + 2];
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y); sumY += y;
+      octants[(x >= 0 ? 1 : 0) + (y >= 0 ? 2 : 0) + (z >= 0 ? 4 : 0)] += 1;
+    }
+    assert.ok(minY < -0.9 && maxY > 0.9, `tier ${tier.particles} spans full sphere y [${minY}, ${maxY}]`);
+    assert.ok(Math.abs(sumY / tier.particles) < 0.05, `tier ${tier.particles} y mean ~0`);
+    assert.ok(octants.every(n => n > tier.particles / 16), `tier ${tier.particles} all octants covered`);
+  }
+  // Simulate his viewport: idle sphere clip bounds inside canvas, full height.
+  const [w, h] = [412, 915];
+  const t = liveOrbTarget('idle', w, h);
+  const r = t.radius * w;
+  assert.ok(t.centerY * h - r > 0 && t.centerY * h + r < h, 'idle sphere fully on stage');
+}
+
+// ---- camera capability ladder: each phone at its maximum -----------------
+{
+  assert.equal(CAMERA_LADDER[pickCameraRung({ maxWidth: 3840, maxHeight: 2160, maxFrameRate: 60 })].label, '4K');
+  assert.equal(pickCameraRung({ maxWidth: 3840, maxHeight: 2160, maxFrameRate: 60 }), 0, '4K60 phone -> top rung');
+  assert.equal(pickCameraRung({ maxWidth: 3840, maxHeight: 2160, maxFrameRate: 30 }), 1, '4K30 phone -> 4K30');
+  assert.equal(pickCameraRung({ maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60 }), 3, '1080p60 phone -> 1080p60');
+  assert.equal(pickCameraRung({ maxWidth: 1280, maxHeight: 720, maxFrameRate: 30 }), 5, '720p phone -> 720p');
+  assert.equal(pickCameraRung(null), 0, 'unknown caps -> try maximum first');
+  assert.equal(cameraQualityLabel(3840, 2160, 60), '4K \u00b7 60fps');
+  assert.equal(cameraQualityLabel(1080, 1920, 59.94), '1080p \u00b7 60fps');
+  assert.equal(cameraFrameSize(3840, 2160, 1024).width, 1024, 'AI frame downscaled from 4K stream');
 }
 
 console.log('Live orb state/spring/transcript/particle/quality/camera tests passed.');
