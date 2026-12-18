@@ -13,6 +13,8 @@ import {
   nextQualityTier,
   LIVE_ORB_TIERS,
   cameraFrameSize,
+  projectToClip,
+  clampOrbGeometry,
   type Spring,
 } from '../src/mobile/LiveOrb';
 
@@ -22,7 +24,7 @@ import {
   assert.equal(listening.status, 'Say something...');
   assert.equal(listening.ring, 0);
   assert.equal(listening.warm, 1);
-  assert.ok(listening.radius >= 0.31 && listening.radius <= 0.34, 'listening sphere ~65% width');
+  assert.ok(listening.radius >= 0.27 && listening.radius <= 0.31, 'listening sphere ~58% width (reference)');
 
   const speaking = liveOrbTarget('speaking', 400, 800);
   assert.equal(speaking.warm, 0, 'speaking is cool teal-grey');
@@ -114,7 +116,7 @@ function runSpring(fps: number, seconds: number): Spring {
   assert.equal(nextQualityTier(2, 7), 1, 'clear headroom climbs back');
   assert.equal(nextQualityTier(0, 7), 0, 'top tier sticks');
   assert.equal(nextQualityTier(1, 14), 1, 'mid frame time holds tier (no oscillation)');
-  for (const tier of LIVE_ORB_TIERS) assert.ok(tier.dpr <= 2, 'DPR capped at 2');
+  for (const tier of LIVE_ORB_TIERS) { assert.ok(tier.dpr <= 1.5, 'DPR capped at 1.5'); assert.ok(tier.particles <= 5000, 'particle budget capped'); }
 }
 
 // ---- live camera frame sizing ---------------------------------------------
@@ -135,6 +137,36 @@ function runSpring(fps: number, seconds: number): Spring {
     'live-active composer subtree pointer-events kill-switch present');
   assert.match(css, /\.live-orb-camera\{right:100px\}/, 'camera button beside mic, no overlap');
   assert.match(css, /\.live-orb-close\{left:28px\}/, 'X stays bottom-left');
+}
+
+
+// ---- roundness: projection + ring coverage (v2.2.0 rebuild) ---------------
+// A circle of radius r CSS px must map to equal screen-pixel extents on
+// both axes at any viewport aspect: clip extent * viewport/2 == r.
+{
+  for (const [w, h] of [[400, 800], [360, 740], [800, 400], [1080, 2400]] as const) {
+    const r = 0.29 * w;
+    const [cx0, cy0] = projectToClip(w / 2, h * 0.44, w, h);
+    const [cx1] = projectToClip(w / 2 + r, h * 0.44, w, h);
+    const [, cy1] = projectToClip(w / 2, h * 0.44 + r, w, h);
+    const xPx = Math.abs(cx1 - cx0) * (w / 2);
+    const yPx = Math.abs(cy1 - cy0) * (h / 2);
+    assert.ok(Math.abs(xPx - r) < 0.001 && Math.abs(yPx - r) < 0.001,
+      `sphere round at ${w}x${h}: x=${xPx} y=${yPx} r=${r}`);
+  }
+  // Ring angles: every tier prefix covers the FULL circle (no crescent).
+  const all = buildParticles(LIVE_ORB_TIERS[0].particles);
+  for (const tier of LIVE_ORB_TIERS) {
+    const buckets = new Array(36).fill(0);
+    for (let i = 0; i < tier.particles; i++) {
+      const angle = all[i * 5 + 4];
+      buckets[Math.floor(angle / (Math.PI * 2) * 36) % 36] += 1;
+    }
+    assert.ok(buckets.every(b => b > 0), `ring full circle at ${tier.particles} particles`);
+  }
+  // Clamp keeps the whole sphere on stage.
+  const c = clampOrbGeometry(200, 40, 130, 400, 800, 12);
+  assert.ok(c.centerY - c.radiusPx >= 12 - 0.001, 'top never clipped');
 }
 
 console.log('Live orb state/spring/transcript/particle/quality/camera tests passed.');

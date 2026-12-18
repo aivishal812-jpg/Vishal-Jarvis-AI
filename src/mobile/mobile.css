@@ -1982,3 +1982,23 @@ html,body,#app{background:#191919}
 /* Orb canvas on its own compositor layer; glow already transform-only. */
 .live-orb-canvas{will-change:transform;contain:strict}
 .live-orb-screen{contain:layout paint}
+
+/* ---------- v2.2.0 orb rebuild: reference-clean stage ---------- */
+/* Flat charcoal; glow now lives in the WebGL shader (no CSS gradient
+   repaint, no blur over the animated canvas). */
+.live-orb-screen{background:#191919}
+.live-orb-glow{display:none}
+.composer-bar,.model-switcher-pill{
+  backdrop-filter:none;-webkit-backdrop-filter:none;
+  background:rgba(38,38,38,.94);
+}
+/* Model pill clutter removed from the stage; model lives in the drawer. */
+.model-switcher-pill{display:none !important}
+/* Status sits bottom-centre between X and mic, like the reference. */
+.live-orb-status{bottom:max(52px,calc(env(safe-area-inset-bottom) + 44px));padding:0 110px}
+:root[data-live-active="true"] .live-orb-status{bottom:max(52px,calc(env(safe-area-inset-bottom) + 44px))}
+/* Idle home keeps status clear of the composer. */
+.live-orb-screen[data-live-state="idle"] .live-orb-status{
+  bottom:max(126px,calc(env(safe-area-inset-bottom) + 118px));
+}
+.live-orb-canvas{will-change:auto;contain:strict}

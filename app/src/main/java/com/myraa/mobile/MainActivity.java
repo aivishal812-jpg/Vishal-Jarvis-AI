@@ -197,8 +197,8 @@ public class MainActivity extends Activity {
     };
     AiTaskEvents.attach(taskListener);
     AiTaskCoordinator.recover(this);
-    getWindow().setStatusBarColor(Color.parseColor("#06080D"));
-    getWindow().setNavigationBarColor(Color.parseColor("#06080D"));
+    getWindow().setStatusBarColor(Color.parseColor("#191919"));
+    getWindow().setNavigationBarColor(Color.parseColor("#191919"));
     enableHighRefreshRate();
     setVolumeControlStream(AudioManager.STREAM_MUSIC);
     try { personality = new String(readLimited(getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
@@ -433,7 +433,7 @@ public class MainActivity extends Activity {
     } catch (RuntimeException error) {
       showWebViewError("Android WebView could not start. Check that Android System WebView is installed and enabled, then tap to retry."); return;
     }
-    web.setBackgroundColor(Color.BLACK);
+    web.setBackgroundColor(Color.parseColor("#191919"));
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
     }
@@ -759,7 +759,7 @@ public class MainActivity extends Activity {
     if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
     FrameLayout root = new FrameLayout(this);
     rootContainer = root;
-    root.setBackgroundColor(Color.parseColor("#06080D"));
+    root.setBackgroundColor(Color.parseColor("#191919"));
     root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     root.setOnApplyWindowInsetsListener((v, insets) -> {
       int left = 0, top = 0, right = 0, bottom = 0;
@@ -785,7 +785,7 @@ public class MainActivity extends Activity {
 
   private void applySystemBarTheme(boolean light) {
     try {
-      int bg = light ? Color.parseColor("#E4D8CA") : Color.parseColor("#06080D");
+      int bg = light ? Color.parseColor("#E4D8CA") : Color.parseColor("#191919");
       getWindow().setStatusBarColor(bg);
       getWindow().setNavigationBarColor(bg);
       if (rootContainer != null) rootContainer.setBackgroundColor(bg);

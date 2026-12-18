@@ -312,6 +312,10 @@ app.innerHTML = `
         </button>
       </div>
 
+      <button id="drawer-model-btn" class="drawer-settings-btn" aria-label="Select Gemini model">
+        <span>Model</span>
+      </button>
+
       <button id="settings" class="drawer-settings-btn" aria-label="Settings">
         ${ICONS.settings}
         <span>Settings</span>
@@ -2294,6 +2298,7 @@ function toggleVoiceMic() {
 // ---------- Event Wiring ----------
 el('menu-toggle').onclick = () => { vibe(8); setDrawerOpen(true); };
 el('model-switcher-btn').onclick = openModelPicker;
+el('drawer-model-btn').onclick = openModelPicker;
 el('gemini-refresh').onclick = () => {
   if (!bridge?.refreshGeminiModels) { toast('Gemini model sync runs inside the Android app.'); return; }
   const btn = el<HTMLButtonElement>('gemini-refresh');

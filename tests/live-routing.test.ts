@@ -66,7 +66,7 @@ const drifted = clampOrbGeometry(-50, -80, 120, 390, 844, 12);
 assert.ok(drifted.centerX >= 132 && drifted.centerY >= 132, 'drifted centre pulled back on stage');
 // Short screen: listening radius shrinks to fit height.
 assert.ok(liveOrbTarget('listening', 390, 420).radius * 390 <= 420 * 0.38 + 0.01, 'radius capped by height');
-assert.equal(liveOrbTarget('listening', 390, 844).radius, 0.325, 'tall screen keeps reference radius');
+assert.equal(liveOrbTarget('listening', 390, 844).radius, 0.29, 'tall screen keeps reference radius');
 
 // --- refresh-aware tiers ---
 assert.equal(nextQualityTier(0, 25), 1, 'slow frames drop a tier (60Hz default)');
