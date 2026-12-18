@@ -1,9 +1,9 @@
-# Vishal Jarvis AI (Android) — v2.2.1
+# Vishal Jarvis AI (Android) — v2.3.0
 
 বাংলা-প্রথম Android AI অ্যাসিস্ট্যান্ট: Gemini টেক্সট চ্যাট, Gemini Live ভয়েস কল, 3D রোবট ক্যারেক্টার এবং ফোন কন্ট্রোল।
 
 > **সরাসরি ডাউনলোড লিংক (সবসময় সর্বশেষ APK):**
-> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.2.1.apk
+> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.3.0.apk
 
 ## APK ডাউনলোড
 
@@ -12,6 +12,9 @@
 3. এই ভার্সন থেকে প্রতিটি বিল্ড একই কী-তে সাইন হয়, তাই নতুন APK পুরনোটার **উপরেই আপডেট** হিসেবে বসবে; ডেটা মুছবে না।
    আগের অন্য-কী-তে সাইন করা কোনো ভার্সন থাকলে শুধু সেই একবারই আনইনস্টল করতে হবে।
 4. Actions → **Artifacts** (zip) পথটি এখনো আছে, কিন্তু দৈনন্দিন ব্যবহারে উপরের সরাসরি লিংকই সহজ।
+
+## v2.3.0-এ নতুন
+- **Background voice call (ChatGPT-স্টাইল):** Live চলার সময় Home/Back করলে সিস্টেমের ongoing-call pill/island আসবে — Xiaomi HyperOS-এ HyperIsland pill, ট্যাপ করলে Hang up + Mute সহ কার্ড; অন্য ফোনে সিস্টেম call notification/dock। Self-managed Telecom call + CallStyle notification, কোনো fake overlay নয়।
 
 ## v2.2.1-এ নতুন
 

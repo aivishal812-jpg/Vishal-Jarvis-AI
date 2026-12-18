@@ -24,7 +24,7 @@ public final class LiveVoiceService extends Service {
 
   static final String CHANNEL_ID = "live_voice_call_v2";
   static final String LEGACY_CHANNEL_ID = "live_voice";
-  static final String PILL_TITLE = "V Jarvis Voice";
+  static final String PILL_TITLE = "Jarvis Voice";
   static final String BRAND_SUBTITLE = "Jarvis";
   static final int NOTIFICATION_ID = 42;
 
@@ -87,7 +87,7 @@ public final class LiveVoiceService extends Service {
     }
     if (ACTION_SET_MUTED.equals(action)) {
       boolean nextMuted = intent.getBooleanExtra(EXTRA_MUTED, true);
-      applyMuted(nextMuted, true);
+      applyMuted(nextMuted, false); // in-app originated: do not broadcast back (loop)
       return START_NOT_STICKY;
     }
     if (ACTION_FOREGROUND.equals(action)) {
@@ -110,6 +110,8 @@ public final class LiveVoiceService extends Service {
     }
 
     overlayVisible = false;
+    acquireLocks();
+    JarvisCallConnectionService.placeCall(this);
     postOngoingCallNotification();
     running = true;
     BeepMuter.unmuteNow();
@@ -175,14 +177,54 @@ public final class LiveVoiceService extends Service {
 
   private void startAsForeground(Notification notification) {
     if (Build.VERSION.SDK_INT >= 30) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-      );
+      int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+      if (Build.VERSION.SDK_INT >= 34) {
+        type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
+      }
+      try {
+        startForeground(NOTIFICATION_ID, notification, type);
+      } catch (RuntimeException phoneCallTypeRejected) {
+        startForeground(NOTIFICATION_ID, notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+      }
     } else {
       startForeground(NOTIFICATION_ID, notification);
     }
+  }
+
+  private PowerManager.WakeLock wakeLock;
+  private android.net.wifi.WifiManager.WifiLock wifiLock;
+
+  /** Keeps CPU + Wi-Fi awake so the Live socket/audio survive backgrounding. */
+  private void acquireLocks() {
+    try {
+      if (wakeLock == null) {
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (pm != null) {
+          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis:LiveVoiceCall");
+          wakeLock.setReferenceCounted(false);
+        }
+      }
+      if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
+    } catch (RuntimeException ignored) { }
+    try {
+      if (wifiLock == null) {
+        android.net.wifi.WifiManager wm =
+          (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+        if (wm != null) {
+          wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Jarvis:LiveVoiceCall");
+          wifiLock.setReferenceCounted(false);
+        }
+      }
+      if (wifiLock != null && !wifiLock.isHeld()) wifiLock.acquire();
+    } catch (RuntimeException ignored) { }
+  }
+
+  private void releaseLocks() {
+    try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (RuntimeException ignored) { }
+    try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (RuntimeException ignored) { }
   }
 
   private Notification buildOngoingCallNotification(
@@ -243,7 +285,13 @@ public final class LiveVoiceService extends Service {
         .addAction(muteAction);
     }
 
-    return builder.build();
+    Notification notification = builder.build();
+    // Xiaomi HyperIsland pill/expanded card on the same notification;
+    // ignored everywhere else (standard CallStyle dock/shade fallback).
+    HyperIsland.attach(this, notification, paused,
+      callStartTimeMs > 0L ? callStartTimeMs : System.currentTimeMillis(),
+      hangUpIntent, muteIntent);
+    return notification;
   }
 
   private Bitmap getOrbBitmap(boolean isMuted) {
@@ -306,6 +354,8 @@ public final class LiveVoiceService extends Service {
   }
 
   private void end() {
+    JarvisCallConnectionService.endCall();
+    releaseLocks();
     running = false;
     releaseClaim();
     overlayVisible = false;
@@ -321,6 +371,7 @@ public final class LiveVoiceService extends Service {
   }
 
   @Override public void onDestroy() {
+    releaseLocks();
     running = false;
     if (instanceSessionSeq == SESSION_SEQ.get()) {
       liveSessionClaimed = false;

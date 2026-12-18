@@ -2525,6 +2525,7 @@ public class MainActivity extends Activity {
   /** @param stopSpeech full pause also silences TTS; mic-mute must not. */
   private void setLivePaused(boolean pause, boolean stopSpeech) {
     livePaused = pause;
+    LiveVoiceService.setMuted(this, pause); // keep island/notification Mute in sync
     if (pause) clearPendingAudioQueue();
     runOnUiThread(() -> {
       if (pause) {
