@@ -47,6 +47,7 @@ public final class WakeWordService extends Service {
   private SpeechRecognizer recognizer;
   private WakeEngine engine;
   private boolean engineMode;
+  private int engineRetries;
   private boolean listening;
   private long cooldownUntil;
   private long lastActivityAt;
@@ -193,7 +194,7 @@ public final class WakeWordService extends Service {
       stopForeground(true); stopSelf(); return START_NOT_STICKY;
     }
     try {
-      Notification n = foregroundNotification("Say \"Hey VJ\" or \"Hey Jarvis\" to talk");
+      Notification n = foregroundNotification("Say \"Hey Jarvis\" to talk");
       if (Build.VERSION.SDK_INT >= 30) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
       else startForeground(NOTIFICATION_ID, n);
     } catch (RuntimeException e) { lastStatus = "Android blocked the microphone in background; open the app once"; stopSelf(); return START_NOT_STICKY; }
@@ -370,7 +371,9 @@ public final class WakeWordService extends Service {
         status("Listening on-device · say \"Hey Jarvis\"");
         engine = new WakeEngine(this, new WakeEngine.Listener(){
           public void onWake(float score){ handler.post(() -> { listening=false; if(engine!=null){engine.stop();engine=null;} wake(""); }); }
-          public void onError(String msg){ handler.post(() -> { listening=false; engine=null; engineMode=false; JarvisPrefs.get(WakeWordService.this).edit().putBoolean("wake.legacy",true).apply(); status("Wake model failed, using backup listener"); handler.postDelayed(loopTask,500); }); }
+          public void onError(String msg){ handler.post(() -> { listening=false; engine=null;
+            if(++engineRetries<=5){ status("Wake model retry "+engineRetries+"/5: "+msg); handler.postDelayed(loopTask,3000L*engineRetries); }
+            else { engineMode=false; JarvisPrefs.get(WakeWordService.this).edit().putBoolean("wake.legacy",true).apply(); status("Wake model failed after retries, backup listener on"); handler.postDelayed(loopTask,500); } }); }
         });
         engine.start();
       }

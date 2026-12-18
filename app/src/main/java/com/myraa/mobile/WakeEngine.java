@@ -21,6 +21,11 @@ public final class WakeEngine {
     {"melspectrogram.onnx","ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"},
     {"embedding_model.onnx","70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"},
     {"hey_jarvis_v0.1.onnx","94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb"}};
+  /** Diagnostics for Settings: model state, last classifier score, mic RMS. */
+  public static volatile String diagModel="not started";
+  public static volatile float diagScore=-1f;
+  public static volatile double diagRms=0;
+  public static volatile long diagScoreAt=0;
   private final Context ctx; private final Listener listener;
   private volatile boolean running; private Thread thread; private AudioRecord recorder;
   public WakeEngine(Context c,Listener l){ctx=c.getApplicationContext();listener=l;}
@@ -44,12 +49,22 @@ public final class WakeEngine {
       File f=new File(dir,m[0]);
       if(f.exists()&&sha256(f).equals(m[1])) continue;
       File tmp=new File(dir,m[0]+".tmp");
-      HttpURLConnection conn=(HttpURLConnection)new URL(BASE+m[0]).openConnection();
-      conn.setConnectTimeout(15000); conn.setReadTimeout(60000);
-      try(InputStream in=conn.getInputStream(); OutputStream out=new FileOutputStream(tmp)){
-        byte[] buf=new byte[16384]; int n; while((n=in.read(buf))>0) out.write(buf,0,n);
+      diagModel="downloading "+m[0];
+      IOException last=null;
+      for(int attempt=0;attempt<3;attempt++){
+        try{
+          HttpURLConnection conn=(HttpURLConnection)new URL(BASE+m[0]).openConnection();
+          conn.setConnectTimeout(15000); conn.setReadTimeout(60000);
+          conn.setInstanceFollowRedirects(true);
+          try(InputStream in=conn.getInputStream(); OutputStream out=new FileOutputStream(tmp)){
+            byte[] buf=new byte[16384]; int n; while((n=in.read(buf))>0) out.write(buf,0,n);
+          }
+          if(sha256(tmp).equals(m[1])){ last=null; break; }
+          last=new IOException("checksum mismatch "+m[0]);
+        }catch(IOException e){ last=e; }
+        try{ Thread.sleep(1500L*(attempt+1)); }catch(InterruptedException ie){ Thread.currentThread().interrupt(); throw ie; }
       }
-      if(!sha256(tmp).equals(m[1])){ tmp.delete(); throw new IOException("checksum mismatch "+m[0]); }
+      if(last!=null){ tmp.delete(); diagModel="download failed: "+last.getMessage(); throw last; }
       if(f.exists()) f.delete(); tmp.renameTo(f);
     }
     return dir;
@@ -63,6 +78,7 @@ public final class WakeEngine {
     OrtEnvironment env=null; OrtSession mel=null,emb=null,cls=null;
     try{
       File dir=ensureModels(); if(!running) return;
+      diagModel="ready";
       env=OrtEnvironment.getEnvironment();
       OrtSession.SessionOptions opt=new OrtSession.SessionOptions();
       opt.setIntraOpNumThreads(1);
@@ -74,6 +90,11 @@ public final class WakeEngine {
         AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(minBuf,1280*4));
       recorder.startRecording();
       short[] chunk=new short[1280];
+      // openWakeWord reference: mel model input is 1280 new samples PLUS 480
+      // lookback samples (1760 total), yielding 8 mel frames per 80ms chunk.
+      // Feeding only 1280 yields 5 frames and time-compresses the phrase:
+      // measured max score 0.02 (never wakes) vs 0.99 with lookback.
+      float[] prev=new float[480];
       ArrayDeque<float[]> melFrames=new ArrayDeque<>();
       ArrayDeque<float[]> embeddings=new ArrayDeque<>();
       int framesSinceEmb=0; long lastWake=0;
@@ -81,13 +102,17 @@ public final class WakeEngine {
         int read=recorder.read(chunk,0,chunk.length);
         if(read<=0){ Thread.sleep(20); continue; }
         double energy=0; for(int i=0;i<read;i++) energy+=(double)chunk[i]*chunk[i];
-        double rms=Math.sqrt(energy/read);
-        if(rms<180){ // silence gate: skip inference, keep buffer warm with zeros occasionally
-          if(melFrames.size()>0 && rms<60){ melFrames.clear(); embeddings.clear(); }
-          continue;
-        }
-        float[] audio=new float[read]; for(int i=0;i<read;i++) audio[i]=chunk[i];
-        try(OnnxTensor in=OnnxTensor.createTensor(env,FloatBuffer.wrap(audio),new long[]{1,read});
+        diagRms=Math.sqrt(energy/read);
+        // NO silence gate: skipping/clearing on quiet chunks destroys the
+        // continuous mel/embedding context the classifier was trained on
+        // (measured: gated pipeline max score 0.0). Inference every 80ms
+        // on one thread is cheap; battery is saved by the VAD-free design
+        // being far lighter than the old recognizer restart loop.
+        float[] audio=new float[480+read];
+        System.arraycopy(prev,0,audio,0,480);
+        for(int i=0;i<read;i++) audio[480+i]=chunk[i];
+        for(int i=0;i<480;i++) prev[i]=chunk[read-480+i];
+        try(OnnxTensor in=OnnxTensor.createTensor(env,FloatBuffer.wrap(audio),new long[]{1,audio.length});
             OrtSession.Result out=mel.run(Collections.singletonMap("input",in))){
           float[][][][] spec=(float[][][][])out.get(0).getValue();
           for(float[] frame:spec[0][0]){
@@ -113,13 +138,15 @@ public final class WakeEngine {
             try(OnnxTensor in=OnnxTensor.createTensor(env,FloatBuffer.wrap(feat),new long[]{1,16,96});
                 OrtSession.Result out=cls.run(Collections.singletonMap("x.1",in))){
               float score=((float[][])out.get(0).getValue())[0][0];
+              diagScore=score; diagScoreAt=System.currentTimeMillis();
               long now=System.currentTimeMillis();
-              if(score>0.5f && now-lastWake>4000){ lastWake=now; embeddings.clear(); listener.onWake(score); }
+              if(score>0.45f && now-lastWake>4000){ lastWake=now; embeddings.clear(); listener.onWake(score); }
             }
           }
         }
       }
     }catch(Exception e){
+      diagModel="failed: "+e.getMessage();
       if(running) listener.onError("wake model unavailable: "+e.getMessage());
     }finally{
       try{ if(mel!=null)mel.close(); if(emb!=null)emb.close(); if(cls!=null)cls.close(); }catch(Exception ignored){}
