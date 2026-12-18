@@ -62,7 +62,8 @@ mkdir -p "$OUT/ort" && (cd "$OUT/ort" && unzip -o -q ../onnxruntime-android-1.20
 (cd "$OUT/classes" && "${JAVA_BIN}jar" --create --file ../classes.jar .)
 "$BT/d8" --lib "$JAR" --min-api 26 --release --output "$OUT/dex" "$OUT/classes.jar" "$OUT/ort/classes.jar"
 (cd "$OUT/dex" && zip -q -j ../unsigned.apk classes*.dex)
-(cd "$OUT/ort" && zip -q -r ../unsigned.apk jni -x 'jni/x86/*' 'jni/x86_64/*')
+mkdir -p "$OUT/ort/lib" && cp -r "$OUT/ort/jni/arm64-v8a" "$OUT/ort/jni/armeabi-v7a" "$OUT/ort/lib/" 2>/dev/null || true
+(cd "$OUT/ort" && zip -q -r ../unsigned.apk lib)
 
 # 3. Align and sign.
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
