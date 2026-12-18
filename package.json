@@ -1,6 +1,6 @@
 {
   "name": "vishal-jarvis-android-app-source",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "private": true,
   "type": "module",
   "description": "Vishal Jarvis Android app source and its 3D robot character runtime.",
@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test && npm run build:mobile-assets",
     "build:android-tests": "pwsh -NoProfile -File scripts/build-android-tests.ps1",
-    "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts && tsx tests/world-taste.test.ts && tsx tests/live-voice.test.ts && tsx tests/live-orb.test.ts && tsx tests/live-routing.test.ts && tsx tests/drawer-chats.test.ts"
+    "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts && tsx tests/world-taste.test.ts && tsx tests/live-voice.test.ts && tsx tests/live-orb.test.ts && tsx tests/live-routing.test.ts && tsx tests/drawer-chats.test.ts && tsx tests/live-continue.test.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

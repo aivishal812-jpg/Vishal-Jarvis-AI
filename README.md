@@ -1,9 +1,9 @@
-# Vishal Jarvis AI (Android) — v2.5.0
+# Vishal Jarvis AI (Android) — v2.6.0
 
 বাংলা-প্রথম Android AI অ্যাসিস্ট্যান্ট: Gemini টেক্সট চ্যাট, Gemini Live ভয়েস কল, 3D রোবট ক্যারেক্টার এবং ফোন কন্ট্রোল।
 
 > **সরাসরি ডাউনলোড লিংক (সবসময় সর্বশেষ APK):**
-> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.5.0.apk
+> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.6.0.apk
 
 ## APK ডাউনলোড
 
@@ -13,7 +13,7 @@
    আগের অন্য-কী-তে সাইন করা কোনো ভার্সন থাকলে শুধু সেই একবারই আনইনস্টল করতে হবে।
 4. Actions → **Artifacts** (zip) পথটি এখনো আছে, কিন্তু দৈনন্দিন ব্যবহারে উপরের সরাসরি লিংকই সহজ।
 
-## v2.5.0-এ নতুন
+## v2.6.0-এ নতুন
 - **Side drawer = আগের chat:** ChatGPT/Gemini-র মতো drawer-এ Previous chats তালিকা (ট্যাপে খুলবে, 🗑 দিয়ে ডিলিট), উপরে New chat; আগের history নিজে থেকেই প্রথম chat হিসেবে migrate হবে। Voice Live কথাও chat-এ save হবে।
 - **Duplicate button সরানো:** home-এর উপরে ডানদিকের chat/gear button নেই; শুধু বাঁদিকে drawer button, সমান margin-এ।
 - **My Info + Settings:** drawer-এর নিচে বাঁদিকে গোল My Info (নাম, Gmail, জন্মতারিখ, ফোন, ঠিকানা — শুধু ফোনেই save), ডানদিকে Settings।

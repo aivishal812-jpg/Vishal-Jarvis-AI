@@ -187,7 +187,7 @@ const catchRegion = provision.slice(provision.indexOf('} catch (Exception error)
 assert.ok(catchRegion.indexOf('if (renew)') !== -1
   && catchRegion.indexOf('if (renew)') < catchRegion.indexOf('startNativeVoiceSession'),
   'renew failure reports live-error instead of native fallback');
-assert.match(activity, /1–3 natural spoken sentences/);
+assert.match(activity, /CONTINUOUS DELIVERY — NEVER STOP AND ASK/);
 assert.doesNotMatch(activity, /10–15 words/);
 assert.match(audio, /document\.hidden/);
 assert.match(audio, /visibleSince < 5000|Date\.now\(\) - this\.visibleSince < 5000/);

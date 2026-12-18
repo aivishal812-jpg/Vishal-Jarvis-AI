@@ -36,7 +36,7 @@ function rig() {
   const { ctx, events, player } = rig();
   for (let i = 0; i < 10; i++) player.enqueue(chunk(0.5));
   assert.equal(ctx.sources.length, 10, 'every chunk must be scheduled');
-  for (let i = 1; i < 10; i++) assert.ok(Math.abs(ctx.sources[i].startedAt - (0.03 + i * 0.5)) < 1e-6, 'gapless in-order schedule');
+  for (let i = 1; i < 10; i++) assert.ok(Math.abs(ctx.sources[i].startedAt - (0.35 + i * 0.5)) < 1e-6, 'gapless in-order schedule');
   ctx.sources.forEach(s => s.finish());
   assert.deepEqual(events, ['started'], 'chunk endings alone must not finish the turn');
   player.markTurnComplete();
@@ -88,8 +88,12 @@ assert.doesNotMatch(audio, /activeSources/, 'legacy per-chunk source list must s
 assert.match(audio, /onstatechange/, 'output context suspension must self-recover');
 assert.match(audio, /deferredDisconnect/, 'session close must drain queued speech first');
 assert.match(audio, /preContextChunks/, 'chunks arriving before the graph exists must be preserved');
-assert.match(audio, /bargeInSustainMs = 350/, 'echo bursts must not interrupt playback; barge-in must be sustained');
-assert.match(audio, /usingNativeCapture && !this\.nativeSpeechHint/, 'native echo without a speech verdict must never interrupt or be forwarded');
+assert.match(audio, /bargeInSustainMs = 160/, 'barge-in must react within ~200ms, sustained just enough to reject echo bursts');
+assert.match(audio, /nativeSpeechHint && rms < threshold \* 1\.6/, 'quiet echo must not interrupt, but a loud user voice overrides the enhancer verdict');
+assert.match(audio, /duckPlayback/, 'playback must duck instantly when a barge-in candidate starts');
+assert.match(audio, /FIRST_CHUNK_LEAD_S = 0\.35/, 'first chunk must pre-buffer against network jitter');
+assert.match(audio, /REBUFFER_LEAD_S = 0\.25/, 'mid-turn underrun must re-buffer instead of cutting word by word');
+assert.match(audio, /maybeAutoContinue/, 'long-form delivery must auto-continue without asking');
 assert.match(transport, /receiveChain/, 'Live messages must stay in arrival order');
 assert.doesNotMatch(ui, /document\.hidden\) \{[^}]*stopSpeech/, 'minimising must not stop TTS');
 assert.doesNotMatch(activity, /if\(pendingLiveId==null&&!keep\)cancelLive\(\);if\(tts!=null\)tts\.stop\(\);/, 'onPause must not stop TTS');

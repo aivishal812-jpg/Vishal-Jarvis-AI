@@ -11,6 +11,8 @@ import { BrowserSpeechEnhancer } from '../mobile/voiceEnhance';
  * - Input & Output AnalyserNodes for real-time waveform visuals.
  */
 
+import { CONTINUE_PROMPT, isStopCommand, shouldAutoContinue } from '../mobile/liveContinue';
+
 export type LiveState = "disconnected" | "connecting" | "reconnecting" | "listening" | "speaking";
 
 // PCM Conversion Helper: converts Float32Array [-1.0, 1.0] to signed Int16 Raw PCM Little Endian
@@ -192,6 +194,10 @@ interface ScheduledSource {
 }
 
 export class GaplessPcmPlayer {
+  /** Pre-buffer before a turn starts speaking, so network jitter cannot cut the first words. */
+  static readonly FIRST_CHUNK_LEAD_S = 0.35;
+  /** Re-buffer lead after a mid-turn underrun, instead of restarting 30 ms later and cutting again. */
+  static readonly REBUFFER_LEAD_S = 0.25;
   /** Safety bound: 3 minutes of queued-but-unscheduled audio. */
   static readonly MAX_QUEUED_SAMPLES = 24000 * 180;
   private sources = new Set<ScheduledSource>();
@@ -282,7 +288,10 @@ export class GaplessPcmPlayer {
         source.buffer = buffer;
         source.connect(this.destination);
         const currentTime = this.ctx.currentTime;
-        if (this.nextStartTime <= currentTime) this.nextStartTime = currentTime + 0.03;
+        if (this.nextStartTime <= currentTime) {
+          const firstOfTurn = this.sources.size === 0;
+          this.nextStartTime = currentTime + (firstOfTurn ? GaplessPcmPlayer.FIRST_CHUNK_LEAD_S : GaplessPcmPlayer.REBUFFER_LEAD_S);
+        }
         source.onended = () => {
           if (generation !== this.generation) return; // stale, interrupted turn
           this.sources.delete(source);
@@ -340,13 +349,17 @@ export class MyraaAudioSession {
   private readonly voiceThreshold = 0.02;
   private readonly voiceStartFrames = 2;
   private readonly voiceStopDelayMs = 260;
-  private readonly bargeInGuardMs = 200;
+  private readonly bargeInGuardMs = 120;
   private readonly bargeInStartFrames = 3;
-  private readonly bargeInVoiceThreshold = 0.026;
-  private readonly bargeInSustainMs = 350;
+  private readonly bargeInVoiceThreshold = 0.02;
+  private readonly bargeInSustainMs = 160;
   private bargeInSince = 0;
   private bargeInPreRoll: string[] = [];
   private nativeSpeechHint = false;
+  private lastUserText = '';
+  private lastModelText = '';
+  private autoContinues = 0;
+  private autoContinueCancelled = false;
   
   // State Callbacks
   private onStateChange: (state: LiveState) => void;
@@ -422,6 +435,19 @@ export class MyraaAudioSession {
     } catch {
       this.outputGainNode.gain.value = gain;
     }
+  }
+
+  private ducked = false;
+  /** Drop playback to 25% the moment a barge-in candidate starts, so the user is heard instantly. */
+  private duckPlayback(): void {
+    if (this.ducked || !this.outputGainNode || !this.outputAudioCtx) return;
+    this.ducked = true;
+    try { this.outputGainNode.gain.setTargetAtTime((this.outputVolumePercent / 100) * 0.25, this.outputAudioCtx.currentTime, 0.03); } catch { /* noop */ }
+  }
+  private restorePlaybackGain(): void {
+    if (!this.ducked) return;
+    this.ducked = false;
+    this.applyOutputGain();
   }
 
   private outputActive(): boolean {
@@ -901,6 +927,7 @@ export class MyraaAudioSession {
 
           // Handle interruption signal (e.g. user talked over Myraa)
           if (data.type === "interrupted") {
+            this.autoContinueCancelled = true;
             this.handleInterruption();
           }
 
@@ -910,10 +937,20 @@ export class MyraaAudioSession {
           if (data.type === "turnComplete") {
             if (this.player) this.player.markTurnComplete();
             else if (this.currentState === "speaking") this.setState("listening");
+            this.maybeAutoContinue();
           }
 
           // Handle live captions transcription
           if (data.type === "transcription") {
+            if (data.role === 'user' && data.text) {
+              this.lastUserText = (this.lastUserText + data.text).slice(-500);
+              if (isStopCommand(data.text)) {
+                this.autoContinueCancelled = true;
+                if (this.currentState === 'speaking' || this.outputActive()) this.handleInterruption();
+              }
+            } else if (data.role === 'model' && data.text) {
+              this.lastModelText = (this.lastModelText + data.text).slice(-2000);
+            }
             this.onTranscription(data.role, data.text);
           }
 
@@ -1027,9 +1064,31 @@ export class MyraaAudioSession {
   // Interruption triggers: stops all active audio players immediately.
   // Only a genuine barge-in, an explicit user stop or disconnect may call
   // this -- never a single chunk finishing.
+  /**
+   * Long-form delivery (news/story/reading): if the model turn ended but
+   * the content is not done — or it stopped to ask "shall I continue?" —
+   * immediately ask it to carry on, without waiting for the user. Stops
+   * on barge-in, a stop word, or after MAX_AUTO_CONTINUES chunks.
+   */
+  private maybeAutoContinue(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const go = shouldAutoContinue({
+      userText: this.lastUserText,
+      modelText: this.lastModelText,
+      continuesSoFar: this.autoContinues,
+      interrupted: this.autoContinueCancelled,
+    });
+    this.lastModelText = '';
+    if (!go) return;
+    this.autoContinues += 1;
+    // Direct send: sendText() would interrupt the still-playing audio.
+    this.ws.send(JSON.stringify({ type: 'text', text: CONTINUE_PROMPT }));
+  }
+
   private handleInterruption() {
     console.log("[Audio] Interruption signal received; flushing playback queue.");
     this.player?.interrupt();
+    this.restorePlaybackGain();
     this.bargeInSince = 0;
     this.preContextChunks = [];
     this.deferredDisconnect = false;
@@ -1068,7 +1127,7 @@ export class MyraaAudioSession {
     const threshold = myraaOutputActive
       ? Math.max(
           this.bargeInVoiceThreshold,
-          Math.min(0.1, outputRms * 0.32 + 0.012),
+          Math.min(0.07, outputRms * 0.22 + 0.008),
         )
       : this.voiceThreshold;
     const requiredFrames = myraaOutputActive ? this.bargeInStartFrames : this.voiceStartFrames;
@@ -1084,11 +1143,15 @@ export class MyraaAudioSession {
         // locally. Require the native enhancer's own speech verdict AND a
         // sustained 350 ms of loud, speech-like input before interrupting,
         // and forward nothing to Gemini while the candidate is unproven.
-        if (this.usingNativeCapture && !this.nativeSpeechHint) {
+        // AEC/enhancer often labels the user's own voice as echo while the
+        // speaker plays, so its verdict alone must not veto barge-in: a
+        // clearly louder-than-playback signal counts as speech too.
+        if (this.usingNativeCapture && !this.nativeSpeechHint && rms < threshold * 1.6) {
           this.bargeInSince = 0;
+          this.restorePlaybackGain();
           return false;
         }
-        if (this.bargeInSince === 0) this.bargeInSince = timestamp;
+        if (this.bargeInSince === 0) { this.bargeInSince = timestamp; this.duckPlayback(); }
         if (timestamp - this.bargeInSince < this.bargeInSustainMs) return false;
         this.userSpeaking = true;
         this.emitConversationEvent("user_interrupted_myraa", rms);
@@ -1098,12 +1161,17 @@ export class MyraaAudioSession {
       }
       if (!this.userSpeaking && this.voiceFrames >= requiredFrames) {
         this.userSpeaking = true;
+        this.autoContinues = 0;
+        this.autoContinueCancelled = false;
+        this.lastUserText = '';
+        this.lastModelText = '';
         this.emitConversationEvent("user_started_speaking", rms);
       }
       return !myraaOutputActive || this.userSpeaking;
     }
 
     this.voiceFrames = 0;
+    if (this.bargeInSince !== 0) this.restorePlaybackGain();
     this.bargeInSince = 0;
     if (this.userSpeaking && timestamp - this.lastVoiceAt >= this.voiceStopDelayMs) {
       this.userSpeaking = false;
