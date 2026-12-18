@@ -1016,14 +1016,7 @@ public class MainActivity extends Activity {
         "fallbackModel", JarvisPrefs.fallbackModel(this), "reminders", ReminderStore.all(this).length(), "notes", NoteStore.all(this).length(),
         "vaultCount", KnowledgeVaultStore.all(this).length(),
         "imageAttached", ImageAttachment.hasStaged(),
-        "fileAttached", FileAttachment.stagedSummary(),
-        "hasHfToken", CredentialVault.hasHfToken(prefs),
-        "hasSketchfabToken", CredentialVault.has3dKey(prefs, "sketchfab"),
-        "hasMeshyKey", CredentialVault.has3dKey(prefs, "meshy"),
-        "hasTripoKey", CredentialVault.has3dKey(prefs, "tripo"),
-        "hasRodinKey", CredentialVault.has3dKey(prefs, "rodin"),
-        "hasStudio3dKey", CredentialVault.has3dKey(prefs, "studio3d"),
-        "hasCesiumKey", CredentialVault.has3dKey(prefs, "cesium"),
+        "fileAttached", FileAttachment.stagedSummary(), "sketchfab"), "meshy"), "tripo"), "rodin"), "studio3d"), "cesium"),
         "maxRefreshHz", maxDisplayRefreshHz,
         "geminiModels", geminiArr,
         "activeModelLabel", geminiModelLabel(activeModel),
@@ -1100,7 +1093,6 @@ public class MainActivity extends Activity {
         String language = input.optString("language", "bn-IN");
         if (!Arrays.asList("bn-IN", "hi-IN", "en-IN", "en-US").contains(language)) throw new Exception("Invalid language.");
         final String key = GeminiAccess.sanitizeKey(input.optString("key", ""));
-        final String hfTokenKey = GeminiAccess.sanitizeKey(input.optString("hfToken", ""));
         final int token = settingsGeneration.incrementAndGet();
         emit(json("type", "settings", "status", "checking", "message",
           checkOnly ? "Checking Gemini API key and model…"
@@ -1157,7 +1149,6 @@ public class MainActivity extends Activity {
             }
 
             boolean saveKeyNow = !checkOnly && !key.isEmpty() && (result != null || transientSave);
-            boolean saveHfNow = !checkOnly && !hfTokenKey.isEmpty() && hfTokenKey.matches("[A-Za-z0-9._-]{12,300}");
             if (!checkOnly && !key.isEmpty() && !saveKeyNow) {
               throw failure != null ? failure
                 : new GeminiAccess.Failure("API_KEY_INVALID", 401, "The entered Gemini key could not be validated.");
@@ -1173,10 +1164,6 @@ public class MainActivity extends Activity {
                   .putBoolean("spokenReplies", input.optBoolean("spokenReplies", false))
                   .putString("liveModel", liveModel)
                   .putString("provider", GeminiAccess.PROVIDER_GEMINI);
-                if (saveHfNow) {
-                  CredentialVault.writeHfToken(edit, hfTokenKey);
-                  savedSummary.add("Hugging Face 3D");
-                }
                 if (saveKeyNow) {
                   String model = result != null ? normalizeGeminiModel(result.model)
                     : (!requestedModel.isEmpty() ? requestedModel : GeminiAccess.DEFAULT_GEMINI_MODEL);
@@ -1675,69 +1662,6 @@ public class MainActivity extends Activity {
         return json("ok", false, "message", msg).toString();
       }
     }
-    @JavascriptInterface public String saveCloud3dSettings(String rawJson) {
-      try {
-        JSONObject req = new JSONObject(rawJson == null ? "{}" : rawJson);
-        SharedPreferences.Editor edit = prefs.edit();
-        if (req.has("hfToken")) {
-          String hf = GeminiAccess.sanitizeKey(req.optString("hfToken", ""));
-          if (!hf.isEmpty()) {
-            if (!hf.matches("[A-Za-z0-9._-]{12,300}")) {
-              return json("ok", false, "message", "সঠিক Hugging Face টোকেন (hf_…) দাও।").toString();
-            }
-            CredentialVault.writeHfToken(edit, hf);
-          }
-        }
-        String[][] cloud3dFields = new String[][] {
-          { "sketchfabToken", "sketchfab" },
-          { "meshyKey", "meshy" },
-          { "tripoKey", "tripo" },
-          { "rodinKey", "rodin" },
-          { "studio3dKey", "studio3d" },
-          { "cesiumKey", "cesium" }
-        };
-        for (String[] pair : cloud3dFields) {
-          if (req.has(pair[0])) {
-            String val = req.optString(pair[0], "").trim();
-            if (!val.isEmpty()) {
-              if (!val.matches("[A-Za-z0-9._:/+-]{8,360}")) {
-                return json("ok", false, "message", "অবৈধ " + pair[1] + " API Key ফরম্যাট।").toString();
-              }
-              CredentialVault.write3dKey(edit, pair[1], val);
-            }
-          }
-        }
-        edit.commit();
-        String msg = "3D Cloud Studio কীগুলো নিরাপদে হার্ডওয়্যার-এনক্রিপ্ট হয়ে সেভ হয়েছে।";
-        emit(json("type", "cloud3d", "status", "saved", "state", state(), "message", msg));
-        return json("ok", true, "message", msg).toString();
-      } catch (Exception e) {
-        return json("ok", false, "message", "Could not save 3D Cloud Studio settings.").toString();
-      }
-    }
-    @JavascriptInterface public void clearCloud3dKeys() {
-      try {
-        SharedPreferences.Editor edit = prefs.edit();
-        CredentialVault.writeHfToken(edit, "");
-        CredentialVault.clearAll3dKeys(edit);
-        edit.commit();
-      } catch (Exception ignored) { }
-      emit(json("type", "cloud3d", "status", "cleared", "state", state(), "message", "সব 3D Cloud Studio কী মুছে ফেলা হয়েছে।"));
-    }
-    @JavascriptInterface public String querySemanticMemory(String query) {
-      try {
-        JSONArray hits = SemanticMemoryEngine.search(MainActivity.this, query, 8);
-        return json("ok", true, "hits", hits, "profileCount", SemanticMemoryEngine.profileCount(MainActivity.this)).toString();
-      } catch (Exception e) {
-        return json("ok", false, "hits", new JSONArray()).toString();
-      }
-    }
-    @JavascriptInterface public void fetchReal3dAsset(String prompt, String engine) {
-      settingsNetwork.execute(() -> {
-        JSONObject res = Real3DGeneratorClient.resolveAsset(MainActivity.this, prompt, engine);
-        emit(json("type", "real-3d-asset", "result", res));
-      });
-    }
     @JavascriptInterface public void studio3dBridgeCall(String reqId, String action, String payloadJson) {
       final String rid = reqId == null ? "" : reqId;
       final String act = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
@@ -1753,8 +1677,6 @@ public class MainActivity extends Activity {
             result = Real3DGeneratorClient.resolveAsset(MainActivity.this, p.optString("prompt", ""), p.optString("engine", "auto"));
           } else if ("pubchem_molecule".equals(act)) {
             result = Real3DGeneratorClient.fetchPubChemMolecule(p.optString("name", "caffeine"));
-          } else if ("cesium_status".equals(act)) {
-            result = json("ok", true, "hasCesiumKey", CredentialVault.has3dKey(prefs, "cesium"), "maxRefreshHz", maxDisplayRefreshHz);
           } else {
             result = json("ok", false, "message", "Unknown 3D bridge action: " + act);
           }

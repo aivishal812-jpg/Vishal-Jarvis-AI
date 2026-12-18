@@ -159,6 +159,9 @@ final class JarvisPrefs {
       CredentialVault.clearObsoleteProviderTokens(editor);
       dirty = true;
     }
+    // v2.4.0: removed 3D cloud keys; wipe any stored values.
+    CredentialVault.clearAll3dKeys(editor);
+    dirty = true;
 
     if (prefs.contains("model")) {
       String normalized = normalizeModelName(prefs.getString("model", ""));

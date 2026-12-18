@@ -139,7 +139,7 @@ final class Real3DGeneratorClient {
   }
 
   /**
-   * Free live Sketchfab Data v3 search (works with zero API key; optional token unlocks direct .GLB download).
+   * Free live Sketchfab Data v3 search (works with zero API key).
    */
   static JSONObject searchSketchfab(Context context, String rawQuery) {
     JSONObject out = new JSONObject();
@@ -148,8 +148,7 @@ final class Real3DGeneratorClient {
     try {
       String encoded = URLEncoder.encode(q, "UTF-8");
       String url = "https://api.sketchfab.com/v3/search?type=models&q=" + encoded + "&downloadable=true&count=8&sort_by=-likeCount";
-      String token = readProviderKey(context, "sketchfab");
-      String body = httpRequest("GET", url, null, token.isEmpty() ? null : ("Token " + token), 10000, 14000, 320000);
+      String body = httpRequest("GET", url, null, null, 10000, 14000, 320000);
       JSONObject parsed = new JSONObject(body);
       JSONArray results = parsed.optJSONArray("results");
       JSONArray items = new JSONArray();
@@ -180,7 +179,7 @@ final class Real3DGeneratorClient {
             .put("faces", m.optInt("faceCount", 0))
             .put("likes", m.optInt("likeCount", 0))
             .put("downloadable", m.optBoolean("isDownloadable", false))
-            .put("hasToken", !token.isEmpty())
+            .put("hasToken", false)
             .put("thumb", thumb)
             .put("viewerUrl", "https://sketchfab.com/models/" + uid + "/embed?autostart=1&ui_theme=dark&ui_hint=0&transparent=0"));
         }
@@ -189,7 +188,7 @@ final class Real3DGeneratorClient {
         .put("provider", "sketchfab")
         .put("query", q)
         .put("count", items.length())
-        .put("hasToken", !token.isEmpty())
+        .put("hasToken", false)
         .put("items", items)
         .put("message", items.length() > 0
           ? "Sketchfab-এ “" + q + "”-এর " + items.length() + "টি রিয়েল 3D মডেল পাওয়া গেছে।"
@@ -203,43 +202,28 @@ final class Real3DGeneratorClient {
     return out;
   }
 
-  /** Fetches a direct signed .GLB download URL for a Sketchfab UID when user saved a Sketchfab API token. */
+  /** Opens the free 360° Sketchfab viewer for a model UID (no token needed). */
   static JSONObject fetchSketchfabGlb(Context context, String uid) {
     JSONObject out = new JSONObject();
     try {
       String cleanUid = uid == null ? "" : uid.replaceAll("[^A-Za-z0-9]", "");
-      String token = readProviderKey(context, "sketchfab");
       if (cleanUid.isEmpty()) {
         return out.put("ok", false).put("message", "Invalid Sketchfab model UID.");
       }
-      if (token.isEmpty()) {
-        return out.put("ok", false)
-          .put("viewerUrl", "https://sketchfab.com/models/" + cleanUid + "/embed?autostart=1&ui_theme=dark&ui_hint=0")
-          .put("message", "Direct .GLB ডাউনলোডের জন্য Settings → 3D Cloud Keys-এ ফ্রি Sketchfab API Token দাও; এখন Sketchfab 360° Viewer খোলা যাবে।");
-      }
-      String body = httpRequest("GET", "https://api.sketchfab.com/v3/models/" + cleanUid + "/download",
-        null, "Token " + token, 10000, 15000, 65536);
-      JSONObject obj = new JSONObject(body);
-      JSONObject glb = obj.optJSONObject("glb");
-      String glbUrl = glb != null ? glb.optString("url", "") : "";
-      if (glbUrl.isEmpty()) {
-        return out.put("ok", false)
-          .put("viewerUrl", "https://sketchfab.com/models/" + cleanUid + "/embed?autostart=1&ui_theme=dark&ui_hint=0")
-          .put("message", "এই মডেলটির direct .GLB লিঙ্ক নেই—360° Interactive Sketchfab Viewer লোড হচ্ছে।");
-      }
-      out.put("ok", true).put("glbUrl", validateModelUrl(glbUrl)).put("message", "Sketchfab রিয়েল .GLB লোড হচ্ছে!");
+      return out.put("ok", false)
+        .put("viewerUrl", "https://sketchfab.com/models/" + cleanUid + "/embed?autostart=1&ui_theme=dark&ui_hint=0")
+        .put("message", "360° Interactive Sketchfab Viewer লোড হচ্ছে।");
     } catch (Exception e) {
       try {
-        out.put("ok", false).put("message", "Sketchfab .GLB আনা যায়নি—ইন্টারনেট বা টোকেন চেক করো।");
+        out.put("ok", false).put("message", "Sketchfab মডেল আনা যায়নি—ইন্টারনেট চেক করো।");
       } catch (Exception ignored) {}
     }
     return out;
   }
 
   /**
-   * Unified Multi-Provider Text-to-3D & Asset Resolver:
-   * Supports Meshy AI, Tripo3D, Rodin (Hyper3D), 3D AI Studio, Hunyuan3D / TRELLIS / TripoSR,
-   * Sketchfab Live Search, Built-in Articulated Showcases (Urus / Eiffel / Taj / V8), and Khronos .GLB.
+   * Free 3D asset resolver (no API keys): Sketchfab Live Search,
+   * Built-in Articulated Showcases (Urus / Eiffel / Taj / V8), and Khronos .GLB.
    */
   static JSONObject resolveAsset(Context context, String prompt, String engine) {
     JSONObject out = new JSONObject();
@@ -260,33 +244,6 @@ final class Real3DGeneratorClient {
         return sf;
       }
 
-      if ("meshy".equals(eng)) return runMeshyTextTo3d(context, cleanPrompt, matched, showcase);
-      if ("tripo".equals(eng) || "tripo3d".equals(eng)) return runTripoTextTo3d(context, cleanPrompt, matched, showcase);
-      if ("rodin".equals(eng) || "hyper3d".equals(eng)) return runRodinTextTo3d(context, cleanPrompt, matched, showcase);
-      if ("studio3d".equals(eng) || "3daistudio".equals(eng)) return run3dAiStudioTextTo3d(context, cleanPrompt, matched, showcase);
-
-      if ("trellis".equals(eng) || "hunyuan3d".equals(eng) || "triposr".equals(eng)) {
-        String hfToken = context == null ? "" : CredentialVault.readHfToken(JarvisPrefs.get(context));
-        String repoId = "hunyuan3d".equals(eng) ? "tencent/Hunyuan3D-2"
-          : "triposr".equals(eng) ? "stabilityai/TripoSR" : "microsoft/TRELLIS-image-large";
-        out.put("repoId", repoId);
-        if (hfToken.isEmpty()) {
-          out.put("ok", true).put("mode", "catalog_fallback").put("glbUrl", matched.glbUrl)
-            .put("message", "Settings → 3D Cloud Studio Keys-এ ফ্রি Hugging Face টোকেন (hf_…) দিলে " + repoId + " ক্লাউড 3D ব্রিজ চালু হবে। এখনই রিয়েল PBR 3D লোড হচ্ছে।");
-          return out;
-        }
-        String metaUrl = "https://huggingface.co/api/models/" + repoId;
-        try {
-          httpRequest("GET", metaUrl, null, "Bearer " + hfToken, 9000, 12000, 16384);
-          out.put("hfVerified", true);
-        } catch (Exception ex) {
-          out.put("hfVerified", false);
-        }
-        out.put("ok", true).put("mode", "hf_bridge_ready").put("glbUrl", matched.glbUrl)
-          .put("message", repoId + " ব্রিজ ভেরিফাইড! রিয়েল PBR 3D লোড করা হয়েছে।");
-        return out;
-      }
-
       out.put("ok", true).put("mode", showcase.isEmpty() ? "khronos_catalog" : "articulated_showcase")
         .put("glbUrl", matched.glbUrl)
         .put("message", "রিয়েল PBR 3D মডেল “" + (showcase.isEmpty() ? matched.title : cleanPrompt) + "” লোড হচ্ছে।");
@@ -297,152 +254,6 @@ final class Real3DGeneratorClient {
       } catch (Exception ignored) {}
     }
     return out;
-  }
-
-  private static JSONObject runMeshyTextTo3d(Context ctx, String prompt, PresetAsset fallback, String showcase) throws Exception {
-    JSONObject out = new JSONObject().put("engine", "meshy").put("preset", fallback.toJson()).put("showcase", showcase);
-    String key = readProviderKey(ctx, "meshy");
-    if (key.isEmpty()) {
-      JSONObject sf = searchSketchfab(ctx, prompt);
-      return out.put("ok", true).put("mode", "sketchfab_fallback").put("glbUrl", fallback.glbUrl)
-        .put("items", sf.optJSONArray("items"))
-        .put("message", "Meshy AI Key (msy_…) এখনো সেভ করা নেই—Settings → 3D Cloud Keys-এ কী দিলে নতুন 4K PBR .GLB জেনারেট হবে। এখন ফ্রি Sketchfab ও বিল্ট-ইন 3D দেখানো হচ্ছে।");
-    }
-    String reqBody = new JSONObject()
-      .put("mode", "preview")
-      .put("prompt", prompt.isEmpty() ? "photorealistic sports car" : prompt)
-      .put("art_style", "realistic")
-      .put("should_remesh", true)
-      .toString();
-    String createRes = httpRequest("POST", "https://api.meshy.ai/openapi/v2/text-to-3d", reqBody, "Bearer " + key, 12000, 20000, 32768);
-    String taskId = new JSONObject(createRes).optString("result", "").trim();
-    if (taskId.isEmpty()) throw new IllegalStateException("Meshy task ID missing");
-    for (int i = 0; i < 24; i++) {
-      Thread.sleep(3000);
-      String poll = httpRequest("GET", "https://api.meshy.ai/openapi/v2/text-to-3d/" + taskId, null, "Bearer " + key, 10000, 15000, 65536);
-      JSONObject statusObj = new JSONObject(poll);
-      String st = statusObj.optString("status", "");
-      if ("SUCCEEDED".equalsIgnoreCase(st)) {
-        JSONObject urls = statusObj.optJSONObject("model_urls");
-        String glb = urls != null ? urls.optString("glb", "") : "";
-        if (!glb.isEmpty()) {
-          return out.put("ok", true).put("mode", "meshy_generated").put("glbUrl", validateModelUrl(glb))
-            .put("message", "Meshy AI 4K PBR .GLB সফলভাবে তৈরি হয়েছে!");
-        }
-      } else if ("FAILED".equalsIgnoreCase(st) || "EXPIRED".equalsIgnoreCase(st)) {
-        break;
-      }
-    }
-    return out.put("ok", true).put("mode", "meshy_pending").put("taskId", taskId).put("glbUrl", fallback.glbUrl)
-      .put("message", "Meshy 3D টাস্ক (" + taskId + ") ক্লাউডে চলছে; এখনই রিয়েল প্রিভিউ দেখানো হচ্ছে।");
-  }
-
-  private static JSONObject runTripoTextTo3d(Context ctx, String prompt, PresetAsset fallback, String showcase) throws Exception {
-    JSONObject out = new JSONObject().put("engine", "tripo").put("preset", fallback.toJson()).put("showcase", showcase);
-    String key = readProviderKey(ctx, "tripo");
-    if (key.isEmpty()) {
-      JSONObject sf = searchSketchfab(ctx, prompt);
-      return out.put("ok", true).put("mode", "sketchfab_fallback").put("glbUrl", fallback.glbUrl)
-        .put("items", sf.optJSONArray("items"))
-        .put("message", "Tripo3D Key (tsk_…) এখনো সেভ করা নেই—Settings → 3D Cloud Keys-এ কী দিলে ফাস্ট PBR .GLB তৈরি হবে। এখন ফ্রি Sketchfab ও বিল্ট-ইন 3D দেখানো হচ্ছে।");
-    }
-    String reqBody = new JSONObject()
-      .put("type", "text_to_model")
-      .put("prompt", prompt.isEmpty() ? "photorealistic Eiffel Tower" : prompt)
-      .toString();
-    String createRes = httpRequest("POST", "https://api.tripo3d.ai/v2/openapi/task", reqBody, "Bearer " + key, 12000, 20000, 32768);
-    JSONObject data = new JSONObject(createRes).optJSONObject("data");
-    String taskId = data != null ? data.optString("task_id", "").trim() : "";
-    if (taskId.isEmpty()) throw new IllegalStateException("Tripo3D task ID missing");
-    for (int i = 0; i < 22; i++) {
-      Thread.sleep(2500);
-      String poll = httpRequest("GET", "https://api.tripo3d.ai/v2/openapi/task/" + taskId, null, "Bearer " + key, 10000, 15000, 65536);
-      JSONObject d = new JSONObject(poll).optJSONObject("data");
-      if (d == null) continue;
-      String st = d.optString("status", "");
-      if ("success".equalsIgnoreCase(st)) {
-        JSONObject output = d.optJSONObject("output");
-        String glb = output != null ? output.optString("pbr_model", output.optString("model", "")) : "";
-        if (!glb.isEmpty()) {
-          return out.put("ok", true).put("mode", "tripo_generated").put("glbUrl", validateModelUrl(glb))
-            .put("message", "Tripo3D রিয়েল PBR .GLB তৈরি হয়ে গেছে!");
-        }
-      } else if ("failed".equalsIgnoreCase(st) || "cancelled".equalsIgnoreCase(st)) {
-        break;
-      }
-    }
-    return out.put("ok", true).put("mode", "tripo_pending").put("taskId", taskId).put("glbUrl", fallback.glbUrl)
-      .put("message", "Tripo3D টাস্ক (" + taskId + ") ক্লাউডে চলছে; এখনই প্রিভিউ লোড করা হয়েছে।");
-  }
-
-  private static JSONObject runRodinTextTo3d(Context ctx, String prompt, PresetAsset fallback, String showcase) throws Exception {
-    JSONObject out = new JSONObject().put("engine", "rodin").put("preset", fallback.toJson()).put("showcase", showcase);
-    String key = readProviderKey(ctx, "rodin");
-    if (key.isEmpty()) {
-      JSONObject sf = searchSketchfab(ctx, prompt);
-      return out.put("ok", true).put("mode", "sketchfab_fallback").put("glbUrl", fallback.glbUrl)
-        .put("items", sf.optJSONArray("items"))
-        .put("message", "Rodin / Hyper3D Key এখনো সেভ করা নেই—Settings → 3D Cloud Keys-এ কী দিলে Hyper3D মডেল জেনারেট হবে। এখন ফ্রি Sketchfab ও বিল্ট-ইন 3D দেখানো হচ্ছে।");
-    }
-    String reqBody = new JSONObject()
-      .put("prompt", prompt.isEmpty() ? "photorealistic sculpture" : prompt)
-      .put("geometry_file_format", "glb")
-      .put("material", "PBR")
-      .toString();
-    String createRes = httpRequest("POST", "https://hyperhuman.deemos.com/api/v2/rodin", reqBody, "Bearer " + key, 12000, 20000, 32768);
-    JSONObject parsed = new JSONObject(createRes);
-    String subKey = parsed.optJSONObject("jobs") != null ? parsed.optJSONObject("jobs").optString("subscription_key", "") : "";
-    String uuid = parsed.optString("uuid", "");
-    if (!subKey.isEmpty() && !uuid.isEmpty()) {
-      for (int i = 0; i < 20; i++) {
-        Thread.sleep(3000);
-        String stRes = httpRequest("POST", "https://hyperhuman.deemos.com/api/v2/status",
-          new JSONObject().put("subscription_key", subKey).toString(), "Bearer " + key, 10000, 15000, 32768);
-        if (stRes.contains("\"Done\"")) {
-          String dlRes = httpRequest("POST", "https://hyperhuman.deemos.com/api/v2/download",
-            new JSONObject().put("task_uuid", uuid).toString(), "Bearer " + key, 10000, 15000, 65536);
-          JSONArray list = new JSONObject(dlRes).optJSONArray("list");
-          if (list != null) {
-            for (int j = 0; j < list.length(); j++) {
-              JSONObject item = list.optJSONObject(j);
-              if (item != null && item.optString("name", "").toLowerCase(Locale.ROOT).endsWith(".glb")) {
-                return out.put("ok", true).put("mode", "rodin_generated")
-                  .put("glbUrl", validateModelUrl(item.optString("url", "")))
-                  .put("message", "Rodin / Hyper3D ফটোরিয়েলিস্টিক .GLB তৈরি হয়ে গেছে!");
-              }
-            }
-          }
-          break;
-        }
-      }
-    }
-    return out.put("ok", true).put("mode", "rodin_pending").put("glbUrl", fallback.glbUrl)
-      .put("message", "Rodin Hyper3D রেন্ডারিং ক্লাউডে চলছে—এখনই প্রিভিউ দেখানো হচ্ছে।");
-  }
-
-  private static JSONObject run3dAiStudioTextTo3d(Context ctx, String prompt, PresetAsset fallback, String showcase) throws Exception {
-    JSONObject out = new JSONObject().put("engine", "studio3d").put("preset", fallback.toJson()).put("showcase", showcase);
-    String key = readProviderKey(ctx, "studio3d");
-    if (key.isEmpty()) {
-      JSONObject sf = searchSketchfab(ctx, prompt);
-      return out.put("ok", true).put("mode", "sketchfab_fallback").put("glbUrl", fallback.glbUrl)
-        .put("items", sf.optJSONArray("items"))
-        .put("message", "3D AI Studio Key এখনো সেভ করা নেই—Settings → 3D Cloud Keys-এ কী দিলে Hunyuan/Trellis .GLB তৈরি হবে। এখন ফ্রি Sketchfab ও বিল্ট-ইন 3D দেখানো হচ্ছে।");
-    }
-    String reqBody = new JSONObject()
-      .put("prompt", prompt.isEmpty() ? "photorealistic futuristic car" : prompt)
-      .put("format", "glb")
-      .put("pbr", true)
-      .toString();
-    String createRes = httpRequest("POST", "https://api.3daistudio.com/v1/generate", reqBody, "Bearer " + key, 12000, 20000, 32768);
-    JSONObject parsed = new JSONObject(createRes);
-    String glb = parsed.optString("glb_url", parsed.optString("model_url", ""));
-    if (!glb.isEmpty()) {
-      return out.put("ok", true).put("mode", "studio3d_generated").put("glbUrl", validateModelUrl(glb))
-        .put("message", "3D AI Studio থেকে রিয়েল .GLB তৈরি হয়ে গেছে!");
-    }
-    return out.put("ok", true).put("mode", "studio3d_pending").put("glbUrl", fallback.glbUrl)
-      .put("message", "3D AI Studio জব শুরু হয়েছে—এখনই প্রিভিউ দেখানো হচ্ছে।");
   }
 
   /**
@@ -522,12 +333,6 @@ final class Real3DGeneratorClient {
       try { out.put("ok", false); } catch (Exception ignored) {}
     }
     return out;
-  }
-
-  private static String readProviderKey(Context ctx, String provider) {
-    if (ctx == null) return "";
-    SharedPreferences sp = JarvisPrefs.get(ctx);
-    return CredentialVault.read3dKey(sp, provider);
   }
 
   private static String httpRequest(String method, String rawUrl, String jsonBody, String authHeader,

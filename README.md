@@ -1,9 +1,9 @@
-# Vishal Jarvis AI (Android) — v2.3.4
+# Vishal Jarvis AI (Android) — v2.4.0
 
 বাংলা-প্রথম Android AI অ্যাসিস্ট্যান্ট: Gemini টেক্সট চ্যাট, Gemini Live ভয়েস কল, 3D রোবট ক্যারেক্টার এবং ফোন কন্ট্রোল।
 
 > **সরাসরি ডাউনলোড লিংক (সবসময় সর্বশেষ APK):**
-> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.3.4.apk
+> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.4.0.apk
 
 ## APK ডাউনলোড
 
@@ -12,6 +12,11 @@
 3. এই ভার্সন থেকে প্রতিটি বিল্ড একই কী-তে সাইন হয়, তাই নতুন APK পুরনোটার **উপরেই আপডেট** হিসেবে বসবে; ডেটা মুছবে না।
    আগের অন্য-কী-তে সাইন করা কোনো ভার্সন থাকলে শুধু সেই একবারই আনইনস্টল করতে হবে।
 4. Actions → **Artifacts** (zip) পথটি এখনো আছে, কিন্তু দৈনন্দিন ব্যবহারে উপরের সরাসরি লিংকই সহজ।
+
+## v2.4.0-এ নতুন
+- **Home alignment fix:** menu / chat / gear একই baseline, একই 48px size; নিচে composer / camera / mic একই line-এ; drawer row গুলোও সমান grid-এ।
+- **Settings নতুন Claude-style:** পুরো screen জুড়ে Settings page, মাঝখানে title, grouped rounded card list (Connection, Voice and sound, Appearance, Memory, Permissions, Conversation & device, Jarvis Pro, Advanced, About) — row ট্যাপ করলে subpage-এ আগের সব control।
+- **3D Cloud Studio Keys ডিলিট:** ওই section, key field আর stored key সব সরানো হয়েছে; ফ্রি 3D studio/Sketchfab search আগের মতোই চলবে, কোনো key লাগবে না।
 
 ## v2.3.4-এ নতুন
 - **Chime fix:** Live চালু/hangup chime BeepMuter-এর mute-এ আটকে নীরব ছিল; এখন exempt, media stream-এ স্পষ্ট বাজবে।

@@ -2011,3 +2011,145 @@ html,body,#app{background:#191919}
   pointer-events:none;
 }
 .live-orb-camera-badge[hidden]{display:none}
+
+/* ---------- v2.4.0 chrome alignment grid + Claude-style Settings ---------- */
+/* One shared grid for every floating home control: same top baseline,
+   same 48px top targets, same 16px side margin, same bottom baseline.
+   Orb rendering/behaviour/colours untouched. */
+:root{
+  --chrome-side:16px;
+  --chrome-top:max(12px,calc(env(safe-area-inset-top) + 8px));
+  --chrome-bottom:max(16px,calc(env(safe-area-inset-bottom) + 12px));
+  --chrome-top-size:48px;
+  --chrome-bottom-size:60px;
+  --chrome-gap:12px;
+}
+.menu-trigger,.chat-toggle-trigger,.live-orb-gear{
+  top:var(--chrome-top) !important;
+  width:var(--chrome-top-size);height:var(--chrome-top-size);
+  display:grid;place-items:center;padding:0;
+}
+.menu-trigger{left:max(var(--chrome-side),env(safe-area-inset-left))}
+.live-orb-gear{right:max(var(--chrome-side),env(safe-area-inset-right))}
+.chat-toggle-trigger{
+  right:calc(max(var(--chrome-side),env(safe-area-inset-right)) + var(--chrome-top-size) + 8px) !important;
+}
+.menu-trigger svg,.chat-toggle-trigger svg,.live-orb-gear svg{width:22px;height:22px}
+.live-orb-btn{
+  bottom:var(--chrome-bottom) !important;
+  width:var(--chrome-bottom-size);height:var(--chrome-bottom-size);
+}
+.live-orb-close{left:max(var(--chrome-side),env(safe-area-inset-left))}
+.live-orb-mic{right:max(var(--chrome-side),env(safe-area-inset-right))}
+.live-orb-camera{
+  right:calc(max(var(--chrome-side),env(safe-area-inset-right)) + var(--chrome-bottom-size) + var(--chrome-gap)) !important;
+}
+.live-orb-flip{
+  right:calc(max(var(--chrome-side),env(safe-area-inset-right)) + (var(--chrome-bottom-size) * 2) + (var(--chrome-gap) * 2)) !important;
+  bottom:calc(var(--chrome-bottom) + 6px) !important;
+  width:48px;height:48px;
+}
+.composer-dock{
+  padding:0 calc(max(var(--chrome-side),env(safe-area-inset-right)) + (var(--chrome-bottom-size) * 2) + (var(--chrome-gap) * 2)) var(--chrome-bottom) max(var(--chrome-side),env(safe-area-inset-left)) !important;
+}
+.composer-bar{min-height:var(--chrome-bottom-size);align-items:center}
+.composer-icon-btn,.composer-send-btn{width:48px;height:48px;flex:none;display:grid;place-items:center}
+.live-orb-screen[data-live-state="idle"] .live-orb-status{
+  bottom:calc(var(--chrome-bottom) + var(--chrome-bottom-size) + 18px);
+}
+/* Drawer: same margins/targets, rows on one baseline each. */
+.nav-drawer{
+  width:min(84vw,324px);
+  padding:var(--chrome-top) var(--chrome-side) var(--chrome-bottom);
+  gap:14px;
+}
+.drawer-top{min-height:var(--chrome-top-size);padding:0}
+.drawer-ghost-menu,.drawer-close{width:var(--chrome-top-size);height:var(--chrome-top-size)}
+.drawer-glass-card{padding:16px;gap:14px;border-radius:20px}
+.drawer-group{gap:8px}
+.drawer-row-head{min-height:24px;padding:0 4px;gap:12px}
+.drawer-memory-btn,.drawer-settings-btn{
+  width:100%;min-height:52px;display:flex;align-items:center;gap:12px;
+  padding:0 14px;text-align:left;
+}
+.drawer-badge{margin-left:auto}
+
+/* Settings: full-screen page, Claude-style grouped rows. */
+#settings-panel.settings-page-dialog{
+  width:100%;max-width:none;height:100dvh;max-height:none;
+  margin:0;padding:0;border:0;border-radius:0;
+  background:#191919;color:#f5f2ec;
+  display:flex;flex-direction:column;
+}
+#settings-panel.settings-page-dialog:not([open]){display:none}
+#settings-panel::backdrop{background:#191919}
+.settings-header{
+  flex:none;display:grid;grid-template-columns:48px 1fr 48px;align-items:center;
+  padding:var(--chrome-top) var(--chrome-side) 8px;
+}
+.settings-title{margin:0;text-align:center;font-size:17px;font-weight:600;letter-spacing:.1px}
+.settings-header-btn{
+  width:48px;height:48px;padding:0;border:0;border-radius:50%;
+  background:transparent;color:#f5f2ec;display:grid;place-items:center;
+}
+.settings-header-btn:active{background:rgba(255,255,255,.1)}
+.settings-header-btn svg{width:22px;height:22px}
+.settings-scroll{
+  flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  padding:8px var(--chrome-side) calc(var(--chrome-bottom) + 8px);
+  display:flex;flex-direction:column;gap:14px;
+}
+.settings-scroll[hidden]{display:none}
+.settings-account-card{
+  display:flex;align-items:center;gap:14px;
+  background:#242424;border-radius:18px;padding:16px;
+}
+.settings-avatar{
+  flex:none;width:44px;height:44px;border-radius:50%;
+  border:2px dotted rgba(245,242,236,.75);
+  background:radial-gradient(circle,rgba(217,164,65,.85) 0 3px,transparent 4px);
+}
+.settings-account-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.settings-account-text strong{font-size:16px;font-weight:600}
+.settings-account-text small{color:rgba(245,242,236,.6);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.settings-free-pill{
+  margin-left:auto;flex:none;padding:5px 12px;border-radius:999px;
+  background:rgba(255,255,255,.1);font-size:12.5px;font-weight:600;
+}
+.settings-pro-card{background:#242424;border-radius:18px;padding:18px 16px}
+.settings-pro-card strong{font-size:17px;font-weight:600}
+.settings-pro-card p{margin:8px 0 14px;color:rgba(245,242,236,.65);font-size:14px;line-height:1.45}
+.settings-pro-btn{
+  width:100%;min-height:48px;border:0;border-radius:14px;
+  background:#f5f2ec;color:#191919;font-size:15px;font-weight:600;
+}
+.settings-group{background:#242424;border-radius:18px;overflow:hidden;display:flex;flex-direction:column}
+.settings-row{
+  position:relative;width:100%;min-height:56px;padding:0 16px;
+  display:flex;align-items:center;gap:14px;
+  background:transparent;border:0;color:#f5f2ec;text-align:left;font-size:15.5px;
+}
+.settings-row:active{background:rgba(255,255,255,.07)}
+.settings-row + .settings-row::before{
+  content:"";position:absolute;top:0;left:52px;right:0;height:1px;background:rgba(255,255,255,.08);
+}
+.settings-row-icon{flex:none;width:22px;height:22px;display:grid;place-items:center;color:rgba(245,242,236,.9)}
+.settings-row-icon svg{width:21px;height:21px}
+.settings-row-label{flex:1}
+.settings-row-hint{color:rgba(245,242,236,.5);font-size:13px}
+.settings-row-chevron{color:rgba(245,242,236,.45);font-size:20px;line-height:1}
+.settings-subpage label{display:flex;flex-direction:column;gap:8px;font-size:14px;font-weight:550}
+.settings-subpage input[type="text"],.settings-subpage input[type="password"],
+.settings-subpage input[type="search"],.settings-subpage select{
+  min-height:52px;border-radius:14px;padding:0 14px;
+  background:#242424;border:1px solid rgba(255,255,255,.09);color:#f5f2ec;font-size:15px;
+}
+.settings-subpage .button-row{display:flex;gap:10px;flex-wrap:wrap}
+.settings-subpage .button-row button{
+  flex:1;min-height:52px;border-radius:14px;border:1px solid rgba(255,255,255,.1);
+  background:#242424;color:#f5f2ec;font-size:14.5px;font-weight:600;padding:0 14px;
+}
+.settings-subpage .button-row button.primary{background:#f5f2ec;color:#191919;border-color:transparent}
+.settings-subpage .button-row button.danger{color:#ff8f8f}
+.settings-subpage .check{flex-direction:row;align-items:center;gap:12px;min-height:52px}
+.settings-subpage .muted{color:rgba(245,242,236,.6);font-size:13.5px;line-height:1.5}

@@ -13,7 +13,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * Encrypted credential storage. The primary slot holds only the main
- * Gemini API key; Hugging Face / 3D-service keys are separate features
+ * Gemini API key; the Gemini key is the only stored credential
  * and are kept as-is. Secondary AI-provider tokens from older builds
  * are only ever cleared (see {@link #clearObsoleteProviderTokens}).
  * The existing Keystore alias and preference format are shared by the
@@ -54,60 +54,20 @@ final class CredentialVault {
       && (prefs.contains("ghTokenCipher") || prefs.contains("ghTokenIv")
         || prefs.contains("orTokenCipher") || prefs.contains("orTokenIv"));
   }
-  /** Deletes secondary AI-provider tokens; never touches the Gemini/HF/3D keys. */
+  /** Deletes secondary AI-provider tokens; never touches the Gemini key. */
   static void clearObsoleteProviderTokens(SharedPreferences.Editor editor) {
     if (editor == null) return;
     editor.remove("ghTokenCipher").remove("ghTokenIv")
       .remove("orTokenCipher").remove("orTokenIv");
   }
-  static void writeHfToken(SharedPreferences.Editor editor, String value) throws Exception {
-    if (value == null || value.trim().isEmpty()) {
-      editor.remove("hfTokenCipher").remove("hfTokenIv");
-      return;
-    }
-    writeNamed(editor, "hfTokenCipher", "hfTokenIv", value.trim());
-  }
-  static String readHfToken(SharedPreferences prefs) {
-    try { return readNamed(prefs, "hfTokenCipher", "hfTokenIv"); } catch (Exception e) { return ""; }
-  }
-  static boolean hasHfToken(SharedPreferences prefs) {
-    return prefs != null && prefs.contains("hfTokenCipher") && prefs.contains("hfTokenIv");
-  }
-  static void write3dKey(SharedPreferences.Editor editor, String provider, String value) throws Exception {
-    String p = sanitizeKeyName(provider);
-    if (p.isEmpty()) return;
-    String ck = "k3d_" + p + "_c";
-    String ik = "k3d_" + p + "_iv";
-    if (value == null || value.trim().isEmpty()) {
-      editor.remove(ck).remove(ik);
-      return;
-    }
-    writeNamed(editor, ck, ik, value.trim());
-  }
-  static String read3dKey(SharedPreferences prefs, String provider) {
-    String p = sanitizeKeyName(provider);
-    if (p.isEmpty()) return "";
-    try { return readNamed(prefs, "k3d_" + p + "_c", "k3d_" + p + "_iv"); } catch (Exception e) { return ""; }
-  }
-  static boolean has3dKey(SharedPreferences prefs, String provider) {
-    String p = sanitizeKeyName(provider);
-    if (p.isEmpty() || prefs == null) return false;
-    return prefs.contains("k3d_" + p + "_c") && prefs.contains("k3d_" + p + "_iv");
-  }
+  // v2.4.0: 3D cloud keys removed; stored values are wiped on upgrade.
   static void clearAll3dKeys(SharedPreferences.Editor editor) {
+    if (editor == null) return;
+    editor.remove("hfTokenCipher").remove("hfTokenIv");
     String[] providers = new String[] { "sketchfab", "meshy", "tripo", "rodin", "studio3d", "cesium" };
     for (String p : providers) {
       editor.remove("k3d_" + p + "_c").remove("k3d_" + p + "_iv");
     }
-  }
-  private static String sanitizeKeyName(String provider) {
-    if (provider == null) return "";
-    String clean = provider.trim().toLowerCase(java.util.Locale.ROOT);
-    if (clean.equals("sketchfab") || clean.equals("meshy") || clean.equals("tripo")
-        || clean.equals("rodin") || clean.equals("studio3d") || clean.equals("cesium")) {
-      return clean;
-    }
-    return "";
   }
   private static void writeNamed(SharedPreferences.Editor editor, String cipherKey, String ivKey, String value) throws Exception {
     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");

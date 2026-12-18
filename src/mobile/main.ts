@@ -56,9 +56,7 @@ interface AppState {
     secureActions?: boolean; notificationAccess?: boolean; calendar?: boolean; homeCity?: string;
     fallbackModel?: string; reminders?: number; notes?: number; vaultCount?: number; imageAttached?: boolean;
     fileAttached?: { name: string; mime: string; sizeBytes?: number; sizeLabel: string; isPdf?: boolean } | null;
-    hasHfToken?: boolean; hasSketchfabToken?: boolean;
-    hasMeshyKey?: boolean; hasTripoKey?: boolean; hasRodinKey?: boolean;
-    hasStudio3dKey?: boolean; hasCesiumKey?: boolean; maxRefreshHz?: number;
+    maxRefreshHz?: number;
     mem0ProfileCount?: number; geminiModels?: string[]; activeModelLabel?: string;
   };
 }
@@ -78,7 +76,6 @@ interface Bridge {
   saveMcpServer?(json: string): string; deleteMcpServer?(idOrName: string): void;
   discoverMcpTools?(idOrName: string): void; callMcpTool?(json: string): void;
   connectGitHubMcpPreset?(token: string): string;
-  saveCloud3dSettings?(json: string): string; clearCloud3dKeys?(): void;
   querySemanticMemory?(query: string): string; fetchReal3dAsset?(prompt: string, engine: string): void;
   studio3dBridgeCall?(reqId: string, action: string, payloadJson: string): void;
   launchNativeArSceneViewer?(glbUrl: string, title: string): void;
@@ -224,6 +221,26 @@ const SEND_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const STOP_ICON = `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>`;
 const CHAT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
 const CHEVRON_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+
+
+const SETTINGS_ROW_ICONS: Record<string, string> = {
+  connection: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+  voice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M8 6v12M16 6v12M4 9v6M20 9v6"/></svg>',
+  appearance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg>',
+  memory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/></svg>',
+  permissions: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/></svg>',
+  conversation: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  pro: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg>',
+  advanced: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>',
+  about: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5"/><circle cx="12" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg>',
+};
+const settingsRow = (page: string, label: string, hintId = '') => `
+  <button type="button" class="settings-row" data-settings-page="${page}">
+    <span class="settings-row-icon" aria-hidden="true">${SETTINGS_ROW_ICONS[page]}</span>
+    <span class="settings-row-label">${label}</span>
+    ${hintId ? `<span class="settings-row-hint" id="${hintId}"></span>` : ''}
+    <span class="settings-row-chevron" aria-hidden="true">›</span>
+  </button>`;
 
 const app = document.querySelector('#app')!;
 app.innerHTML = `
@@ -397,24 +414,43 @@ app.innerHTML = `
     </div>
   </aside>
 
-  <dialog id="settings-panel" aria-label="Settings">
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <form method="dialog" class="dialog-heading"><h2>Settings</h2><button aria-label="Close settings" value="close">${ICONS.close}</button></form>
-    <details open>
-      <summary>Voice &amp; Sound <span id="volume-badge" class="pill">165%</span></summary>
-      <div class="volume-head">
-        <span>Speaking volume</span>
-        <span id="volume-status" class="muted">Loud &amp; clear</span>
+  <dialog id="settings-panel" class="settings-page-dialog" aria-label="Settings">
+    <header class="settings-header">
+      <button type="button" id="settings-back" class="settings-header-btn" aria-label="Back">${MENU_ICON}</button>
+      <h2 id="settings-title" class="settings-title">Settings</h2>
+      <button type="button" id="settings-info" class="settings-header-btn" aria-label="About Jarvis">${SETTINGS_ROW_ICONS.about}</button>
+    </header>
+
+    <div id="settings-list-view" class="settings-scroll">
+      <div class="settings-account-card">
+        <span class="settings-avatar" aria-hidden="true"></span>
+        <span class="settings-account-text">
+          <strong>Jarvis Voice</strong>
+          <small id="settings-account-sub">Gemini</small>
+        </span>
+        <span id="settings-version-pill" class="settings-free-pill">v2.4.0</span>
       </div>
-      <div class="volume-row">
-        <button type="button" id="volume-down" class="volume-step" aria-label="Decrease voice volume">−</button>
-        <input id="voice-volume" class="volume-slider" type="range" min="0" max="250" step="5" value="140" aria-label="Voice volume">
-        <button type="button" id="volume-up" class="volume-step" aria-label="Increase voice volume">+</button>
+      <div class="settings-pro-card">
+        <strong>Want more Jarvis?</strong>
+        <p>Autopilot, Proactive Brain, Super-Memory Vault and daily briefing.</p>
+        <button type="button" id="settings-pro-open" class="settings-pro-btn">Jarvis Pro</button>
       </div>
-      <p class="muted">Adjust how loudly Jarvis speaks (up to 250% boost with clean sound limiter).</p>
-    </details>
-    <details open>
-      <summary>Connection · Gemini API Key</summary>
+      <nav class="settings-group" aria-label="Settings groups">
+        ${settingsRow('connection', 'Connection', 'settings-connection-hint')}
+        ${settingsRow('voice', 'Voice and sound', 'settings-voice-hint')}
+        ${settingsRow('appearance', 'Appearance')}
+        ${settingsRow('memory', 'Memory', 'settings-memory-hint')}
+      </nav>
+      <nav class="settings-group" aria-label="More settings">
+        ${settingsRow('permissions', 'Permissions')}
+        ${settingsRow('conversation', 'Conversation &amp; device')}
+        ${settingsRow('pro', 'Jarvis Pro')}
+        ${settingsRow('advanced', 'Advanced')}
+        ${settingsRow('about', 'About')}
+      </nav>
+    </div>
+
+    <section class="settings-subpage settings-scroll" data-settings-subpage="connection" hidden>
       <p class="muted">Jarvis শুধু আপনার নিজের <strong>Gemini API key</strong> দিয়ে চলে (Google AI Studio থেকে ফ্রি)। Key আপনার ফোনেই হার্ডওয়্যার-এনক্রিপ্টেড থাকে।</p>
       <label>Gemini API Key<input id="key" type="password" autocomplete="off" placeholder="AIza… / AQ.… (leave blank to keep saved)"></label>
       <p id="key-state" class="muted"></p>
@@ -427,55 +463,55 @@ app.innerHTML = `
       </div>
       <label>Gemini model (auto-detected)<input id="model" autocomplete="off" placeholder="Leave blank to auto-detect from your Gemini key"></label>
       <label>Live voice model (Gemini Live)<input id="live-model" autocomplete="off" placeholder="gemini-3.1-flash-live-preview"></label>
+      <div class="button-row"><button id="save" class="primary">Save settings</button><button id="check-connection">Check key &amp; model</button></div>
+      <p id="settings-status" class="muted" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="settings-subpage settings-scroll" data-settings-subpage="voice" hidden>
+      <div class="volume-head">
+        <span>Speaking volume</span>
+        <span><span id="volume-badge" class="pill">165%</span> <span id="volume-status" class="muted">Loud &amp; clear</span></span>
+      </div>
+      <div class="volume-row">
+        <button type="button" id="volume-down" class="volume-step" aria-label="Decrease voice volume">−</button>
+        <input id="voice-volume" class="volume-slider" type="range" min="0" max="250" step="5" value="140" aria-label="Voice volume">
+        <button type="button" id="volume-up" class="volume-step" aria-label="Increase voice volume">+</button>
+      </div>
+      <p class="muted">Adjust how loudly Jarvis speaks (up to 250% boost with clean sound limiter).</p>
       <label>Language<select id="language">
         <option value="bn-IN">বাংলা (পশ্চিমবঙ্গ) · Default</option>
         <option value="hi-IN">Hindi / Hinglish</option>
         <option value="en-IN">English (India)</option>
         <option value="en-US">English</option>
       </select></label>
+      <label class="check"><input id="spoken" type="checkbox"> Read replies aloud with Android voice</label>
+      <div class="button-row"><button id="save-voice" class="primary">Save settings</button></div>
+    </section>
+
+    <section class="settings-subpage settings-scroll" data-settings-subpage="appearance" hidden>
+      <label>Theme<select id="theme"><option value="dark">Dark (Liquid Glass)</option><option value="light">Warm Leather Glass</option><option value="system">System</option></select></label>
+      <label>Text size<select id="text-size"><option value="85">Small</option><option value="100">Default</option><option value="115">Large</option><option value="130">Extra large</option><option value="140">Largest</option></select></label>
       <label>Graphics<select id="quality">
         <option value="low">Smooth · battery saver</option>
         <option value="balanced">Balanced</option>
         <option value="high">Ultra smooth</option>
       </select></label>
-      <label class="check"><input id="spoken" type="checkbox"> Read replies aloud with Android voice</label>
-      <div class="button-row"><button id="save" class="primary">Save settings</button><button id="check-connection">Check key &amp; model</button></div>
-      <p id="settings-status" class="muted" role="status" aria-live="polite"></p>
-    </details>
+      <div class="button-row"><button id="save-appearance" class="primary">Save settings</button></div>
+    </section>
 
-    <details>
-      <summary>3D Cloud Studio Keys <span id="cloud3d-pill" class="pill">Optional</span></summary>
-      <p class="muted">Optional keys for cloud AI-to-3D generation. Sketchfab Search, PubChem 3D &amp; Showrooms work free without keys. Tokens stay hardware-encrypted on-device.</p>
-      <label>Hugging Face Token (optional · TRELLIS / Hunyuan3D-2)<input id="hf-token-input" type="password" autocomplete="off" placeholder="hf_… (optional for cloud AI-to-3D)"></label>
-      <label>Sketchfab API Token (optional · direct .GLB download; Search is Free)<input id="sketchfab-token-input" type="password" autocomplete="off" placeholder="Sketchfab token (optional)"></label>
-      <label>Meshy AI Key (optional · 4K PBR Text-to-3D)<input id="meshy-key-input" type="password" autocomplete="off" placeholder="msy_… (optional)"></label>
-      <label>Tripo3D Key (optional · Fast Mobile .GLB)<input id="tripo-key-input" type="password" autocomplete="off" placeholder="tsk_… (optional)"></label>
-      <label>Rodin / Hyper3D Key (optional)<input id="rodin-key-input" type="password" autocomplete="off" placeholder="Hyper3D Rodin key (optional)"></label>
-      <label>3D AI Studio Key (optional · Hunyuan / Trellis Hub)<input id="studio3d-key-input" type="password" autocomplete="off" placeholder="3D AI Studio key (optional)"></label>
-      <label>Cesium / Google 3D Tiles Key (optional)<input id="cesium-key-input" type="password" autocomplete="off" placeholder="Optional for Photorealistic 3D Earth Tiles"></label>
-      <div class="button-row">
-        <button type="button" id="cloud3d-save" class="primary">Save 3D Keys</button>
-        <button type="button" id="cloud3d-clear" class="danger">Clear</button>
-      </div>
-      <p id="cloud3d-status" class="muted" role="status" aria-live="polite"></p>
-    </details>
-
-    <details>
-      <summary>Memory <span id="memory-count" class="pill">0</span></summary>
-      <p class="muted">Stored privately on this device.</p>
+    <section class="settings-subpage settings-scroll" data-settings-subpage="memory" hidden>
+      <p class="muted">Stored privately on this device. <span id="memory-count" class="pill">0</span></p>
       <div class="memory-add"><input id="memory-input" maxlength="240" placeholder="e.g. I prefer replies in Bengali"><button id="memory-add">Remember</button></div>
       <ul id="memory-list" class="memory-list"></ul>
       <button id="memory-clear" class="danger">Forget everything</button>
-    </details>
+    </section>
 
-    <details>
-      <summary>Permissions</summary>
+    <section class="settings-subpage settings-scroll" data-settings-subpage="permissions" hidden>
       <p class="muted">Grant permissions for calling, messaging, Play Store installs, and floating voice controls.</p>
       <ul id="permission-list" class="permission-list"></ul>
-    </details>
+    </section>
 
-    <details>
-      <summary>Conversation &amp; device</summary>
+    <section class="settings-subpage settings-scroll" data-settings-subpage="conversation" hidden>
       <div class="button-row">
         <button id="search-toggle" aria-expanded="false">Search history</button>
         <button id="export-history">Copy</button>
@@ -489,24 +525,30 @@ app.innerHTML = `
       <div id="search-results" class="search-results" hidden></div>
       <div class="button-row"><button id="clear-history" class="danger">Clear history</button><button id="remove-key" class="danger">Remove API key</button></div>
       <div class="button-row"><button id="android-settings">Android app settings</button><button id="floating-settings">Floating voice controls</button></div>
-    </details>
+    </section>
 
-    <details>
-      <summary>Jarvis Pro</summary>
+    <section class="settings-subpage settings-scroll" data-settings-subpage="pro" hidden>
       <p class="muted">Autopilot, Interactive Canvas, Proactive Brain, Super-Memory Vault, Busy Mode, reminders, notes, weather &amp; daily briefing.</p>
       <label class="check"><input id="proactive-toggle" type="checkbox" checked> Proactive Brain (smart battery, audio &amp; urgent alerts)</label>
       <p class="muted" id="pro-status"></p>
       <div class="button-row"><button id="pro-settings" class="primary">Open Jarvis Pro settings</button></div>
-    </details>
+    </section>
 
-    <details>
-      <summary>Advanced</summary>
-      <label>Theme<select id="theme"><option value="dark">Dark (Liquid Glass)</option><option value="light">Warm Leather Glass</option><option value="system">System</option></select></label>
-      <label>Text size<select id="text-size"><option value="85">Small</option><option value="100">Default</option><option value="115">Large</option><option value="130">Extra large</option><option value="140">Largest</option></select></label>
+    <section class="settings-subpage settings-scroll" data-settings-subpage="advanced" hidden>
       <label class="check"><input id="reduce-motion" type="checkbox"> Reduce motion and animation</label>
       <p class="muted" id="diagnostics"></p>
-      <p class="muted" id="about"></p>
-    </details>
+    </section>
+
+    <section class="settings-subpage settings-scroll" data-settings-subpage="about" hidden>
+      <div class="settings-account-card">
+        <span class="settings-avatar" aria-hidden="true"></span>
+        <span class="settings-account-text">
+          <strong>Jarvis Voice</strong>
+          <small id="about">Vishal Jarvis for Android</small>
+        </span>
+      </div>
+      <p class="muted" id="about-display"></p>
+    </section>
   </dialog>
 
   <dialog id="memory-dialog" aria-label="Memory & Knowledge Vault">
@@ -1209,20 +1251,11 @@ function refreshSettings() {
   el<HTMLInputElement>('spoken').checked = state.spokenReplies === true;
   el<HTMLInputElement>('proactive-toggle').checked = state.pro?.proactiveMode !== false;
   el<HTMLSelectElement>('text-size').value = String(state.textScale || 100);
-  const cloud3dReady = [
-    state.pro?.hasHfToken ? 'HF 3D ✓' : '',
-    state.pro?.hasSketchfabToken ? 'Sketchfab ✓' : '',
-    state.pro?.hasMeshyKey ? 'Meshy ✓' : '',
-    state.pro?.hasTripoKey ? 'Tripo3D ✓' : '',
-    state.pro?.hasRodinKey ? 'Rodin ✓' : '',
-    state.pro?.hasStudio3dKey ? '3D AI Studio ✓' : '',
-    state.pro?.hasCesiumKey ? 'Cesium 3D ✓' : ''
-  ].filter(Boolean).join(' · ');
-  const hzNote = state.pro?.maxRefreshHz ? ` · Display ${state.pro.maxRefreshHz}Hz` : '';
-  el('cloud3d-pill').textContent = cloud3dReady ? 'Active ✓' : 'Optional';
-  el('cloud3d-status').textContent = cloud3dReady
-    ? `3D Cloud Keys active: ${cloud3dReady}${hzNote}`
-    : `Optional 3D Studio API keys (Sketchfab Search, PubChem 3D & Showrooms work free without keys!)${hzNote}`;
+  const hzNote = state.pro?.maxRefreshHz ? `Display ${state.pro.maxRefreshHz}Hz` : '';
+  el('settings-connection-hint').textContent = hasGeminiKey() ? 'Connected' : 'Key needed';
+  el('settings-account-sub').textContent = normalizeGeminiModel(state.model);
+  el('settings-version-pill').textContent = state.version ? `v${state.version}` : '';
+  el('about-display').textContent = hzNote;
   el('about').textContent = `Vishal Jarvis for Android ${state.version || ''} · com.myraa.mobile`.trim();
   syncModelFromState();
   stagedImageFlag = state.pro?.imageAttached === true;
@@ -1249,6 +1282,26 @@ function settingsProgress(active: boolean, message: string) {
   for (const control of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('#settings-panel input:not(#voice-volume),#settings-panel select,#save,#check-connection')) control.disabled = active;
 }
 
+
+const SETTINGS_PAGE_TITLES: Record<string, string> = {
+  connection: 'Connection', voice: 'Voice and sound', appearance: 'Appearance',
+  memory: 'Memory', permissions: 'Permissions', conversation: 'Conversation & device',
+  pro: 'Jarvis Pro', advanced: 'Advanced', about: 'About',
+};
+let settingsSubpage: string | null = null;
+function showSettingsPage(page: string | null) {
+  settingsSubpage = page;
+  el('settings-list-view').hidden = page !== null;
+  for (const section of document.querySelectorAll<HTMLElement>('[data-settings-subpage]')) {
+    section.hidden = section.dataset.settingsSubpage !== page;
+  }
+  el('settings-title').textContent = page ? (SETTINGS_PAGE_TITLES[page] || 'Settings') : 'Settings';
+  el('settings-back').innerHTML = page
+    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 5 8 12 15 19"/></svg>'
+    : MENU_ICON;
+  el('settings-back').setAttribute('aria-label', page ? 'Back to Settings' : 'Close settings');
+}
+
 function openSettings() {
   setDrawerOpen(false);
   stopVoice();
@@ -1256,6 +1309,7 @@ function openSettings() {
   let audioDiag = lastAudioDiag;
   try { if (!audioDiag && bridge?.audioDiagnostics) audioDiag = JSON.parse(bridge.audioDiagnostics() || '{}'); } catch { /* keep last */ }
   el('diagnostics').textContent = JSON.stringify({ audio: audioDiag || {} });
+  showSettingsPage(null);
   el<HTMLDialogElement>('settings-panel').showModal();
 }
 
@@ -1898,15 +1952,6 @@ window.MyraaEvents = event => {
     if (event.message) el('mcp-status').textContent = String(event.message);
     return;
   }
-  if (event.type === 'cloud3d') {
-    if (event.state) state = event.state;
-    refreshSettings();
-    if (event.message) {
-      el('cloud3d-status').textContent = String(event.message);
-      toast(String(event.message), 2800);
-    }
-    return;
-  }
   if (event.type === 'model-active') {
     const model = normalizeGeminiModel(String(event.model || liveModelInfo.model || ''));
     const label = String(event.label || shortModelLabel(model));
@@ -2421,6 +2466,15 @@ el<HTMLTextAreaElement>('chat-input').addEventListener('keydown', event => {
 el('drawer-close').onclick = () => setDrawerOpen(false);
 el('drawer-backdrop').onclick = () => setDrawerOpen(false);
 el('settings').onclick = openSettings;
+for (const row of document.querySelectorAll<HTMLElement>('[data-settings-page]')) {
+  row.onclick = () => showSettingsPage(row.dataset.settingsPage || null);
+}
+el('settings-back').onclick = () => {
+  if (settingsSubpage) showSettingsPage(null);
+  else el<HTMLDialogElement>('settings-panel').close();
+};
+el('settings-info').onclick = () => showSettingsPage('about');
+el('settings-pro-open').onclick = () => showSettingsPage('pro');
 el('memory-button').onclick = openMemory;
 el('studio-button').onclick = openStudio;
 el('wifi-button').onclick = openWifiVault;
@@ -2524,34 +2578,6 @@ el('mcp-preset-blender').onclick = () => {
   el<HTMLInputElement>('mcp-name').value = 'Blender MCP Bridge';
   el<HTMLInputElement>('mcp-url').value = 'https://your-blender-mcp-tunnel.example.com/mcp';
   el('mcp-status').textContent = 'Blender MCP preset filled — replace with your HTTPS tunnel URL and tap Save.';
-};
-el('cloud3d-save').onclick = () => {
-  if (!bridge?.saveCloud3dSettings) { el('cloud3d-status').textContent = '3D Cloud Studio keys run inside the Android app.'; return; }
-  const payload = {
-    hfToken: sanitizeKeyInput(el<HTMLInputElement>('hf-token-input').value),
-    sketchfabToken: el<HTMLInputElement>('sketchfab-token-input').value.trim(),
-    meshyKey: el<HTMLInputElement>('meshy-key-input').value.trim(),
-    tripoKey: el<HTMLInputElement>('tripo-key-input').value.trim(),
-    rodinKey: el<HTMLInputElement>('rodin-key-input').value.trim(),
-    studio3dKey: el<HTMLInputElement>('studio3d-key-input').value.trim(),
-    cesiumKey: el<HTMLInputElement>('cesium-key-input').value.trim(),
-  };
-  try {
-    const res = JSON.parse(bridge.saveCloud3dSettings(JSON.stringify(payload)) || '{}');
-    if (res.message) el('cloud3d-status').textContent = String(res.message);
-    if (res.ok) {
-      ['hf-token-input', 'sketchfab-token-input', 'meshy-key-input', 'tripo-key-input', 'rodin-key-input', 'studio3d-key-input', 'cesium-key-input']
-        .forEach(id => { el<HTMLInputElement>(id).value = ''; });
-      vibe([10, 28, 10]);
-    }
-  } catch {
-    el('cloud3d-status').textContent = 'Could not save 3D Cloud Studio keys.';
-  }
-};
-el('cloud3d-clear').onclick = () => {
-  bridge?.clearCloud3dKeys?.();
-  ['hf-token-input', 'sketchfab-token-input', 'meshy-key-input', 'tripo-key-input', 'rodin-key-input', 'studio3d-key-input', 'cesium-key-input']
-    .forEach(id => { el<HTMLInputElement>(id).value = ''; });
 };
 function runSemanticSearch() {
   const q = el<HTMLInputElement>('semantic-search-input').value.trim();
@@ -2680,10 +2706,9 @@ el<HTMLInputElement>('key').addEventListener('input', () => {
     : 'এটা Gemini API key মনে হচ্ছে না — Google AI Studio-র Gemini key (AIza… / AQ.…) দিন। / That does not look like a Gemini API key.';
 });
 
-el('save').onclick = () => {
+const saveSettingsFromForm = () => {
   if (!bridge) { toast('Save settings in the installed Android app.'); return; }
   const typedKey = sanitizeKeyInput(el<HTMLInputElement>('key').value);
-  const typedHfKey = sanitizeKeyInput((document.getElementById('hf-token-input') as HTMLInputElement | null)?.value || '');
   let chosenModel = el<HTMLInputElement>('model').value.trim();
   if (chosenModel && !isGeminiModel(chosenModel)) {
     chosenModel = '';
@@ -2692,7 +2717,6 @@ el('save').onclick = () => {
   settingsProgress(true, typedKey ? 'Verifying Gemini API key…' : 'Saving settings…');
   bridge.configure(JSON.stringify({
     key: typedKey,
-    hfToken: typedHfKey,
     liveModel: el<HTMLInputElement>('live-model').value.trim(),
     model: chosenModel,
     quality: el<HTMLSelectElement>('quality').value,
@@ -2700,6 +2724,9 @@ el('save').onclick = () => {
     spokenReplies: el<HTMLInputElement>('spoken').checked,
   }));
 };
+el('save').onclick = saveSettingsFromForm;
+el('save-voice').onclick = saveSettingsFromForm;
+el('save-appearance').onclick = saveSettingsFromForm;
 
 el('check-connection').onclick = () => {
   if (!bridge) { toast('Check the connection in the installed Android app.'); return; }
@@ -2941,7 +2968,7 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
   },
   onStudio3dBridge: (reqId, action, payload) => {
     if (bridge?.studio3dBridgeCall) bridge.studio3dBridgeCall(reqId, action, JSON.stringify(payload || {}));
-    else canvasHud?.deliver3dBridgeResult(reqId, { ok: false, message: '3D Cloud Bridge runs inside the Android app.' });
+    else canvasHud?.deliver3dBridgeResult(reqId, { ok: false, message: '3D bridge runs inside the Android app.' });
   },
   onProjectsChanged: () => renderStudioVault(),
   onOpenChange: open => {

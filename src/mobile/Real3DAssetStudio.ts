@@ -196,12 +196,6 @@ export const REAL_3D_PBR_GLB_STUDIO_HTML = `<!DOCTYPE html>
         <div class="row">
           <select class="input" id="ai3d-engine" aria-label="3D Engine Provider">
             <option value="sketchfab">Sketchfab Live Search (100% Free)</option>
-            <option value="meshy">Meshy AI (4K PBR .GLB)</option>
-            <option value="tripo">Tripo3D (Fast Mobile .GLB)</option>
-            <option value="rodin">Rodin / Hyper3D (Hyper-Realistic)</option>
-            <option value="studio3d">3D AI Studio (Hunyuan / Trellis)</option>
-            <option value="hunyuan3d">Hugging Face Hunyuan3D-2</option>
-            <option value="trellis">Microsoft TRELLIS</option>
           </select>
           <button class="btn-mini" id="ai3d-native-ar" type="button">🥽 Native ARCore</button>
         </div>
@@ -1425,7 +1419,7 @@ export const REAL_3D_PBR_GLB_STUDIO_HTML = `<!DOCTYPE html>
         setStatus('⏳ Querying ' + engine.toUpperCase() + ' for “' + prompt + '”…');
         const res = await callAndroid3d(engine === 'sketchfab' ? 'sketchfab_search' : 'generate_3d', { query: prompt, prompt: prompt, engine: engine });
         if (res && Array.isArray(res.items) && res.items.length) renderSketchfabCards(res.items);
-        if (res && res.glbUrl && (res.mode === 'meshy_generated' || res.mode === 'tripo_generated' || res.mode === 'rodin_generated' || res.mode === 'studio3d_generated')) {
+        if (res && res.glbUrl && (res.mode === 'khronos_catalog' || res.mode === 'articulated_showcase')) {
           loadGlbUrl(res.glbUrl, prompt);
         }
         if (res && res.message) setStatus(res.message);
