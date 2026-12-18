@@ -36,6 +36,14 @@ import {
   assert.equal(connecting.status, 'Connecting');
   assert.ok(connecting.alpha < 1, 'connecting ring is faint');
 
+  // Home idle is the same large amber sphere as listening (one stage).
+  const idle = liveOrbTarget('idle', 400, 800);
+  assert.equal(idle.status, 'Say something...');
+  assert.equal(idle.ring, 0);
+  assert.equal(idle.warm, 1);
+  assert.equal(idle.radius, listening.radius);
+  assert.equal(idle.centerY, listening.centerY);
+
   assert.equal(liveOrbTarget('reconnecting', 400, 800).status, 'Reconnecting...');
   assert.equal(liveOrbTarget('error', 400, 800).ring, 1);
 }

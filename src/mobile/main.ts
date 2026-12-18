@@ -2,7 +2,6 @@ import './mobile.css';
 import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction } from './actions';
-import { LiveCloudOrb } from './LiveCloudOrb';
 import { LiveOrbScreen, type LiveOrbState } from './LiveOrb';
 import { ICONS, type StageActivityState } from './visualizer';
 import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
@@ -102,7 +101,6 @@ const bridge = window.MyraaNative;
 const fallbackState: AppState = { history: [], model: 'gemini-2.5-flash', quality: 'low', language: 'bn-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
 let state: AppState = bridge ? JSON.parse(bridge.getState()) : fallbackState;
 
-let orb: LiveCloudOrb | null = null;
 let liveOrb: LiveOrbScreen | null = null;
 let liveMuted = false;
 let liveThinkingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -183,6 +181,7 @@ function cancelMobileActions() {
 
 function stopVoice() {
   clearTimeout(liveThinkingTimer);
+  document.documentElement.dataset.liveActive = 'false';
   if (liveOrb && document.getElementById('live-orb-screen')?.dataset.liveState !== 'error') liveOrb.hide();
   liveMuted = false;
   liveOrb?.setMuted(false);
@@ -211,62 +210,8 @@ const STOP_ICON = `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6
 const CHAT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
 const CHEVRON_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 
-const GLASS_WAVE_SVG = `
-  <div class="glass-wave-bg" aria-hidden="true">
-    <svg class="glass-wave-svg" viewBox="0 0 420 900" preserveAspectRatio="xMidYMid slice">
-      <defs>
-        <linearGradient id="gw-d1" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#7eb3ff" stop-opacity="0.16"/>
-          <stop offset="50%" stop-color="#1b263d" stop-opacity="0.24"/>
-          <stop offset="100%" stop-color="#ffffff" stop-opacity="0.06"/>
-        </linearGradient>
-        <linearGradient id="gw-d2" x1="100%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.11"/>
-          <stop offset="48%" stop-color="#283854" stop-opacity="0.22"/>
-          <stop offset="100%" stop-color="#05070c" stop-opacity="0.04"/>
-        </linearGradient>
-        <linearGradient id="gw-l1" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#fffbf6" stop-opacity="0.86"/>
-          <stop offset="52%" stop-color="#d4c0ac" stop-opacity="0.52"/>
-          <stop offset="100%" stop-color="#b99e85" stop-opacity="0.34"/>
-        </linearGradient>
-        <linearGradient id="gw-l2" x1="100%" y1="10%" x2="0%" y2="95%">
-          <stop offset="0%" stop-color="#a88c72" stop-opacity="0.34"/>
-          <stop offset="48%" stop-color="#f7efe6" stop-opacity="0.72"/>
-          <stop offset="100%" stop-color="#cbb49d" stop-opacity="0.46"/>
-        </linearGradient>
-      </defs>
-      <g class="gw-dark">
-        <path d="M-70,120 C85,30 230,220 490,95 L490,340 C260,445 100,255 -70,350 Z" fill="url(#gw-d1)"/>
-        <path d="M-60,435 C120,315 265,555 480,415 L480,680 C280,795 115,575 -60,670 Z" fill="url(#gw-d2)"/>
-        <ellipse cx="325" cy="185" rx="190" ry="118" transform="rotate(-24 325 185)" fill="url(#gw-d2)"/>
-        <ellipse cx="95" cy="740" rx="220" ry="135" transform="rotate(18 95 740)" fill="url(#gw-d1)"/>
-      </g>
-      <g class="gw-light">
-        <path d="M-70,110 C90,18 240,215 490,92 L490,350 C255,465 95,260 -70,360 Z" fill="url(#gw-l1)"/>
-        <path d="M-60,445 C125,315 265,555 480,410 L480,685 C280,805 110,575 -60,675 Z" fill="url(#gw-l2)"/>
-        <ellipse cx="310" cy="178" rx="185" ry="112" transform="rotate(-26 310 178)" fill="url(#gw-l2)"/>
-        <ellipse cx="100" cy="735" rx="225" ry="132" transform="rotate(19 100 735)" fill="url(#gw-l1)"/>
-      </g>
-    </svg>
-    <svg class="glass-wave-svg crisp-sheen" viewBox="0 0 420 900" preserveAspectRatio="xMidYMid slice">
-      <g class="gw-dark" fill="none" stroke-linecap="round">
-        <path d="M-40,175 C95,90 245,265 460,150" stroke="rgba(255,255,255,0.13)" stroke-width="2.2"/>
-        <path d="M-40,510 C130,395 270,615 460,490" stroke="rgba(130,184,255,0.14)" stroke-width="2.5"/>
-        <path d="M120,-20 C35,235 375,355 280,920" stroke="rgba(255,255,255,0.08)" stroke-width="1.8"/>
-      </g>
-      <g class="gw-light" fill="none" stroke-linecap="round">
-        <path d="M-40,175 C95,90 245,265 460,150" stroke="rgba(255,252,248,0.78)" stroke-width="3"/>
-        <path d="M-40,510 C130,395 270,615 460,490" stroke="rgba(255,251,246,0.72)" stroke-width="3.2"/>
-        <path d="M120,-20 C35,235 375,355 280,920" stroke="rgba(166,138,110,0.28)" stroke-width="2.2"/>
-      </g>
-    </svg>
-  </div>
-`;
-
 const app = document.querySelector('#app')!;
 app.innerHTML = `
-  ${GLASS_WAVE_SVG}
 
   <button id="menu-toggle" class="menu-trigger" aria-label="Menu" aria-expanded="false">${MENU_ICON}</button>
 
@@ -370,14 +315,8 @@ app.innerHTML = `
     <button type="button" id="live-code-bar-stop" class="live-code-bar-btn danger" aria-label="Stop live coding">Stop</button>
   </aside>
 
-  <main class="orb-stage" id="stage" data-stage-state="idle">
-    <button id="voice" class="orb-button" aria-label="Tap to turn microphone on or off" aria-pressed="false">
-      <span class="orb-ripple" aria-hidden="true"></span>
-      <div id="avatar"></div>
-    </button>
-  </main>
-
-  <section id="live-orb-screen" aria-label="Voice Live" hidden></section>
+  <!-- One continuous particle-orb stage: home idle -> Live, same screen. -->
+  <section id="live-orb-screen" aria-label="Jarvis voice stage"></section>
 
   <section id="chat-sheet" class="chat-sheet" aria-label="Live AI conversation" aria-hidden="true">
     <header class="chat-sheet-head">
@@ -688,9 +627,16 @@ function toast(message: string, duration = 2600) {
 }
 
 function setStageState(next: StageActivityState) {
-  el('stage').dataset.stageState = next;
-  orb?.setState(next, liveSession?.inputAnalyser ?? null, liveSession?.outputAnalyser ?? null);
-  if (next === 'thinking' && liveOrb?.isVisible) liveOrb.setState('thinking');
+  // The particle orb IS the home stage; text-chat activity mirrors on it
+  // unless a Live session owns the state machine.
+  if (liveSession || nativeLiveActive) {
+    if (next === 'thinking') liveOrb?.setState('thinking');
+    return;
+  }
+  if (!liveOrb) return;
+  if (document.getElementById('live-orb-screen')?.dataset.liveState === 'error') return;
+  liveOrb.setAnalysers(null, null);
+  liveOrb.show(next === 'idle' ? 'idle' : next);
 }
 
 function setDrawerOpen(open: boolean) {
@@ -847,6 +793,7 @@ function setChatOpen(open: boolean) {
     toggleBtn.classList.toggle('active', open);
     toggleBtn.setAttribute('aria-pressed', String(open));
   }
+  liveOrb?.setPaused(open);
   if (open) {
     renderChatMessages(true);
   }
@@ -1289,7 +1236,7 @@ function openSettings() {
   refreshSettings();
   let audioDiag = lastAudioDiag;
   try { if (!audioDiag && bridge?.audioDiagnostics) audioDiag = JSON.parse(bridge.audioDiagnostics() || '{}'); } catch { /* keep last */ }
-  el('diagnostics').textContent = JSON.stringify({ ...(orb?.diagnostics || {}), audio: audioDiag || {} });
+  el('diagnostics').textContent = JSON.stringify({ audio: audioDiag || {} });
   el<HTMLDialogElement>('settings-panel').showModal();
 }
 
@@ -1628,23 +1575,11 @@ function remember(text: string) {
   } catch { el('memory-status').textContent = 'That fact could not be saved.'; }
 }
 
-function initOrb() {
-  orb?.dispose();
-  const host = el('avatar');
-  orb = new LiveCloudOrb(host, {
-    safeMode: !!state.safeGraphics,
-    quality: state.quality || 'low',
-  });
-  const box = host.getBoundingClientRect();
-  orb.resize(box.width || 280, box.height || 280);
-  if (foreground && !document.hidden) orb.start();
-}
-
 function liveState(value: LiveState | 'thinking') {
   if (value === 'listening' || value === 'speaking') liveHadConnected = true;
   else if (value === 'disconnected') liveHadConnected = false;
   const active = value !== 'disconnected';
-  el('voice').setAttribute('aria-pressed', String(active));
+  document.documentElement.dataset.liveActive = String(active);
   const stage: StageActivityState = value === 'speaking'
     ? 'speaking'
     : value === 'listening'
@@ -1652,12 +1587,7 @@ function liveState(value: LiveState | 'thinking') {
       : (value === 'connecting' || value === 'reconnecting' || value === 'thinking')
         ? 'thinking'
         : 'idle';
-  setStageState(stage);
-  orb?.setFrameInput({
-    activity: stage === 'speaking' ? 'talking' : stage,
-    outputAnalyser: liveSession?.outputAnalyser ?? null,
-    inputAnalyser: liveSession?.inputAnalyser ?? null,
-  });
+  void stage;
   // Fullscreen particle-orb Live screen mirrors the same state machine.
   if (value === 'disconnected') {
     clearTimeout(liveThinkingTimer);
@@ -1673,7 +1603,6 @@ function liveState(value: LiveState | 'thinking') {
     if (value === 'speaking') liveUserCaption = '';
     liveOrb?.setAnalysers(liveSession?.inputAnalyser ?? null, liveSession?.outputAnalyser ?? null);
     liveOrb?.show(value as LiveOrbState);
-    orb?.stop(); // home orb pauses while the Live screen owns the display
   }
 }
 
@@ -1692,8 +1621,9 @@ function initLiveOrb() {
     onClose: () => { vibe(10); stopVoice(); setStageState('idle'); },
     onToggleMute: toggleLiveMute,
     onSettings: () => openSettings(),
-    onHide: () => { if (foreground && !document.hidden) orb?.start(); },
+    onStartLive: () => toggleVoiceMic(),
   });
+  liveOrb.show('idle');
 }
 
 function renderSearchResults() {
@@ -1742,9 +1672,9 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'tool-call') {
     setStageState('thinking');
-    if (liveOrb?.isVisible) {
+    {
       const actionName = String(event.args?.action || event.name || 'action').replace(/_/g, ' ');
-      liveOrb.showToolPill(`⚙ ${actionName}`);
+      liveOrb?.showToolPill(`⚙ ${actionName}`);
     }
     vibe(6);
     return;
@@ -2029,7 +1959,6 @@ window.MyraaEvents = event => {
         refreshSettings();
       }
       if (event.status === 'saved') {
-        orb?.setQuality(state.quality || 'low', !!state.safeGraphics);
         el<HTMLDialogElement>('settings-panel').close();
         toast(event.message || 'Settings saved.', 2200);
       } else if (event.status === 'error' && event.message) {
@@ -2116,7 +2045,6 @@ function autoVoice() {
 }
 
 function toggleVoiceMic() {
-  orb?.triggerTap();
   vibe(14);
   if (nativeLiveActive || (liveSession && liveSession.getState() !== 'disconnected') || busy) {
     busy = false;
@@ -2128,11 +2056,9 @@ function toggleVoiceMic() {
   }
   if (!bridge) {
     // Smooth demo toggle in browser preview
-    const isNowActive = el('stage').dataset.stageState === 'idle';
-    el('voice').setAttribute('aria-pressed', String(isNowActive));
-    setStageState(isNowActive ? 'listening' : 'idle');
-    if (isNowActive) liveOrb?.show('listening');
-    else liveOrb?.hide();
+    const isNowActive = document.getElementById('live-orb-screen')?.dataset.liveState === 'idle';
+    document.documentElement.dataset.liveActive = String(isNowActive);
+    liveOrb?.show(isNowActive ? 'listening' : 'idle');
     return;
   }
   if (!hasGeminiKey()) {
@@ -2227,7 +2153,6 @@ function toggleVoiceMic() {
 }
 
 // ---------- Event Wiring ----------
-el('voice').onclick = toggleVoiceMic;
 el('menu-toggle').onclick = () => { vibe(8); setDrawerOpen(true); };
 el('model-switcher-btn').onclick = openModelPicker;
 el('gemini-refresh').onclick = () => {
@@ -2719,9 +2644,8 @@ function applyTheme(value: string) {
   el<HTMLSelectElement>('theme').value = value;
   el('theme-pill').textContent = isLight ? 'Light' : 'Dark';
   el('theme-button').setAttribute('aria-checked', String(isLight));
-  orb?.setBrightness(isLight ? 1.03 : 1.0);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = isLight ? '#e4d8ca' : '#06080d';
+  if (meta) meta.content = '#191919'; // home stage is always charcoal
   bridge?.setSystemBarTheme?.(isLight);
   localStorage.setItem(THEME_KEY, value);
 }
@@ -2744,22 +2668,15 @@ for (const id of ['settings-panel', 'memory-dialog', 'studio-dialog', 'wifi-dial
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
 }
 
-const resize = new ResizeObserver(() => {
-  const box = el('avatar').getBoundingClientRect();
-  if (box.width > 0 && box.height > 0) orb?.resize(box.width, box.height);
-});
-resize.observe(el('avatar'));
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (!backgroundLive && !permissionPrompt) stopVoice(); orb?.stop(); }
-  else { orb?.start(); }
+  if (document.hidden && !backgroundLive && !permissionPrompt) stopVoice();
 });
 window.addEventListener('myraa:lifecycle', event => {
   const detail = (event as CustomEvent).detail;
   foreground = !!detail?.active; permissionPrompt = !!detail?.permissionPrompt; backgroundLive = !!detail?.backgroundLive;
   if (!foreground && !backgroundLive && !detail?.permissionPrompt) stopVoice();
-  if (foreground) orb?.start();
-  else orb?.stop();
+  liveOrb?.setPaused(!foreground || chatOpen);
 });
 window.addEventListener('myraa:stop-live', () => { stopVoice(); setStageState('idle'); });
 window.addEventListener('myraa:pause-live', event => {
@@ -2769,11 +2686,11 @@ window.addEventListener('myraa:pause-live', event => {
   liveOrb?.setMuted(paused);
   // Muting the mic keeps the Live screen in its current state; only the
   // home stage (no overlay) falls back to idle.
-  if (!liveOrb?.isVisible) setStageState(paused ? 'idle' : 'listening');
+  if (!liveSession && !nativeLiveActive) setStageState(paused ? 'idle' : 'listening');
 });
-window.addEventListener('pagehide', () => { stopVoice(); orb?.dispose(); liveOrb?.dispose(); });
+window.addEventListener('pagehide', () => { stopVoice(); liveOrb?.dispose(); });
 window.addEventListener('offline', () => { toast('Offline', 2500); });
-window.__mobileDiagnostics = () => ({ ...(orb?.diagnostics || {}), audio: lastAudioDiag || {} });
+window.__mobileDiagnostics = () => ({ audio: lastAudioDiag || {} });
 window.MyraaNativeAudio = (payload, speech) => { liveSession?.ingestNativePcm(payload, !!speech); };
 
 applyTheme(localStorage.getItem(THEME_KEY) || 'dark');
@@ -2822,8 +2739,7 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
         bar.hidden = true;
       }
     }
-    if (open) orb?.stop();
-    else if (foreground && !document.hidden) orb?.start();
+    liveOrb?.setPaused(open || chatOpen);
   },
   onCancelCoding: () => {
     bridge?.cancelCodingJob?.();
@@ -2887,7 +2803,6 @@ document.getElementById('live-code-bar-stop')?.addEventListener('click', () => {
 });
 renderStudioVault();
 refreshSettings();
-initOrb();
 initLiveOrb();
 {
   const pro = state.pro;

@@ -1,9 +1,9 @@
-# Vishal Jarvis AI (Android) — v2.1.5
+# Vishal Jarvis AI (Android) — v2.1.6
 
 বাংলা-প্রথম Android AI অ্যাসিস্ট্যান্ট: Gemini টেক্সট চ্যাট, Gemini Live ভয়েস কল, 3D রোবট ক্যারেক্টার এবং ফোন কন্ট্রোল।
 
 > **সরাসরি ডাউনলোড লিংক (সবসময় সর্বশেষ APK):**
-> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.1.5.apk
+> https://github.com/aivishal812-jpg/Vishal-Jarvis-AI/releases/latest/download/Vishal-Jarvis-2.1.6.apk
 
 ## APK ডাউনলোড
 
@@ -12,6 +12,10 @@
 3. এই ভার্সন থেকে প্রতিটি বিল্ড একই কী-তে সাইন হয়, তাই নতুন APK পুরনোটার **উপরেই আপডেট** হিসেবে বসবে; ডেটা মুছবে না।
    আগের অন্য-কী-তে সাইন করা কোনো ভার্সন থাকলে শুধু সেই একবারই আনইনস্টল করতে হবে।
 4. Actions → **Artifacts** (zip) পথটি এখনো আছে, কিন্তু দৈনন্দিন ব্যবহারে উপরের সরাসরি লিংকই সহজ।
+
+## v2.1.6-এ নতুন
+
+- অ্যাপ খুললেই এখন particle-orb হোম স্ক্রিন: গাঢ় charcoal পটভূমিতে amber আভার বিন্দু-গোলক, “Say something...” — mic বা orb-এ ট্যাপ করলেই একই স্ক্রিনে Voice Live শুরু, Jarvis বললে orb ছোট হয়ে নিচে নামে আর teal আভা আসে, উপরে বাঁয়ে শব্দে শব্দে transcript।
 
 ## v2.1.5-এ নতুন
 

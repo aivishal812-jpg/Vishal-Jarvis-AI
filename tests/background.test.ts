@@ -23,7 +23,7 @@ assert.match(coordinator, /setPersisted\(true\)/);
 assert.match(coordinator, /setBackoffCriteria/);
 const pagehide = ui.match(/window\.addEventListener\('pagehide'[^\n]*/)?.[0] || '';
 assert.doesNotMatch(pagehide, /cancel\(/, 'closing the Activity must not cancel saved tasks');
-for (const feature of ['search-toggle', 'share-history', 'save-history-file', 'text-size', 'theme', 'avatar']) assert.ok(ui.includes(feature));
+for (const feature of ['search-toggle', 'share-history', 'save-history-file', 'text-size', 'theme', 'live-orb-screen']) assert.ok(ui.includes(feature));
 
 // Regressions fixed in 1.5.1 must not come back.
 const audio = read('src/lib/audio.ts');

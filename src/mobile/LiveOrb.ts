@@ -10,6 +10,7 @@
  */
 
 export type LiveOrbState =
+  | 'idle'
   | 'connecting'
   | 'listening'
   | 'thinking'
@@ -47,6 +48,7 @@ export function liveOrbTarget(state: LiveOrbState, width: number, height: number
     case 'speaking':
       // Small dense sphere parked bottom-centre, between the two buttons.
       return { centerY: bottomCenterY, radius: 0.09, ring: 0, warm: 0, alpha: 1, status: '' };
+    case 'idle':
     case 'listening':
     default:
       void width;
@@ -219,6 +221,8 @@ export interface LiveOrbCallbacks {
   onClose(): void;
   onToggleMute(): void;
   onSettings(): void;
+  /** Home idle: mic button / orb tap starts the Live session in place. */
+  onStartLive?(): void;
   onHide?(): void;
 }
 
@@ -247,7 +251,8 @@ export class LiveOrbScreen {
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private particles: Float32Array;
 
-  private state: LiveOrbState = 'connecting';
+  private state: LiveOrbState = 'idle';
+  private paused = false;
   private visible = false;
   private raf = 0;
   private lastTs = 0;
@@ -277,7 +282,7 @@ export class LiveOrbScreen {
 
   private onVisibility = () => {
     if (document.hidden) this.stopLoop();
-    else if (this.visible) this.startLoop();
+    else if (this.visible && !this.paused) this.startLoop();
   };
 
   constructor(host: HTMLElement, callbacks: LiveOrbCallbacks) {
@@ -306,7 +311,16 @@ export class LiveOrbScreen {
     this.micBtn = host.querySelector('.live-orb-mic') as HTMLButtonElement;
     (host.querySelector('.live-orb-close') as HTMLButtonElement).onclick = () => callbacks.onClose();
     (host.querySelector('.live-orb-gear') as HTMLButtonElement).onclick = () => callbacks.onSettings();
-    this.micBtn.onclick = () => callbacks.onToggleMute();
+    this.micBtn.onclick = () => {
+      if (this.state === 'idle') callbacks.onStartLive?.();
+      else callbacks.onToggleMute();
+    };
+    // Tapping the orb itself on the home stage starts Live, seamlessly.
+    host.addEventListener('click', event => {
+      if (this.state !== 'idle') return;
+      if ((event.target as HTMLElement).closest('button')) return;
+      callbacks.onStartLive?.();
+    });
 
     this.particles = buildParticles(LIVE_ORB_TIERS[0].particles);
     this.initRenderer();
@@ -334,16 +348,24 @@ export class LiveOrbScreen {
     if (!document.hidden) this.startLoop();
   }
 
+  /** Return to the idle home orb (the stage is permanent now). */
   hide() {
     clearTimeout(this.errorTimer);
-    const wasVisible = this.visible;
-    this.visible = false;
-    this.host.hidden = true;
-    this.stopLoop();
+    this.visible = true;
+    this.host.hidden = false;
     this.clearTranscript();
     this.setUserCaption('');
     this.hideToolPill();
-    if (wasVisible) this.callbacks.onHide?.();
+    this.setMuted(false);
+    this.setState('idle');
+    if (!document.hidden && !this.paused) this.startLoop();
+  }
+
+  /** Pause rendering while covered (chat sheet / canvas), resume after. */
+  setPaused(paused: boolean) {
+    this.paused = paused;
+    if (paused) this.stopLoop();
+    else if (this.visible && !document.hidden) this.startLoop();
   }
 
   get isVisible(): boolean {
@@ -357,6 +379,10 @@ export class LiveOrbScreen {
       this.statusEl.textContent = target.status;
     }
     this.host.dataset.liveState = state;
+    if (state === 'idle') {
+      this.micBtn.setAttribute('aria-label', 'Start voice session');
+      this.micBtn.setAttribute('aria-pressed', 'false');
+    }
   }
 
   /** Error ring + message, then the screen dismisses itself. */
@@ -365,7 +391,7 @@ export class LiveOrbScreen {
     const clean = (message || 'Something went wrong').trim();
     this.statusEl.textContent = clean.length > 90 ? `${clean.slice(0, 90)}…` : clean;
     clearTimeout(this.errorTimer);
-    this.errorTimer = setTimeout(() => this.hide(), 2600);
+    this.errorTimer = setTimeout(() => this.hide(), 2600); // back to idle home orb
   }
 
   setMuted(muted: boolean) {
@@ -426,7 +452,9 @@ export class LiveOrbScreen {
   }
 
   dispose() {
-    this.hide();
+    clearTimeout(this.errorTimer);
+    this.visible = false;
+    this.stopLoop();
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.resizeObserver?.disconnect();
     this.releaseWebGL();
@@ -600,7 +628,7 @@ export class LiveOrbScreen {
 
   private frame = (ts: number) => {
     this.raf = 0;
-    if (!this.visible || document.hidden) return;
+    if (!this.visible || document.hidden || this.paused) return;
     const rawDt = (ts - this.lastTs) / 1000;
     this.lastTs = ts;
     const dt = Math.min(0.05, Math.max(0.0001, rawDt));
