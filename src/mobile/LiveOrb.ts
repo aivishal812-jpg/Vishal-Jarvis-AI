@@ -138,6 +138,47 @@ export class WordRevealBuffer {
     return rest ? rest.split(/\s+/) : [];
   }
   reset(): void { this.pending = ''; }
+  get hasPending(): boolean { return this.pending.trim().length > 0; }
+}
+
+export interface PlaybackClock { position: number; duration: number; complete: boolean; active: boolean }
+
+/**
+ * Karaoke pacing: how many queued words should be visible at a given
+ * playback position. Words are weighted by character length (longer words
+ * take longer to say), and the revealed fraction tracks
+ * position/duration of the audio actually scheduled — so a word appears
+ * as it is spoken, not when its transcription chunk arrived. Before any
+ * audio is scheduled nothing reveals; once the turn is complete and
+ * playback is within 150 ms of the end, everything (incl. the last line)
+ * is visible while the tail is still sounding, never after it.
+ */
+export function karaokeRevealCount(
+  wordChars: number[], alreadyRevealed: number, clock: PlaybackClock | null,
+  fallbackElapsedSec: number,
+): number {
+  const total = wordChars.reduce((a, b) => a + b, 0);
+  if (!total) return alreadyRevealed;
+  let fraction: number;
+  if (clock && clock.duration > 0) {
+    fraction = clock.position / clock.duration;
+    if (clock.complete && clock.duration - clock.position <= 0.15) fraction = 1;
+  } else if (clock && clock.active) {
+    fraction = 0; // audio scheduled but not started (pre-buffer)
+  } else {
+    // No playback clock (native TTS path): pace by elapsed time at a
+    // natural Bengali speaking rate of ~14 chars/sec.
+    fraction = Math.min(1, (fallbackElapsedSec * 14) / total);
+  }
+  const targetChars = total * Math.max(0, Math.min(1, fraction));
+  let chars = 0;
+  let count = 0;
+  for (const w of wordChars) {
+    if (chars + w / 2 > targetChars && count >= alreadyRevealed) break;
+    chars += w;
+    count += 1;
+  }
+  return Math.max(alreadyRevealed, Math.min(wordChars.length, count));
 }
 
 /** Adaptive tiers: fewer particles + lower DPR cap as load is shed. */
@@ -392,8 +433,11 @@ export class LiveOrbScreen {
   private outputAnalyser: AnalyserNode | null = null;
   private audioBuf = new Uint8Array(128);
   private wordBuffer = new WordRevealBuffer();
-  private pendingWords: string[] = [];
-  private pendingStagger = false;
+  /** Karaoke queue: every word received this turn + how many are shown. */
+  private turnWords: string[] = [];
+  private revealedWords = 0;
+  private turnStartedAtMs = 0;
+  private playbackClockFn: (() => PlaybackClock | null) | null = null;
   private revealRaf = 0;
   private wordCount = 0;
   private errorTimer: ReturnType<typeof setTimeout> | undefined;
@@ -527,24 +571,31 @@ export class LiveOrbScreen {
     this.outputAnalyser = output;
   }
 
+  /** Wire the audio playback clock so words reveal as they are spoken. */
+  setPlaybackClock(fn: (() => PlaybackClock | null) | null) {
+    this.playbackClockFn = fn;
+  }
+
   appendTranscript(chunk: string) {
     const words = this.wordBuffer.push(chunk);
-    if (words.length) this.revealWords(words, false);
+    if (words.length) this.queueWords(words);
   }
 
   appendTranscriptFinal(text: string) {
     const words = [...this.wordBuffer.push(text), ...this.wordBuffer.flush()];
-    if (words.length) this.revealWords(words, true);
+    if (words.length) this.queueWords(words);
   }
 
   flushTranscript() {
     const words = this.wordBuffer.flush();
-    if (words.length) this.revealWords(words, false);
+    if (words.length) this.queueWords(words);
+    this.revealAllWords();
   }
 
   clearTranscript() {
-    this.pendingWords = [];
-    this.pendingStagger = false;
+    this.turnWords = [];
+    this.revealedWords = 0;
+    this.turnStartedAtMs = 0;
     if (this.revealRaf) { cancelAnimationFrame(this.revealRaf); this.revealRaf = 0; }
     this.wordBuffer.reset();
     this.wordCount = 0;
@@ -687,21 +738,54 @@ export class LiveOrbScreen {
 
   // ---- transcript -------------------------------------------------------
 
-  private revealWords(words: string[], stagger: boolean) {
-    this.pendingWords.push(...words);
-    this.pendingStagger = this.pendingStagger || stagger;
-    if (this.revealRaf) return;
-    this.revealRaf = requestAnimationFrame(() => {
-      this.revealRaf = 0;
-      const batch = this.pendingWords.splice(0);
-      const stag = this.pendingStagger;
-      this.pendingStagger = false;
-      if (batch.length) this.revealWordsNow(batch, stag);
-    });
+  private queueWords(words: string[]) {
+    if (!this.turnWords.length) this.turnStartedAtMs = performance.now();
+    this.turnWords.push(...words);
+    this.scheduleReveal();
   }
 
-  private revealWordsNow(words: string[], stagger: boolean) {
-    const reduced = document.documentElement.dataset.motion === 'reduced';
+  /**
+   * Karaoke loop: each frame, reveal exactly the words whose spoken moment
+   * has arrived (playback position vs scheduled duration, char-weighted).
+   * Near the end of a complete turn the held-back final word(s) are flushed
+   * from the splitter too, so the last line is on screen while it is being
+   * spoken — previously it only popped in after speech ended.
+   */
+  private scheduleReveal() {
+    if (this.revealRaf) return;
+    const step = () => {
+      this.revealRaf = 0;
+      const clock = this.playbackClockFn ? this.playbackClockFn() : null;
+      if (clock?.complete && clock.duration > 0 && clock.duration - clock.position <= 0.6
+        && this.wordBuffer.hasPending) {
+        this.turnWords.push(...this.wordBuffer.flush());
+      }
+      const elapsed = this.turnStartedAtMs ? (performance.now() - this.turnStartedAtMs) / 1000 : 0;
+      const target = karaokeRevealCount(
+        this.turnWords.map(w => w.length + 1), this.revealedWords, clock, elapsed,
+      );
+      if (target > this.revealedWords) {
+        const batch = this.turnWords.slice(this.revealedWords, target);
+        this.revealedWords = target;
+        this.revealWordsNow(batch);
+      }
+      if (this.revealedWords < this.turnWords.length || this.wordBuffer.hasPending) {
+        this.revealRaf = requestAnimationFrame(step);
+      }
+    };
+    this.revealRaf = requestAnimationFrame(step);
+  }
+
+  private revealAllWords() {
+    if (this.revealRaf) { cancelAnimationFrame(this.revealRaf); this.revealRaf = 0; }
+    if (this.revealedWords < this.turnWords.length) {
+      const batch = this.turnWords.slice(this.revealedWords);
+      this.revealedWords = this.turnWords.length;
+      this.revealWordsNow(batch);
+    }
+  }
+
+  private revealWordsNow(words: string[]) {
     const previous = this.transcriptEl.querySelector('.live-orb-word.is-current');
     if (previous) previous.classList.remove('is-current');
     const frag = document.createDocumentFragment();
@@ -709,7 +793,6 @@ export class LiveOrbScreen {
       const span = document.createElement('span');
       span.className = 'live-orb-word';
       if (i === words.length - 1) span.classList.add('is-current');
-      if (stagger && !reduced) span.style.animationDelay = `${Math.min(i * 85, 4200)}ms`;
       span.textContent = word;
       frag.append(span, document.createTextNode(' '));
     });

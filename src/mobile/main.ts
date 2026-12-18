@@ -2496,6 +2496,8 @@ function toggleVoiceMic() {
     },
   });
   liveSession = session;
+  // Karaoke sync: transcript words reveal at their spoken moment.
+  liveOrb?.setPlaybackClock(() => session.playbackClock());
   liveState('connecting');
   void session.connect(true);
 }

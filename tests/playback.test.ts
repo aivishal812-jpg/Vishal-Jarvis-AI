@@ -101,3 +101,21 @@ const capture = readFileSync('app/src/main/java/com/myraa/mobile/AudioCaptureEng
 assert.match(capture, /MODE_IN_COMMUNICATION/, 'hardware echo cancellation requires communication mode during Live capture');
 assert.match(capture, /setMode\(previousMode\)/, 'previous audio mode must be restored after capture');
 console.log('Playback regression tests passed: no premature termination, ordered gapless chunks, turn-aware completion.');
+
+// Playback clock for karaoke sync: position tracks scheduled audio.
+{
+  const { ctx, player } = rig();
+  player.enqueue(chunk(1));
+  player.enqueue(chunk(1));
+  let clock = player.playbackClock();
+  assert.equal(clock.duration, 2, 'duration = scheduled audio');
+  assert.equal(clock.position, 0, 'position 0 during pre-buffer lead');
+  ctx.currentTime = 0.35 + 1; // 1s into speech
+  clock = player.playbackClock();
+  assert.ok(Math.abs(clock.position - 1) < 1e-6, 'position follows audio timeline');
+  player.markTurnComplete();
+  assert.equal(player.playbackClock().complete, true);
+  player.interrupt();
+  assert.equal(player.playbackClock().duration, 0, 'clock resets on interrupt');
+  console.log('Playback clock tests passed.');
+}

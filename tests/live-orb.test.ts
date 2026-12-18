@@ -10,6 +10,7 @@ import {
   springStep,
   buildParticles,
   WordRevealBuffer,
+  karaokeRevealCount,
   nextQualityTier,
   LIVE_ORB_TIERS,
   cameraFrameSize,
@@ -208,6 +209,21 @@ function runSpring(fps: number, seconds: number): Spring {
   assert.equal(cameraQualityLabel(3840, 2160, 60), '4K \u00b7 60fps');
   assert.equal(cameraQualityLabel(1080, 1920, 59.94), '1080p \u00b7 60fps');
   assert.equal(cameraFrameSize(3840, 2160, 1024).width, 1024, 'AI frame downscaled from 4K stream');
+}
+
+
+// ---- karaoke transcript pacing (words appear as spoken) ------------------
+{
+  const chars = [5, 5, 5, 5]; // 4 equal words
+  // Nothing before audio starts; half the words at half the audio.
+  assert.equal(karaokeRevealCount(chars, 0, { position: 0, duration: 4, complete: false, active: true }, 0), 0);
+  assert.equal(karaokeRevealCount(chars, 0, { position: 2, duration: 4, complete: false, active: true }, 0), 2);
+  // Last line visible while tail still sounding (complete + <=150ms left).
+  assert.equal(karaokeRevealCount(chars, 2, { position: 3.9, duration: 4, complete: true, active: true }, 0), 4);
+  // Never goes backwards when more words arrive mid-turn.
+  assert.equal(karaokeRevealCount([5,5,5,5,5,5], 3, { position: 1, duration: 6, complete: false, active: true }, 0), 3);
+  // Native-TTS fallback paces by elapsed time (~14 chars/sec).
+  assert.equal(karaokeRevealCount(chars, 0, null, 0.8), 2);
 }
 
 console.log('Live orb state/spring/transcript/particle/quality/camera tests passed.');

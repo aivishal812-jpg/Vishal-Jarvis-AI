@@ -2241,3 +2241,62 @@ html,body,#app{background:#191919}
   flex:1;min-height:52px;border:0;border-radius:14px;
   background:#f5f2ec;color:#191919;font-size:15px;font-weight:600;
 }
+
+/* ---------- v2.7.0 iPhone-like smoothness ----------
+   One spring curve everywhere (iOS-style ease-out with a soft settle),
+   transform/opacity only so every animation stays on the GPU at 120Hz.
+   No layout properties are animated anywhere below. */
+:root{
+  --ease-ios:cubic-bezier(.32,.72,0,1);
+  --ease-spring:cubic-bezier(.22,1.25,.36,1);
+  --dur-page:.38s;
+  --dur-sheet:.34s;
+  --dur-press:.16s;
+}
+button{
+  transition:background .2s ease,border-color .2s ease,color .2s ease,
+    transform var(--dur-press) var(--ease-spring),opacity .2s ease,box-shadow .2s ease;
+}
+button:active{transform:scale(.96)}
+.nav-drawer{
+  transition:transform var(--dur-page) var(--ease-ios),background .35s ease,border-color .35s ease;
+  will-change:transform;
+}
+.drawer-backdrop{transition:opacity .32s var(--ease-ios)}
+.chat-sheet{
+  transition:opacity .3s var(--ease-ios),transform var(--dur-sheet) var(--ease-ios);
+  will-change:transform,opacity;
+}
+dialog[open]{animation:sheet-up var(--dur-sheet) var(--ease-ios)}
+@keyframes sheet-up{
+  from{opacity:0;transform:translateY(26px) scale(.985)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+#settings-panel.settings-page-dialog[open]{animation:settings-in var(--dur-page) var(--ease-ios)}
+@keyframes settings-in{
+  from{opacity:0;transform:translateX(34px)}
+  to{opacity:1;transform:translateX(0)}
+}
+.settings-scroll:not([hidden]){animation:subpage-in .3s var(--ease-ios)}
+@keyframes subpage-in{
+  from{opacity:0;transform:translateX(22px)}
+  to{opacity:1;transform:translateX(0)}
+}
+.settings-row,.drawer-chat-row,.drawer-new-chat,.drawer-my-info,
+.drawer-bottom .drawer-settings-btn,.live-orb-btn,.menu-trigger{
+  transition:background .18s ease,opacity .18s ease,transform var(--dur-press) var(--ease-spring);
+}
+.settings-row:active,.drawer-chat-row:active,.drawer-new-chat:active,
+.drawer-my-info:active,.drawer-bottom .drawer-settings-btn:active{transform:scale(.985)}
+.live-orb-btn:active{transform:scale(.92)}
+.menu-trigger:active{transform:scale(.9)}
+.chat-bubble{animation:bubble-in .32s var(--ease-ios)}
+@keyframes bubble-in{
+  from{opacity:0;transform:translateY(10px) scale(.98)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+.live-orb-word{transition:color .25s ease,opacity .25s ease}
+@media (prefers-reduced-motion:reduce){
+  .nav-drawer,.chat-sheet,#settings-panel.settings-page-dialog[open],
+  .settings-scroll:not([hidden]),dialog[open],.chat-bubble{animation:none;transition:none}
+}

@@ -113,15 +113,28 @@ public final class LiveVoiceService extends Service {
     overlayVisible = false;
     boolean freshSession = !running;
     acquireLocks();
-    JarvisCallConnectionService.placeCall(this);
-    postOngoingCallNotification();
-    running = true;
-    // Start chime exactly once per session: renew/reconnect re-starts this
-    // service while already running, so the freshSession guard prevents
-    // double-play. Plays before the mic opens (provisioning happens first).
+    // Start chime exactly once per session, BEFORE the Telecom call is
+    // placed: placing the call switches audio routing/mode, which ducked
+    // and cut the chime tail when it raced the chime. The notification
+    // (foreground-service requirement) posts immediately; only the Telecom
+    // connection waits for the chime to finish (~1.35 s, Connecting UI is
+    // showing meanwhile). Renew/reconnect places immediately as before.
     if (freshSession) {
       endChimePlayed = false;
       LiveChime.playStart(this);
+    }
+    postOngoingCallNotification();
+    running = true;
+    long chimeWaitMs = freshSession ? LiveChime.millisRemaining() : 0L;
+    if (chimeWaitMs > 80L) {
+      final int seq = instanceSessionSeq;
+      new Handler(Looper.getMainLooper()).postDelayed(() -> {
+        if (running && instanceSessionSeq == seq) {
+          JarvisCallConnectionService.placeCall(LiveVoiceService.this);
+        }
+      }, chimeWaitMs + 60L);
+    } else {
+      JarvisCallConnectionService.placeCall(this);
     }
     BeepMuter.unmuteNow();
     return START_NOT_STICKY;

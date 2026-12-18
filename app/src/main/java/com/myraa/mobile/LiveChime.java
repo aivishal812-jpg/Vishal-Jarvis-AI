@@ -59,6 +59,18 @@ final class LiveChime {
 
   private static volatile long lastStartPlayedAtMs;
   private static volatile long lastEndPlayedAtMs;
+  private static volatile long playingUntilMs;
+
+  /**
+   * Milliseconds of chime still to play (0 when silent). The start chime was
+   * being cut short because, moments after it began, the Telecom call was
+   * placed and native capture switched the phone to MODE_IN_COMMUNICATION +
+   * transient audio focus, which ducks/reroutes the media stream the chime
+   * plays on. Callers that switch audio mode/routing wait this long first.
+   */
+  static long millisRemaining() {
+    return Math.max(0L, playingUntilMs - System.currentTimeMillis());
+  }
 
   /** Start chime with dedupe: bridge provision + service fresh-session both call. */
   static void playStart(Context context) {
@@ -87,6 +99,7 @@ final class LiveChime {
     // BeepMuter mutes music/system/notification around recognizer start/stop,
     // which is exactly when this chime plays; exempt it or it is silent.
     BeepMuter.exemptForChime(app);
+    playingUntilMs = System.currentTimeMillis() + (long) (DURATION_SECONDS * 1000) + 150;
     Log.i("JarvisLiveChime", "playing two-note chime");
     new Thread(() -> {
       AudioTrack track = null;

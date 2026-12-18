@@ -103,11 +103,36 @@ public final class AudioCaptureEngine {
     speakerForced = false;
   }
 
+  private volatile int startGeneration;
+
   public synchronized boolean start() {
     return start(true);
   }
 
   public synchronized boolean start(boolean communicationMode) {
+    // The start chime was cut short when capture opened mid-chime: switching
+    // to MODE_IN_COMMUNICATION + transient audio focus ducks/reroutes the
+    // media stream the chime plays on. Defer the whole capture open until
+    // the chime has finished; Connecting UI covers the ~1 s wait, and the
+    // buffered pre-roll means the user's first words are not lost. stop()
+    // bumps the generation so a deferred start never resurrects the mic.
+    long chimeWaitMs = communicationMode ? LiveChime.millisRemaining() : 0L;
+    if (chimeWaitMs > 80L && !running.get()) {
+      final int generation = ++startGeneration;
+      Thread deferred = new Thread(() -> {
+        try { Thread.sleep(chimeWaitMs + 60L); } catch (InterruptedException ignored) { return; }
+        synchronized (AudioCaptureEngine.this) {
+          if (generation == startGeneration && !running.get()) startInternal(communicationMode);
+        }
+      }, "jarvis-capture-after-chime");
+      deferred.setDaemon(true);
+      deferred.start();
+      return true;
+    }
+    return startInternal(communicationMode);
+  }
+
+  private synchronized boolean startInternal(boolean communicationMode) {
     if (running.get()) {
       Thread existing = thread;
       if (existing != null && existing.isAlive()) return true;
@@ -190,6 +215,7 @@ public final class AudioCaptureEngine {
   }
 
   public synchronized void stop() {
+    startGeneration++; // cancel any chime-deferred start
     running.set(false);
     Thread worker = thread;
     thread = null;

@@ -204,6 +204,8 @@ export class GaplessPcmPlayer {
   private queue: Float32Array[] = [];
   private queuedSamples = 0;
   private nextStartTime = 0;
+  /** AudioContext time the current turn's first chunk starts playing. */
+  private turnStartTime = 0;
   private generation = 0;
   private turnComplete = false;
   private turnActive = false;
@@ -220,6 +222,18 @@ export class GaplessPcmPlayer {
     private readonly destination: unknown,
     private readonly hooks: GaplessPcmPlayerHooks = {},
   ) {}
+
+  /**
+   * Playback clock for karaoke transcript sync: how far into the current
+   * turn's audio the listener actually is, vs how much audio is scheduled.
+   */
+  playbackClock(): { position: number; duration: number; complete: boolean; active: boolean } {
+    const duration = this.turnStartTime > 0 ? Math.max(0, this.nextStartTime - this.turnStartTime) : 0;
+    const position = this.turnStartTime > 0
+      ? Math.max(0, Math.min(this.ctx.currentTime - this.turnStartTime, duration))
+      : 0;
+    return { position, duration, complete: this.turnComplete, active: this.turnActive };
+  }
 
   get scheduledCount(): number { return this.sources.size; }
   get queuedCount(): number { return this.queue.length; }
@@ -261,6 +275,7 @@ export class GaplessPcmPlayer {
     this.queue = [];
     this.queuedSamples = 0;
     this.nextStartTime = 0;
+    this.turnStartTime = 0;
     this.turnComplete = false;
     this.turnActive = false;
   }
@@ -291,6 +306,7 @@ export class GaplessPcmPlayer {
         if (this.nextStartTime <= currentTime) {
           const firstOfTurn = this.sources.size === 0;
           this.nextStartTime = currentTime + (firstOfTurn ? GaplessPcmPlayer.FIRST_CHUNK_LEAD_S : GaplessPcmPlayer.REBUFFER_LEAD_S);
+          if (firstOfTurn) this.turnStartTime = this.nextStartTime;
         }
         source.onended = () => {
           if (generation !== this.generation) return; // stale, interrupted turn
@@ -313,6 +329,7 @@ export class GaplessPcmPlayer {
     this.turnActive = false;
     this.turnComplete = false;
     this.nextStartTime = 0;
+    this.turnStartTime = 0;
     this.hooks.onTurnFinished?.();
   }
 }
@@ -412,6 +429,11 @@ export class MyraaAudioSession {
 
   public getState(): LiveState {
     return this.currentState;
+  }
+
+  /** Playback position of the current spoken turn, for karaoke transcript sync. */
+  public playbackClock(): { position: number; duration: number; complete: boolean; active: boolean } | null {
+    return this.player ? this.player.playbackClock() : null;
   }
 
   /** Set voice output volume (0% to 250%; the user's saved setting always wins over the default). */
