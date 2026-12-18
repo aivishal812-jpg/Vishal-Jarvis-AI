@@ -14,7 +14,7 @@ public class LiveChimeTest {
     for (short s : pcm) peak = Math.max(peak, Math.abs((int) s));
     // Moderate volume: clearly audible, well below full scale.
     assertTrue(peak > Short.MAX_VALUE / 4);
-    assertTrue(peak < (int) (Short.MAX_VALUE * 0.65));
+    assertTrue(peak < (int) (Short.MAX_VALUE * 0.9));
 
     // First note sounds immediately; second note adds energy after 0.14s;
     // tail decays toward silence by the end.

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
+import android.util.Log;
 
 /**
  * ChatGPT-style smooth two-note chime played once when a Live voice session
@@ -23,7 +24,7 @@ final class LiveChime {
   private static final double[] HARMONIC_MULT = {1.0, 2.0, 3.0};
   private static final double[] HARMONIC_AMP = {1.0, 0.25, 0.08};
   private static final double[] HARMONIC_DECAY = {5.0, 8.0, 12.0};
-  private static final double PEAK = 0.55; // moderate, never max volume
+  private static final double PEAK = 0.8; // clearly audible, below full scale
 
   private LiveChime() { }
 
@@ -56,7 +57,16 @@ final class LiveChime {
     return pcm;
   }
 
+  private static volatile long lastStartPlayedAtMs;
   private static volatile long lastEndPlayedAtMs;
+
+  /** Start chime with dedupe: bridge provision + service fresh-session both call. */
+  static void playStart(Context context) {
+    long now = System.currentTimeMillis();
+    if (now - lastStartPlayedAtMs < 2500) return;
+    lastStartPlayedAtMs = now;
+    play(context);
+  }
 
   /**
    * Hangup chime with dedupe: island hangup (service end) and the JS
@@ -74,6 +84,10 @@ final class LiveChime {
   static void play(Context context) {
     if (context == null) return;
     final Context app = context.getApplicationContext();
+    // BeepMuter mutes music/system/notification around recognizer start/stop,
+    // which is exactly when this chime plays; exempt it or it is silent.
+    BeepMuter.exemptForChime(app);
+    Log.i("JarvisLiveChime", "playing two-note chime");
     new Thread(() -> {
       AudioTrack track = null;
       try {
@@ -82,8 +96,8 @@ final class LiveChime {
           SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
         track = new AudioTrack.Builder()
           .setAudioAttributes(new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build())
           .setAudioFormat(new AudioFormat.Builder()
             .setSampleRate(SAMPLE_RATE)

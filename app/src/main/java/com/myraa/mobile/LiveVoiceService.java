@@ -121,7 +121,7 @@ public final class LiveVoiceService extends Service {
     // double-play. Plays before the mic opens (provisioning happens first).
     if (freshSession) {
       endChimePlayed = false;
-      LiveChime.play(this);
+      LiveChime.playStart(this);
     }
     BeepMuter.unmuteNow();
     return START_NOT_STICKY;

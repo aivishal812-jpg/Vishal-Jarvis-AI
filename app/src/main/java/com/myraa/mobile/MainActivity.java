@@ -2633,6 +2633,7 @@ public class MainActivity extends Activity {
   private void provisionLive(String id, boolean renew) { provisionLive(id, renew, false); }
   private void provisionLive(String id, boolean renew, boolean forceNative) {
     pendingLiveId = null; pendingLiveNative = false; currentLiveId = id; if (!renew) livePaused = false; final int mine = liveGeneration.incrementAndGet();
+    if (!renew) LiveChime.playStart(this); // guaranteed start path (mic/orb/camera tap)
     if(foreground || renew){
       try{
         Intent svc = new Intent(this, LiveVoiceService.class)

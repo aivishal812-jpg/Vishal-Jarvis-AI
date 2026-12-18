@@ -19,6 +19,7 @@ final class BeepMuter {
   private static final long FAILSAFE_MS = 3500;
   private static final Handler main = new Handler(Looper.getMainLooper());
   private static int muted;
+  private static volatile long suppressMuteUntilMs;
   private static final Runnable unmuteNow = BeepMuter::unmuteInternal;
   private static Context app;
 
@@ -28,6 +29,7 @@ final class BeepMuter {
 
   /** Mute the beep streams now; they come back automatically after the failsafe delay. */
   static void mute(Context context) {
+    if (System.currentTimeMillis() < suppressMuteUntilMs) return; // chime window
     if (!enabled(context)) return;
     app = context.getApplicationContext();
     main.removeCallbacks(unmuteNow);
@@ -49,6 +51,20 @@ final class BeepMuter {
   }
 
   static void unmuteNow() { main.removeCallbacks(unmuteNow); unmuteInternal(); }
+
+  /**
+   * The Live start/hangup chime plays at exactly the moments this class
+   * mutes the streams (wake recognizer cancel at start, recognizer stop +
+   * wake restart at hangup), which silenced the chime itself. Unmute now
+   * and refuse re-muting for the chime's duration; any recognizer ding in
+   * that window is covered by the chime.
+   */
+  static void exemptForChime(Context context) {
+    app = context.getApplicationContext();
+    suppressMuteUntilMs = System.currentTimeMillis() + 1600;
+    main.removeCallbacks(unmuteNow);
+    unmuteInternal();
+  }
 
   /** Called at app and service start: undo anything a previous crash may have left muted. */
   static void restore(Context context) {
