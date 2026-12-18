@@ -307,38 +307,9 @@ public final class LiveVoiceService extends Service {
     return activeOrbBitmap;
   }
 
-  /** Renders a crisp circular blue-sky-and-cloud Jarvis Orb avatar for the native CallStyle card. */
+  /** Jarvis dotted-ring avatar for the native CallStyle card (matches island). */
   private static Bitmap createOrbAvatarBitmap(boolean muted) {
-    int size = 192;
-    Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-    Canvas canvas = new Canvas(bmp);
-    Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    float cx = size / 2f;
-    float cy = size / 2f;
-    float r = size / 2f;
-
-    int topCol = muted ? Color.rgb(78, 88, 106) : Color.rgb(28, 104, 244);
-    int midCol = muted ? Color.rgb(126, 136, 152) : Color.rgb(112, 188, 255);
-    int cloudCol = muted ? Color.rgb(206, 212, 222) : Color.rgb(244, 250, 255);
-
-    RadialGradient grad = new RadialGradient(
-      cx - r * 0.08f,
-      cy + r * 0.26f,
-      r * 1.18f,
-      new int[] { cloudCol, midCol, topCol },
-      new float[] { 0.08f, 0.56f, 1.0f },
-      Shader.TileMode.CLAMP
-    );
-    paint.setShader(grad);
-    canvas.drawCircle(cx, cy, r - 2f, paint);
-    paint.setShader(null);
-
-    // Soft glowing inner rim
-    paint.setStyle(Paint.Style.STROKE);
-    paint.setStrokeWidth(4f);
-    paint.setColor(Color.argb(72, 255, 255, 255));
-    canvas.drawCircle(cx, cy, r - 4f, paint);
-    return bmp;
+    return HyperIsland.createRingBitmap(muted);
   }
 
   private void toggleMute() {

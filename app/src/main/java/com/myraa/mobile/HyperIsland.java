@@ -3,6 +3,10 @@ package com.myraa.mobile;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
@@ -63,9 +67,11 @@ final class HyperIsland {
   }
 
   /**
-   * Builds the miui.focus.param JSON: pill = orb icon + "Jarvis Voice" +
-   * count-up timer; expanded card = baseInfo title/subtitle with Hang up and
-   * Mute/Unmute action buttons (same PendingIntents as the notification).
+   * Builds the miui.focus.param JSON: pill = Jarvis dotted ring + count-up
+   * timer only (no text); expanded card = ring + timer with labeled red
+   * Hang up and grey Mute/Unmute buttons (same PendingIntents as the
+   * notification). Action refs live in baseInfo.actions AND the param_v2
+   * dictionary, per the documented schema.
    */
   static String buildFocusParam(boolean muted, long callStartTimeMs) {
     try {
@@ -78,8 +84,7 @@ final class HyperIsland {
       JSONObject bigIslandArea = new JSONObject()
         .put("imageTextInfoLeft", new JSONObject()
           .put("type", 1)
-          .put("picInfo", new JSONObject().put("type", 1).put("pic", "miui.focus.pic_orb"))
-          .put("textInfo", new JSONObject().put("title", "Jarvis Voice")))
+          .put("picInfo", new JSONObject().put("type", 1).put("pic", "miui.focus.pic_orb")))
         .put("sameWidthDigitInfo", new JSONObject()
           .put("timerInfo", timer)
           .put("showHighlightColor", true));
@@ -99,32 +104,36 @@ final class HyperIsland {
           .put("action", "miui.focus.action_hangup")
           .put("actionTitle", "Hang up")
           .put("actionIntentType", 3) // service
-          .put("actionBgColor", "#F26464"))
+          .put("actionBgColor", "#E53935"))
         .put(new JSONObject()
           .put("type", 0)
           .put("action", "miui.focus.action_mute")
           .put("actionTitle", muted ? "Unmute" : "Mute")
-          .put("actionIntentType", 3));
+          .put("actionIntentType", 3)
+          .put("actionBgColor", "#3A3A3C"));
 
       JSONObject paramV2 = new JSONObject()
         .put("protocol", 3)
         .put("business", "jarvis_voice_call")
         .put("updatable", true)
-        .put("ticker", "Jarvis Voice")
+        .put("ticker", "Jarvis")
         .put("enableFloat", true)
         .put("isShowNotification", true)
         .put("baseInfo", new JSONObject()
           .put("type", 1)
-          .put("title", "Jarvis Voice")
-          .put("content", muted ? "Jarvis · Muted" : "Jarvis")
-          .put("picFunction", "miui.focus.pic_orb"))
+          .put("title", "Jarvis")
+          .put("content", muted ? "Muted" : "Listening")
+          .put("picFunction", "miui.focus.pic_orb")
+          // Expanded card buttons: actions MUST be referenced here, not only
+          // in the param_v2 dictionary, or HyperOS renders icon-only chips.
+          .put("actions", actions))
         .put("param_island", paramIsland)
         .put("actions", actions);
 
       return new JSONObject()
         .put("param_v2", paramV2)
-        .put("title", "Jarvis Voice")
-        .put("content", muted ? "Jarvis · Muted" : "Jarvis")
+        .put("title", "Jarvis")
+        .put("content", muted ? "Muted" : "Listening")
         .put("isShowNotification", true)
         .toString();
     } catch (JSONException e) {
@@ -141,7 +150,7 @@ final class HyperIsland {
     try {
       Bundle pics = new Bundle();
       pics.putParcelable("miui.focus.pic_orb",
-        Icon.createWithResource(context, R.drawable.ic_jarvis_call_small));
+        Icon.createWithBitmap(createRingBitmap(muted)));
       Bundle actions = new Bundle();
       actions.putParcelable("miui.focus.action_hangup", new Notification.Action.Builder(
         Icon.createWithResource(context, R.drawable.ic_call_hangup), "Hang up", hangUpIntent).build());
@@ -152,5 +161,43 @@ final class HyperIsland {
       notification.extras.putBundle("miui.focus.actions", actions);
       notification.extras.putString("miui.focus.param", param);
     } catch (RuntimeException ignored) { }
+  }
+
+  /**
+   * Jarvis dotted particle ring (like the in-app orb/ring UI) on transparent:
+   * amber dots around a circle with a faint inner sphere of dots; grey when
+   * muted. Used for the island pill/card instead of a plain black circle.
+   */
+  static Bitmap createRingBitmap(boolean muted) {
+    int size = 192;
+    Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+    Canvas canvas = new Canvas(bmp);
+    Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    paint.setStyle(Paint.Style.FILL);
+    float cx = size / 2f, cy = size / 2f;
+    int dot = muted ? Color.rgb(150, 150, 155) : Color.rgb(240, 178, 84);
+    // Outer dotted ring
+    int ringDots = 44;
+    float ringR = size * 0.40f;
+    for (int i = 0; i < ringDots; i++) {
+      double a = 2 * Math.PI * i / ringDots;
+      paint.setColor(dot);
+      canvas.drawCircle(cx + (float) Math.cos(a) * ringR,
+        cy + (float) Math.sin(a) * ringR, size * 0.022f, paint);
+    }
+    // Faint inner particle sphere (fibonacci dots, limb-dense look)
+    int inner = 130;
+    double golden = Math.PI * (3 - Math.sqrt(5));
+    for (int i = 0; i < inner; i++) {
+      double y = 1 - 2.0 * i / (inner - 1);
+      double r = Math.sqrt(Math.max(0, 1 - y * y));
+      double theta = golden * i;
+      float px = cx + (float) (Math.cos(theta) * r) * ringR * 0.92f;
+      float py = cy + (float) y * ringR * 0.92f;
+      int alpha = (int) (70 + 120 * r);
+      paint.setColor(Color.argb(alpha, Color.red(dot), Color.green(dot), Color.blue(dot)));
+      canvas.drawCircle(px, py, size * 0.013f, paint);
+    }
+    return bmp;
   }
 }
