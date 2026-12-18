@@ -51,10 +51,11 @@ final class HyperIsland {
 
   private static boolean canShowFocus(Context context) {
     try {
+      Bundle extras = new Bundle();
+      extras.putString("package", context.getPackageName());
       Bundle result = context.getContentResolver().call(
         Uri.parse("content://miui.statusbar.notification.public"),
-        "canShowFocus", null,
-        new Bundle() {{ putString("package", context.getPackageName()); }});
+        "canShowFocus", null, extras);
       return result != null && result.getBoolean("canShowFocus", false);
     } catch (RuntimeException ignored) {
       return false;
