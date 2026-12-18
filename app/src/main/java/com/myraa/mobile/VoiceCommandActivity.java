@@ -48,6 +48,8 @@ import java.util.regex.Matcher;
 public final class VoiceCommandActivity extends Activity {
   static final String EXTRA_COMMAND = "com.myraa.mobile.COMMAND";
   static volatile boolean active;
+  private static volatile VoiceCommandActivity instance;
+  static void finishIfOpen(){ VoiceCommandActivity a=instance; if(a!=null) a.runOnUiThread(a::finish); }
   /** Safe to run while the phone stays locked; everything else asks the user to unlock first. */
   private static final Set<String> SAFE_WHEN_LOCKED = new HashSet<>(Arrays.asList(
     "set_flashlight", "set_volume", "media_control", "device_status", "get_weather", "set_reminder",
@@ -91,7 +93,7 @@ public final class VoiceCommandActivity extends Activity {
 
   @Override protected void onCreate(Bundle state) {
     super.onCreate(state);
-    active = true;
+    active = true; instance = this;
     if (JarvisPrefs.lockScreen(this)) { setShowWhenLocked(true); setTurnScreenOn(true); }
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     buildCard();
@@ -184,7 +186,7 @@ public final class VoiceCommandActivity extends Activity {
     heard = new TextView(this); heard.setTextColor(Color.rgb(150, 170, 196)); heard.setTextSize(14); heard.setPadding(0, dp(6), 0, 0);
     answer = new TextView(this); answer.setTextColor(Color.WHITE); answer.setTextSize(18); answer.setPadding(0, dp(6), 0, 0);
     card.addView(title); card.addView(heard); card.addView(answer);
-    FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+    FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
     params.setMargins(dp(12), 0, dp(12), dp(28));
     root.addView(card, params);
     setContentView(root);

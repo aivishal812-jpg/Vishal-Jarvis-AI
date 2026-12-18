@@ -70,6 +70,7 @@ public final class MessageAutomationService extends AccessibilityService {
   private MediaAssistJob mediaAssistJob;
 
   public static JSONObject executeScreenAction(JSONObject args) {
+    if (PaymentGuard.active()) { JSONObject o=new JSONObject(); try{o.put("status","blocked_payment");o.put("message","VJ is paused while a payment app is open, for your safety.");}catch(Exception ignored){} return o; }
     MessageAutomationService svc = instance;
     if (svc == null) return new AutopilotController().execute(null, args);
     return svc.autopilot.execute(svc, args);
@@ -392,7 +393,8 @@ public final class MessageAutomationService extends AccessibilityService {
     if (event != null) {
       CharSequence pkgCs = event.getPackageName();
       String pkg = pkgCs == null ? "" : pkgCs.toString();
-      if (!isIgnoredSystemPackage(pkg)) {
+      PaymentGuard.onForeground(this, pkg);
+      if (!PaymentGuard.active() && !PaymentGuard.isPaymentPackage(pkg) && !isIgnoredSystemPackage(pkg)) {
         long now = System.currentTimeMillis();
         if (now - lastSnapshotScanAt >= 650L) {
           lastSnapshotScanAt = now;

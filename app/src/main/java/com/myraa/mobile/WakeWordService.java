@@ -45,6 +45,8 @@ public final class WakeWordService extends Service {
   private static volatile WakeWordService activeInstance;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private SpeechRecognizer recognizer;
+  private WakeEngine engine;
+  private boolean engineMode;
   private boolean listening;
   private long cooldownUntil;
   private long lastActivityAt;
@@ -149,6 +151,7 @@ public final class WakeWordService extends Service {
     svc.handler.removeCallbacks(svc.partialWakeTask);
     svc.pendingPartialCommand = null;
     svc.listening = false;
+    if (svc.engine != null) { svc.engine.stop(); svc.engine = null; }
     if (wasBusy) BeepMuter.mute(svc); // cancelling the wake recognizer can ding
     svc.release();
     if (wasBusy) BeepMuter.unmuteLater(600); else BeepMuter.unmuteNow();
@@ -173,6 +176,13 @@ public final class WakeWordService extends Service {
     if (running) svc.status("Paused during phone call");
   }
 
+  static void pauseForPayment(){
+    WakeWordService svc=activeInstance; if(svc==null) return;
+    svc.handler.removeCallbacks(svc.loopTask); svc.listening=false; svc.release();
+    if(svc.engine!=null){ svc.engine.stop(); svc.engine=null; }
+    if(running) svc.status("Paused during payment app");
+  }
+  static void resumeAfterPayment(Context ctx){ poke(ctx); }
   static void stop(Context context) { context.stopService(new Intent(context, WakeWordService.class)); lastStatus = "off"; }
 
   @Override public IBinder onBind(Intent intent) { return null; }
@@ -268,7 +278,7 @@ public final class WakeWordService extends Service {
   }
 
   /** Pause only while the mic is needed elsewhere: a Live call, Jarvis speaking, or right after a wake. */
-  private boolean paused() { return PhoneCallGuard.isCarrierCallActive() || LiveVoiceService.running || LiveVoiceService.liveSessionClaimed || VoiceCommandActivity.active || AiTaskEvents.speaking || micBusy() || SystemClock.elapsedRealtime() < cooldownUntil; }
+  private boolean paused() { return PaymentGuard.active() || PhoneCallGuard.isCarrierCallActive() || LiveVoiceService.running || LiveVoiceService.liveSessionClaimed || VoiceCommandActivity.active || AiTaskEvents.speaking || micBusy() || SystemClock.elapsedRealtime() < cooldownUntil; }
 
   /** Watch other recordings so the keyboard microphone (Gboard voice typing etc.) always wins. */
   private void watchMicrophone() {
@@ -354,6 +364,18 @@ public final class WakeWordService extends Service {
       return;
     }
     if (listening) return;
+    if (engineMode || WakeEngine.modelsReady(this) || !JarvisPrefs.get(this).getBoolean("wake.legacy", false)) {
+      if (engine == null) {
+        engineMode = true; listening = true;
+        status("Listening on-device · say \"Hey Jarvis\"");
+        engine = new WakeEngine(this, new WakeEngine.Listener(){
+          public void onWake(float score){ handler.post(() -> { listening=false; if(engine!=null){engine.stop();engine=null;} wake(""); }); }
+          public void onError(String msg){ handler.post(() -> { listening=false; engine=null; engineMode=false; JarvisPrefs.get(WakeWordService.this).edit().putBoolean("wake.legacy",true).apply(); status("Wake model failed, using backup listener"); handler.postDelayed(loopTask,500); }); }
+        });
+        engine.start();
+      }
+      return;
+    }
     try {
       if (recognizer == null) {
         recognizer = SpeechRecognizer.createSpeechRecognizer(this);
@@ -539,6 +561,7 @@ public final class WakeWordService extends Service {
     recordingCallback = null;
     try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (RuntimeException ignored) { }
     handler.removeCallbacksAndMessages(null);
+    if (engine != null) { engine.stop(); engine = null; }
     release();
     if (!"off".equals(lastStatus)) lastStatus = "stopped";
     super.onDestroy();
