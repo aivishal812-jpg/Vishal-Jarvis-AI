@@ -515,7 +515,7 @@ final class McpClientManager {
     put(params, "capabilities", blank());
     JSONObject clientInfo = blank();
     put(clientInfo, "name", "vishal-jarvis-android");
-    put(clientInfo, "version", "2.1.1");
+    put(clientInfo, "version", BuildInfo.VERSION);
     put(params, "clientInfo", clientInfo);
 
     JSONObject init = blank();
