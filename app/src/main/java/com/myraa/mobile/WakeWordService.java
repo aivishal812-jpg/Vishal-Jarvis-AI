@@ -173,6 +173,7 @@ public final class WakeWordService extends Service {
     svc.handler.removeCallbacks(svc.partialWakeTask);
     svc.pendingPartialCommand = null;
     svc.listening = false;
+    if (svc.engine != null) { svc.engine.stop(); svc.engine = null; }
     svc.release();
     if (running) svc.status("Paused during phone call");
   }
@@ -210,6 +211,7 @@ public final class WakeWordService extends Service {
         release();
       } else {
         // Handoff from Live voice or VoiceCommandActivity: clear any stale latch and resume cleanly.
+        cooldownUntil = 0;
         otherMic = false;
         otherMicFreeSince = 0;
         errorsInRow = 0;

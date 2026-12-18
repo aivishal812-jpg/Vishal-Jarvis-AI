@@ -122,6 +122,7 @@ final class PhoneCallGuard {
         // never touch the audio mode — the system owns it during a call.
         handoverAtMs = System.currentTimeMillis();
         handover(false);
+        scheduleFailsafe();
       }
       outgoingExpected = false;
     } else if (state == TelephonyManager.CALL_STATE_IDLE) {
@@ -191,7 +192,12 @@ final class PhoneCallGuard {
    * leaving it paused forever.
    */
   private static void scheduleFailsafe() {
+    // Poll every second from 3s after handover. The old failsafe waited
+    // 60s+ before resuming when telephony callbacks could not run
+    // (READ_PHONE_STATE denied), so after a real call ended VJ stayed
+    // silent for over a minute thinking the call was still going.
     main.postDelayed(new Runnable() {
+      private int idleChecks;
       @Override public void run() {
         if (!carrierCallActive) return;
         Context context = app;
@@ -200,7 +206,8 @@ final class PhoneCallGuard {
         boolean inCall = false;
         try {
           AudioManager am = context.getSystemService(AudioManager.class);
-          if (am != null && am.getMode() == AudioManager.MODE_IN_CALL) inCall = true;
+          if (am != null && (am.getMode() == AudioManager.MODE_IN_CALL
+              || am.getMode() == AudioManager.MODE_IN_COMMUNICATION)) inCall = true;
         } catch (RuntimeException ignored) { }
         try {
           if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
@@ -211,14 +218,17 @@ final class PhoneCallGuard {
             }
           }
         } catch (RuntimeException ignored) { }
-        if (!inCall && elapsed > 60_000L) {
+        if (inCall) { idleChecks = 0; }
+        else if (elapsed > 8000L && ++idleChecks >= 2) {
+          // Two consecutive idle seconds and the call had time to start:
+          // it has ended (or never materialised). Resume within ~1s.
           carrierCallActive = false;
           outgoingExpected = false;
           resumeAfterCall(context);
           return;
         }
-        main.postDelayed(this, 15_000L);
+        main.postDelayed(this, 1000L);
       }
-    }, 20_000L);
+    }, 3000L);
   }
 }
