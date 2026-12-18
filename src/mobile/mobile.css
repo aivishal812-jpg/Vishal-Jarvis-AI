@@ -1711,3 +1711,150 @@ dialog input:not([type=checkbox]):not([type=range]):focus,dialog select:focus{
   animation-duration:.001ms!important;animation-iteration-count:1!important;
   transition-duration:.001ms!important;
 }
+
+/* ---------- Voice Live particle-orb screen (Claude-style) ---------- */
+.live-orb-screen{
+  position:fixed;
+  inset:0;
+  z-index:40;
+  background:
+    radial-gradient(120% 90% at 50% 42%, #201d1a 0%, #191919 46%, #141414 100%);
+  color:#f5f2ec;
+  overflow:hidden;
+  touch-action:none;
+  -webkit-user-select:none;
+  user-select:none;
+}
+.live-orb-screen[hidden]{display:none}
+.live-orb-canvas{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  display:block;
+  pointer-events:none;
+}
+.live-orb-glow{
+  position:absolute;
+  left:0;
+  top:0;
+  width:420px;
+  height:420px;
+  border-radius:50%;
+  pointer-events:none;
+  opacity:0;
+  will-change:transform,opacity;
+}
+.live-orb-glow-warm{
+  background:radial-gradient(circle, rgba(214,144,62,.30) 0%, rgba(160,96,38,.13) 42%, rgba(120,70,26,0) 70%);
+}
+.live-orb-glow-cool{
+  background:radial-gradient(circle, rgba(110,168,164,.26) 0%, rgba(70,116,118,.11) 42%, rgba(50,86,90,0) 70%);
+}
+.live-orb-transcript{
+  position:absolute;
+  top:max(64px,calc(env(safe-area-inset-top) + 52px));
+  left:28px;
+  right:76px;
+  max-height:52vh;
+  overflow:hidden;
+  font-family:Georgia,"Times New Roman","Noto Serif Bengali","Noto Serif",serif;
+  font-size:clamp(24px,6.4vw,30px);
+  line-height:1.42;
+  font-weight:400;
+  letter-spacing:.1px;
+  color:rgba(232,228,220,.52);
+  pointer-events:none;
+  mask-image:linear-gradient(to bottom, transparent 0, #000 36px);
+  -webkit-mask-image:linear-gradient(to bottom, transparent 0, #000 36px);
+}
+.live-orb-word{
+  display:inline;
+  animation:live-orb-word-in .45s cubic-bezier(.16,1,.3,1) both;
+}
+.live-orb-word.is-current{color:#fffdf8}
+@keyframes live-orb-word-in{
+  from{opacity:0;filter:blur(3px)}
+  to{opacity:1;filter:blur(0)}
+}
+.live-orb-status{
+  position:absolute;
+  left:0;
+  right:0;
+  bottom:max(118px,calc(env(safe-area-inset-bottom) + 110px));
+  text-align:center;
+  font-size:15px;
+  font-weight:400;
+  letter-spacing:.2px;
+  color:rgba(220,216,208,.62);
+  pointer-events:none;
+  padding:0 96px;
+}
+.live-orb-screen[data-live-state="speaking"] .live-orb-status{display:none}
+.live-orb-btn{
+  position:absolute;
+  bottom:max(34px,calc(env(safe-area-inset-bottom) + 26px));
+  width:60px;
+  height:60px;
+  border:0;
+  border-radius:50%;
+  background:rgba(255,255,255,.09);
+  color:#f5f2ec;
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  transition:background .2s ease, transform .15s ease;
+}
+.live-orb-btn:active{transform:scale(.94);background:rgba(255,255,255,.16)}
+.live-orb-close{left:28px}
+.live-orb-mic{right:28px}
+.live-orb-mic.is-muted{background:rgba(255,255,255,.2);color:#ffb4a2}
+.live-orb-gear{
+  position:absolute;
+  top:max(18px,calc(env(safe-area-inset-top) + 10px));
+  right:20px;
+  width:44px;
+  height:44px;
+  border:0;
+  border-radius:50%;
+  background:transparent;
+  color:rgba(240,236,228,.72);
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+}
+.live-orb-gear:active{background:rgba(255,255,255,.1)}
+.live-orb-user-caption{
+  position:absolute;
+  left:28px;
+  right:28px;
+  bottom:max(152px,calc(env(safe-area-inset-bottom) + 144px));
+  text-align:center;
+  font-size:14px;
+  font-style:italic;
+  color:rgba(220,216,208,.48);
+  pointer-events:none;
+  opacity:0;
+  transition:opacity .35s ease;
+}
+.live-orb-user-caption.has-text{opacity:1}
+.live-orb-tool-pill{
+  position:absolute;
+  top:max(20px,calc(env(safe-area-inset-top) + 12px));
+  left:50%;
+  transform:translateX(-50%);
+  max-width:72vw;
+  padding:8px 16px;
+  border-radius:999px;
+  background:rgba(255,255,255,.1);
+  color:rgba(245,242,236,.88);
+  font-size:13px;
+  letter-spacing:.2px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  pointer-events:none;
+}
+.live-orb-tool-pill[hidden]{display:none}

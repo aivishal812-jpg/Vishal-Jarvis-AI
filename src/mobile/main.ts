@@ -3,6 +3,7 @@ import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction } from './actions';
 import { LiveCloudOrb } from './LiveCloudOrb';
+import { LiveOrbScreen, type LiveOrbState } from './LiveOrb';
 import { ICONS, type StageActivityState } from './visualizer';
 import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
 import {
@@ -82,6 +83,7 @@ interface Bridge {
   studio3dBridgeCall?(reqId: string, action: string, payloadJson: string): void;
   launchNativeArSceneViewer?(glbUrl: string, title: string): void;
   setProactiveMode?(enabled: boolean): void;
+  setLiveMuted?(muted: boolean): void;
   requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; saveCanvasPng?(dataUrl: string, filename: string): void; saveCanvasVideo?(dataUrl: string, filename: string): void; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openCamera?(): void; pickFile?(): void; clearFile?(): void;
   selectGeminiModel?(model: string): string; refreshGeminiModels?(): void;
@@ -101,6 +103,12 @@ const fallbackState: AppState = { history: [], model: 'gemini-2.5-flash', qualit
 let state: AppState = bridge ? JSON.parse(bridge.getState()) : fallbackState;
 
 let orb: LiveCloudOrb | null = null;
+let liveOrb: LiveOrbScreen | null = null;
+let liveMuted = false;
+let liveThinkingTimer: ReturnType<typeof setTimeout> | undefined;
+let liveTranscriptNeedsClear = false;
+let liveNativeDeltaSeen = false;
+let liveUserCaption = '';
 let busy = false;
 let requestId = '';
 let foreground = true;
@@ -174,6 +182,10 @@ function cancelMobileActions() {
 }
 
 function stopVoice() {
+  clearTimeout(liveThinkingTimer);
+  if (liveOrb && document.getElementById('live-orb-screen')?.dataset.liveState !== 'error') liveOrb.hide();
+  liveMuted = false;
+  liveOrb?.setMuted(false);
   backgroundLive = false;
   const wasNative = nativeLiveActive;
   nativeLiveActive = false;
@@ -364,6 +376,8 @@ app.innerHTML = `
       <div id="avatar"></div>
     </button>
   </main>
+
+  <section id="live-orb-screen" aria-label="Voice Live" hidden></section>
 
   <section id="chat-sheet" class="chat-sheet" aria-label="Live AI conversation" aria-hidden="true">
     <header class="chat-sheet-head">
@@ -676,6 +690,7 @@ function toast(message: string, duration = 2600) {
 function setStageState(next: StageActivityState) {
   el('stage').dataset.stageState = next;
   orb?.setState(next, liveSession?.inputAnalyser ?? null, liveSession?.outputAnalyser ?? null);
+  if (next === 'thinking' && liveOrb?.isVisible) liveOrb.setState('thinking');
 }
 
 function setDrawerOpen(open: boolean) {
@@ -1634,7 +1649,7 @@ function liveState(value: LiveState | 'thinking') {
     ? 'speaking'
     : value === 'listening'
       ? 'listening'
-      : (value === 'connecting' || value === 'thinking')
+      : (value === 'connecting' || value === 'reconnecting' || value === 'thinking')
         ? 'thinking'
         : 'idle';
   setStageState(stage);
@@ -1642,6 +1657,42 @@ function liveState(value: LiveState | 'thinking') {
     activity: stage === 'speaking' ? 'talking' : stage,
     outputAnalyser: liveSession?.outputAnalyser ?? null,
     inputAnalyser: liveSession?.inputAnalyser ?? null,
+  });
+  // Fullscreen particle-orb Live screen mirrors the same state machine.
+  if (value === 'disconnected') {
+    clearTimeout(liveThinkingTimer);
+    if (document.getElementById('live-orb-screen')?.dataset.liveState !== 'error') liveOrb?.hide();
+    liveMuted = false;
+    liveOrb?.setMuted(false);
+  } else {
+    if (value === 'speaking') {
+      clearTimeout(liveThinkingTimer);
+      vibe(6); // subtle haptic as the assistant starts speaking
+    }
+    if (value === 'listening') { liveOrb?.flushTranscript(); liveTranscriptNeedsClear = true; }
+    if (value === 'speaking') liveUserCaption = '';
+    liveOrb?.setAnalysers(liveSession?.inputAnalyser ?? null, liveSession?.outputAnalyser ?? null);
+    liveOrb?.show(value as LiveOrbState);
+    orb?.stop(); // home orb pauses while the Live screen owns the display
+  }
+}
+
+function toggleLiveMute() {
+  liveMuted = !liveMuted;
+  vibe(8);
+  liveSession?.setMuted(liveMuted);
+  bridge?.setLiveMuted?.(liveMuted);
+  liveOrb?.setMuted(liveMuted);
+  if (liveMuted) liveOrb?.setUserCaption('');
+}
+
+function initLiveOrb() {
+  liveOrb?.dispose();
+  liveOrb = new LiveOrbScreen(el('live-orb-screen'), {
+    onClose: () => { vibe(10); stopVoice(); setStageState('idle'); },
+    onToggleMute: toggleLiveMute,
+    onSettings: () => openSettings(),
+    onHide: () => { if (foreground && !document.hidden) orb?.start(); },
   });
 }
 
@@ -1691,6 +1742,10 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'tool-call') {
     setStageState('thinking');
+    if (liveOrb?.isVisible) {
+      const actionName = String(event.args?.action || event.name || 'action').replace(/_/g, ' ');
+      liveOrb.showToolPill(`⚙ ${actionName}`);
+    }
     vibe(6);
     return;
   }
@@ -1704,6 +1759,7 @@ window.MyraaEvents = event => {
     return;
   }
   if (event.type === 'tool-result') {
+    liveOrb?.hideToolPill();
     const result = event.result || {};
     const good = ['opened', 'play_started', 'search_opened', 'settings_opened', 'torch_changed', 'alarm_opened', 'timer_opened', 'event_opened', 'navigated', 'shared', 'copied', 'media_sent', 'volume_changed', 'info', 'apps', 'saved', 'call_started', 'sent', 'sent_unverified', 'sms_queued', 'sms_delivered_to_network', 'reminder_set', 'reminders', 'cancelled', 'notes', 'deleted', 'notifications', 'cleared', 'calendar', 'weather', 'briefing', 'ringing', 'stopped', 'busy_mode_changed', 'locked', 'download_started', 'already_installed', 'inspected', 'tapped', 'typed', 'scrolled', 'done', 'canvas_opened', 'coding_started', 'vault_saved', 'vault_updated', 'proactive_changed', 'voice_muted', 'wifi_connecting', 'wifi_revealed', 'wifi_vault_opened', 'wifi_vault_updated', 'map_opened', 'mcp_opened', 'mcp_updated', 'mcp_tools', 'mcp_result'].includes(result.status);
     if (!good && result.message) toast(result.message, 3400);
@@ -1918,6 +1974,16 @@ window.MyraaEvents = event => {
     if (event.error && event.text) {
       toast(String(event.text), 4000);
     }
+    if (event.role === 'user' && event.text) {
+      liveUserCaption = String(event.text);
+      if (!liveMuted) liveOrb?.setUserCaption(liveUserCaption);
+      if (!event.partial) { liveTranscriptNeedsClear = true; liveNativeDeltaSeen = false; }
+    }
+    if (event.role === 'model' && event.text) {
+      if (liveTranscriptNeedsClear) { liveOrb?.clearTranscript(); liveTranscriptNeedsClear = false; }
+      if (event.delta) { liveNativeDeltaSeen = true; liveOrb?.appendTranscript(String(event.text)); }
+      else if (event.final && !liveNativeDeltaSeen) liveOrb?.appendTranscriptFinal(String(event.text));
+    }
     if (event.state) {
       const st = event.state as LiveState | 'thinking';
       nativeLiveActive = st !== 'disconnected';
@@ -2034,7 +2100,7 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'speech' && !liveSession) {
     if (nativeLiveActive) {
-      setStageState(event.active ? 'speaking' : 'listening');
+      liveState(event.active ? 'speaking' : 'listening');
     } else {
       setStageState(event.active ? 'speaking' : 'idle');
     }
@@ -2065,6 +2131,8 @@ function toggleVoiceMic() {
     const isNowActive = el('stage').dataset.stageState === 'idle';
     el('voice').setAttribute('aria-pressed', String(isNowActive));
     setStageState(isNowActive ? 'listening' : 'idle');
+    if (isNowActive) liveOrb?.show('listening');
+    else liveOrb?.hide();
     return;
   }
   if (!hasGeminiKey()) {
@@ -2073,6 +2141,8 @@ function toggleVoiceMic() {
     return;
   }
   bridge.stopSpeech();
+  liveUserCaption = '';
+  liveTranscriptNeedsClear = true;
   liveHadConnected = false;
   triedNativeFallback = false;
   const session = new MyraaAudioSession({
@@ -2095,18 +2165,36 @@ function toggleVoiceMic() {
       if (liveSession !== session) return;
       liveState(st);
     },
-    onTranscription: () => { /* Voice-only pure orb screen: keep zero text clutter */ },
+    onTranscription: (role, text) => {
+      if (!text) return;
+      if (role === 'model') {
+        clearTimeout(liveThinkingTimer);
+        if (liveTranscriptNeedsClear) { liveOrb?.clearTranscript(); liveTranscriptNeedsClear = false; }
+        liveOrb?.appendTranscript(text);
+      } else {
+        liveUserCaption = (liveUserCaption + text).slice(-240);
+        if (!liveMuted) liveOrb?.setUserCaption(liveUserCaption);
+        // User finished speaking -> thinking ring until audio starts.
+        clearTimeout(liveThinkingTimer);
+        liveThinkingTimer = setTimeout(() => {
+          if (liveSession && liveSession.getState() === 'listening') liveState('thinking');
+        }, 850);
+      }
+    },
     onToolCall: (name, args, callback) => {
+      const actionName = String((args as any)?.action || (args as any)?.name || name || 'action').replace(/_/g, ' ');
+      liveOrb?.showToolPill(`⚙ ${actionName}`);
+      const done = (result: Record<string, unknown>) => { liveOrb?.hideToolPill(); callback(result); };
       if (name === 'remember_fact') {
         let result: Record<string, unknown> = { status: 'rejected', message: 'Memory is unavailable.' };
         try {
           const parsed = JSON.parse(bridge?.rememberFact(String((args as any)?.fact || '')) || '{}');
           if (parsed.status) result = parsed;
         } catch { /* ignore */ }
-        callback(result);
+        done(result);
         return;
       }
-      if (name !== 'mobile_action') { callback({ status: 'unsupported', message: 'That tool is unavailable on mobile.' }); return; }
+      if (name !== 'mobile_action') { done({ status: 'unsupported', message: 'That tool is unavailable on mobile.' }); return; }
       setStageState('thinking');
       void runMobileAction(name, args).then(result => {
         if (result?.action && typeof args === 'object') void runMobileWithFollowUp;
@@ -2115,7 +2203,7 @@ function toggleVoiceMic() {
           liveSession?.sendVideoFrame(shot);
           try { delete result.data.screenshotBase64; } catch { /* ignore */ }
         }
-        callback(result);
+        done(result);
       });
     },
     onError: message => {
@@ -2129,7 +2217,7 @@ function toggleVoiceMic() {
         bridge.startLiveNative(crypto.randomUUID());
         return;
       }
-      if (message) toast(message, 3400);
+      if (message) { toast(message, 3400); liveOrb?.showError(message); }
       stopVoice();
     },
   });
@@ -2677,9 +2765,13 @@ window.addEventListener('myraa:stop-live', () => { stopVoice(); setStageState('i
 window.addEventListener('myraa:pause-live', event => {
   const paused = !!(event as CustomEvent)?.detail?.paused;
   liveSession?.setMuted(paused);
-  setStageState(paused ? 'idle' : 'listening');
+  liveMuted = paused;
+  liveOrb?.setMuted(paused);
+  // Muting the mic keeps the Live screen in its current state; only the
+  // home stage (no overlay) falls back to idle.
+  if (!liveOrb?.isVisible) setStageState(paused ? 'idle' : 'listening');
 });
-window.addEventListener('pagehide', () => { stopVoice(); orb?.dispose(); });
+window.addEventListener('pagehide', () => { stopVoice(); orb?.dispose(); liveOrb?.dispose(); });
 window.addEventListener('offline', () => { toast('Offline', 2500); });
 window.__mobileDiagnostics = () => ({ ...(orb?.diagnostics || {}), audio: lastAudioDiag || {} });
 window.MyraaNativeAudio = (payload, speech) => { liveSession?.ingestNativePcm(payload, !!speech); };
@@ -2796,6 +2888,7 @@ document.getElementById('live-code-bar-stop')?.addEventListener('click', () => {
 renderStudioVault();
 refreshSettings();
 initOrb();
+initLiveOrb();
 {
   const pro = state.pro;
   if (pro) el('pro-status').textContent = `Wake word: ${pro.wakeWord ? 'on' : 'off'} · Proactive: ${pro.proactiveMode !== false ? 'on' : 'off'} · Busy Mode: ${pro.busyMode ? (pro.busyAutoReply ? 'on (auto-reply)' : 'on') : 'off'} · Vault: ${pro.vaultCount ?? 0} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;

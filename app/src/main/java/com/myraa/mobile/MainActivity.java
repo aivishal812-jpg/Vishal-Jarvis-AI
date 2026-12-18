@@ -844,11 +844,15 @@ public class MainActivity extends Activity {
         }
       }
       maxDisplayRefreshHz = Math.max(60, Math.round(bestHz));
+      // Explicitly request the fastest rate (up to 120Hz+) for this window
+      // so WebView rAF can run at full display rate during Voice Live,
+      // even when the best mode is already the current mode.
+      android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+      lp.preferredRefreshRate = bestHz;
       if (best != null && current != null && best.getModeId() != current.getModeId()) {
-        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.preferredDisplayModeId = best.getModeId();
-        getWindow().setAttributes(lp);
       }
+      getWindow().setAttributes(lp);
     } catch (RuntimeException ignored) { }
   }
 
@@ -1303,6 +1307,8 @@ public class MainActivity extends Activity {
     @JavascriptInterface public void cancelMobileAction(String id){if(id!=null)runOnUiThread(()->mobileActions.cancel(id));}
     @JavascriptInterface public void openFloatingSettings(){runOnUiThread(()->startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName()))));}
     @JavascriptInterface public void endLive() { runOnUiThread(() -> cancelLive()); }
+    /** Mic mute toggle from the Voice Live screen (native recognizer + capture). */
+    @JavascriptInterface public void setLiveMuted(boolean muted) { setLivePaused(muted, false); }
     @JavascriptInterface public void renewLive(String id) {
       if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
       runOnUiThread(() -> {
@@ -2511,12 +2517,15 @@ public class MainActivity extends Activity {
     }
     if (triggerFlush) flushPendingNativeAudio();
   }
-  private void setLivePaused(boolean pause) {
+  private void setLivePaused(boolean pause) { setLivePaused(pause, true); }
+
+  /** @param stopSpeech full pause also silences TTS; mic-mute must not. */
+  private void setLivePaused(boolean pause, boolean stopSpeech) {
     livePaused = pause;
     if (pause) clearPendingAudioQueue();
     runOnUiThread(() -> {
       if (pause) {
-        cancelTtsWatchdog();
+        if (stopSpeech) cancelTtsWatchdog();
         resetNativeVadBuffer();
         if (pendingNativeListenTask != null) {
           mainHandler.removeCallbacks(pendingNativeListenTask);
@@ -2525,7 +2534,7 @@ public class MainActivity extends Activity {
         nativeListeningUiSynced = false;
         stopNativeRecognizer();
         BeepMuter.unmuteLater(600);
-        if (tts != null && AiTaskEvents.speaking) {
+        if (stopSpeech && tts != null && AiTaskEvents.speaking) {
           try { tts.stop(); } catch (RuntimeException ignored) { }
           AiTaskEvents.speaking = false;
         }
