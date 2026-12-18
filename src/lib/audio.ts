@@ -591,8 +591,18 @@ export class MyraaAudioSession {
     base64Data: string,
     metadata: { changeScore?: number; heartbeat?: boolean } = {},
   ) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.currentState !== "disconnected") {
+    // Send even while setup is still completing: the transport buffers the
+    // latest frame and flushes it on setupComplete, so a question asked
+    // right after tapping the video button already has a frame to answer from.
+    if (this.ws && this.ws.readyState !== WebSocket.CLOSED && this.currentState !== "disconnected") {
       this.ws.send(JSON.stringify({ type: "video", video: base64Data, ...metadata }));
+    }
+  }
+
+  /** Mid-session context note (e.g. camera on/off routing), no reply expected. */
+  public sendContextNote(text: string) {
+    if (this.ws && this.ws.readyState !== WebSocket.CLOSED && this.currentState !== "disconnected" && text) {
+      this.ws.send(JSON.stringify({ type: "contextNote", text }));
     }
   }
 

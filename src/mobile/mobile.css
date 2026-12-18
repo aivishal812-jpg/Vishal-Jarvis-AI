@@ -1977,3 +1977,8 @@ html,body,#app{background:#191919}
 .composer-dock{
   padding-right:max(176px,calc(env(safe-area-inset-right) + 168px));
 }
+
+/* ---------- v2.1.8 smoothness ---------- */
+/* Orb canvas on its own compositor layer; glow already transform-only. */
+.live-orb-canvas{will-change:transform;contain:strict}
+.live-orb-screen{contain:layout paint}

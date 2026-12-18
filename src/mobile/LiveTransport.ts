@@ -1,5 +1,13 @@
 import type { AudioSocket } from '../lib/audio';
 import { LIVE_TOOLS } from './actions';
+import { cameraContextNote, liveToolsForCamera, screenReadGuard, visualRoutingInstruction } from './liveRouting';
+
+export interface MobileLiveTransportOptions {
+  /** Live camera intent/stream state, read fresh at every (re)connect setup. */
+  isCameraOn?: () => boolean;
+  /** Fired on every setupComplete (incl. reconnects) so camera frame+note can be (re)sent. */
+  onSetupComplete?: () => void;
+}
 
 export interface MobileLiveBridge { startLive(id: string): void; endLive(): void; renewLive?(id: string): void; }
 
@@ -38,6 +46,10 @@ export class MobileLiveTransport implements AudioSocket {
   private setupCompleteForThisSocket = false;
   private hadSetupComplete = false;
   private pendingAudio: string[] = [];
+  /** Latest camera frame captured before setupComplete; flushed on ready. */
+  private pendingVideoFrame = '';
+  /** Camera on/off context notes queued before setupComplete. */
+  private pendingContextNotes: string[] = [];
   private pendingAudioChars = 0;
   private toolCalls = new Map<string, { id?: string; name: string }>();
   private id = crypto.randomUUID();
@@ -50,7 +62,7 @@ export class MobileLiveTransport implements AudioSocket {
   private extras = true;
   private goAwayPending = false;
   private goAwayTimer: ReturnType<typeof setTimeout> | null = null;
-  constructor(private bridge: MobileLiveBridge) {
+  constructor(private bridge: MobileLiveBridge, private options: MobileLiveTransportOptions = {}) {
     window.addEventListener('myraa:mobile-live', this.nativeEvent);
     window.addEventListener('myraa:native-handoff', this.onNativeHandoff);
     this.timeout = setTimeout(() => this.fail('Live voice timed out while connecting. Check your connection and Live model access.'), 35000);
@@ -163,8 +175,8 @@ export class MobileLiveTransport implements AudioSocket {
           // Guarded by `extras`: if the server rejects languageCode, relaxSetup
           // drops it (with the other optional fields) and the retry connects plain.
           ...(this.extras ? { languageCode: /^[a-z]{2,3}-[A-Z]{2}$/.test(value.language || '') ? value.language : 'bn-IN' } : {}) } },
-        systemInstruction: { parts: [{ text: value.instruction || 'You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali unless the user speaks another language. Use mobile_action for calls to saved contacts by name, flashlight on/off, and Wi-Fi settings. For saved-contact calls, pass the spoken contact name as recipient; do not ask for a number unless no contact is found. For Wi-Fi, explain that Android opens the Internet panel and the user must switch Wi-Fi on there.' }] },
-        inputAudioTranscription: {}, outputAudioTranscription: {}, tools: [{ functionDeclarations: LIVE_TOOLS }],
+        systemInstruction: { parts: [{ text: (value.instruction || 'You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali unless the user speaks another language. Use mobile_action for calls to saved contacts by name, flashlight on/off, and Wi-Fi settings. For saved-contact calls, pass the spoken contact name as recipient; do not ask for a number unless no contact is found. For Wi-Fi, explain that Android opens the Internet panel and the user must switch Wi-Fi on there.') + visualRoutingInstruction(this.cameraOn()) }] },
+        inputAudioTranscription: {}, outputAudioTranscription: {}, tools: [{ functionDeclarations: liveToolsForCamera(this.cameraOn(), LIVE_TOOLS) }],
         realtimeInputConfig: {
           automaticActivityDetection: {
             disabled: false,
@@ -213,11 +225,20 @@ export class MobileLiveTransport implements AudioSocket {
           }, LIVE_HEALTHY_SURVIVAL_MS);
           this.packet({ type: 'status', status: 'connected' });
           this.flushPendingAudio();
+          this.flushPendingVideoAndNotes();
+          try { this.options.onSetupComplete?.(); } catch { /* camera resend must not kill the session */ }
         }
         for (const call of data.toolCall?.functionCalls || []) {
           const callId = call.id || crypto.randomUUID();
           if (this.toolCalls.has(callId)) continue;
           if (this.toolCalls.size >= 128) { this.fail('Too many actions in this call. Reconnect to continue.'); return; }
+          // Hard routing guard: camera on -> a screen-read call is never
+          // executed; the model is redirected to the video frames instead.
+          const redirect = screenReadGuard(this.cameraOn(), call.name, call.args || {});
+          if (redirect) {
+            socket.send(JSON.stringify({ toolResponse: { functionResponses: [{ ...(call.id ? { id: call.id } : {}), name: call.name, response: redirect }] } }));
+            continue;
+          }
           this.toolCalls.set(callId, { id: call.id, name: call.name });
           try {
             this.packet({ type: 'toolCall', callId, name: call.name, args: call.args || {} });
@@ -260,6 +281,33 @@ export class MobileLiveTransport implements AudioSocket {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
     this.socket.send(JSON.stringify({ realtimeInput: { audio: { data: audio, mimeType: 'audio/pcm;rate=16000' } } }));
   }
+  private cameraOn(): boolean {
+    try { return !!this.options.isCameraOn?.(); } catch { return false; }
+  }
+  private sendVideoFrameNow(frame: string) {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN || !frame) return;
+    this.socket.send(JSON.stringify({ realtimeInput: { video: { data: frame, mimeType: 'image/jpeg' } } }));
+  }
+  private sendContextNoteNow(text: string) {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN || !text) return;
+    this.socket.send(JSON.stringify({
+      clientContent: { turns: [{ role: 'user', parts: [{ text }] }], turnComplete: false },
+    }));
+  }
+  private flushPendingVideoAndNotes() {
+    const notes = this.pendingContextNotes.splice(0);
+    for (const note of notes) this.sendContextNoteNow(note);
+    if (this.cameraOn()) {
+      // Re-assert routing on every (re)connect: a resumed session may have
+      // lost the camera context even though the preview never stopped.
+      this.sendContextNoteNow(cameraContextNote(true));
+    }
+    if (this.pendingVideoFrame) {
+      const frame = this.pendingVideoFrame;
+      this.pendingVideoFrame = '';
+      this.sendVideoFrameNow(frame);
+    }
+  }
   private flushPendingAudio() {
     const queued = this.pendingAudio.splice(0);
     this.pendingAudioChars = 0;
@@ -273,7 +321,12 @@ export class MobileLiveTransport implements AudioSocket {
       if (!this.closed && this.readyState !== 3) {
         try {
           const data = JSON.parse(raw);
-          if (typeof data?.audio === 'string' && data.audio) {
+          if (data?.type === 'video' && typeof data.video === 'string' && data.video) {
+            this.pendingVideoFrame = data.video; // latest only
+          } else if (data?.type === 'contextNote' && typeof data.text === 'string' && data.text) {
+            this.pendingContextNotes.push(data.text);
+            if (this.pendingContextNotes.length > 4) this.pendingContextNotes.shift();
+          } else if (typeof data?.audio === 'string' && data.audio) {
             this.pendingAudio.push(data.audio);
             this.pendingAudioChars += data.audio.length;
             while (this.pendingAudioChars > LIVE_AUDIO_BUFFER_MAX_CHARS && this.pendingAudio.length > 1) {
@@ -289,7 +342,8 @@ export class MobileLiveTransport implements AudioSocket {
       // Real-time audio: if the network is behind, drop instead of building up seconds of lag.
       if (this.socket.bufferedAmount > 48000) return;
       this.sendAudioChunk(data.audio);
-    } else if (data.type === 'video' && data.video) this.socket.send(JSON.stringify({ realtimeInput: { video: { data: String(data.video), mimeType: 'image/jpeg' } } }));
+    } else if (data.type === 'video' && data.video) this.sendVideoFrameNow(String(data.video));
+    else if (data.type === 'contextNote' && data.text) this.sendContextNoteNow(String(data.text));
     // Live expects typed user turns as clientContent, not as realtimeInput.text.
     else if (data.type === 'text' && data.text) this.socket.send(JSON.stringify({
       clientContent: { turns: [{ role: 'user', parts: [{ text: String(data.text) }] }], turnComplete: true },
@@ -310,6 +364,7 @@ export class MobileLiveTransport implements AudioSocket {
     if (this.recoverTimer) { clearTimeout(this.recoverTimer); this.recoverTimer = null; }
     this.clearSurvivalTimer();
     this.pendingAudio = []; this.pendingAudioChars = 0;
+    this.pendingVideoFrame = ''; this.pendingContextNotes = [];
     this.clearGoAway();
     window.removeEventListener('myraa:mobile-live', this.nativeEvent);
     window.removeEventListener('myraa:native-handoff', this.onNativeHandoff);

@@ -3,6 +3,7 @@ import { MyraaAudioSession, type LiveState } from '../lib/audio';
 import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction } from './actions';
 import { LiveOrbScreen, type LiveOrbState } from './LiveOrb';
+import { cameraContextNote, screenReadGuard } from './liveRouting';
 import { ICONS, type StageActivityState } from './visualizer';
 import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
 import {
@@ -111,6 +112,11 @@ let liveCameraStream: MediaStream | null = null;
 let liveCameraTimer: ReturnType<typeof setInterval> | undefined;
 let liveCameraFacing: 'environment' | 'user' = 'environment';
 let liveCameraStarting = false;
+/** Camera intent: true from the video tap until toggle-off/X, across connect/reconnect. */
+let liveCameraIntent = false;
+let liveCameraFrameInFlight = false;
+let liveCameraLastFrameAt = 0;
+function liveCameraOn(): boolean { return liveCameraIntent || liveCameraStarting || !!liveCameraStream; }
 let busy = false;
 let requestId = '';
 let foreground = true;
@@ -184,7 +190,7 @@ function cancelMobileActions() {
 }
 
 function stopVoice() {
-  stopLiveCamera();
+  stopLiveCamera(false);
   clearTimeout(liveThinkingTimer);
   document.documentElement.dataset.liveActive = 'false';
   if (liveOrb && document.getElementById('live-orb-screen')?.dataset.liveState !== 'error') liveOrb.hide();
@@ -1614,15 +1620,23 @@ function liveState(value: LiveState | 'thinking') {
 // ---- Live camera (Gemini Live video): preview + ~1fps JPEG frames ----
 // Frames ride the existing realtimeInput.video path in LiveTransport
 // (image/jpeg), the same format Gemini Live expects for camera input.
-function sendLiveCameraFrame() {
-  if (!liveCameraStream || !liveSession) return;
-  try {
-    const frame = liveOrb?.captureJpegBase64(768, 0.6);
-    if (frame) liveSession.sendVideoFrame(frame);
-  } catch { /* one bad frame must never kill the audio session */ }
+function sendLiveCameraFrame(force = false) {
+  if (!liveCameraStream || !liveSession || liveCameraFrameInFlight) return;
+  const now = performance.now();
+  if (!force && now - liveCameraLastFrameAt < 450) return;
+  liveCameraLastFrameAt = now;
+  liveCameraFrameInFlight = true;
+  const session = liveSession;
+  // Async JPEG encode (toBlob/OffscreenCanvas) keeps capture off the orb's
+  // frame path; sync fallback inside captureJpegBase64Async if needed.
+  void (liveOrb?.captureJpegBase64Async(768, 0.55) ?? Promise.resolve(null))
+    .then(frame => { if (frame && liveSession === session) session.sendVideoFrame(frame); })
+    .catch(() => { /* one bad frame must never kill the audio session */ })
+    .finally(() => { liveCameraFrameInFlight = false; });
 }
 
 async function startLiveCamera() {
+  liveCameraIntent = true;
   if (liveCameraStream || liveCameraStarting) return;
   if (!navigator.mediaDevices?.getUserMedia) {
     toast('Live camera এই ডিভাইসে পাওয়া যাচ্ছে না। / Live camera is unavailable on this device.', 3200);
@@ -1642,16 +1656,22 @@ async function startLiveCamera() {
     liveCameraStream = stream;
     liveOrb?.setCameraPreview(stream);
     liveOrb?.setCameraActive(true);
+    // Tell the model NOW that visual questions are camera questions.
+    // If setup is still completing, the transport queues this note and
+    // the first frame, then flushes both on setupComplete.
+    liveSession?.sendContextNote(cameraContextNote(true));
     clearInterval(liveCameraTimer);
-    // First frame soon after start so "what do you see?" works immediately,
-    // then a steady 1fps (Gemini Live video rate; more only adds lag/cost).
-    setTimeout(sendLiveCameraFrame, 350);
-    liveCameraTimer = setInterval(sendLiveCameraFrame, 1000);
+    // Frames immediately + shortly after start so "what do you see?"
+    // works at once, then a steady 1fps (more only adds lag/cost).
+    setTimeout(() => sendLiveCameraFrame(true), 120);
+    setTimeout(() => sendLiveCameraFrame(true), 600);
+    liveCameraTimer = setInterval(() => sendLiveCameraFrame(), 1000);
     if (nativeLiveActive && !liveSession) {
       toast('Camera preview চালু, কিন্তু Jarvis দেখতে পেতে Gemini Live লাগবে। / Preview on; Gemini Live is needed for Jarvis to see.', 3400);
     }
   } catch {
     liveCameraStream = null;
+    liveCameraIntent = false;
     liveOrb?.setCameraActive(false);
     toast('Camera permission দাও, তাহলেই Jarvis দেখতে পাবে। Voice চলতেই থাকবে। / Allow Camera permission so Jarvis can see. Voice keeps working.', 3800);
   } finally {
@@ -1659,7 +1679,9 @@ async function startLiveCamera() {
   }
 }
 
-function stopLiveCamera() {
+function stopLiveCamera(notify = true) {
+  const wasOn = liveCameraOn();
+  liveCameraIntent = false;
   clearInterval(liveCameraTimer);
   liveCameraTimer = undefined;
   if (liveCameraStream) {
@@ -1670,6 +1692,8 @@ function stopLiveCamera() {
   }
   liveOrb?.setCameraPreview(null);
   liveOrb?.setCameraActive(false);
+  // Camera off mid-session: screen reading is allowed again from here.
+  if (notify && wasOn) liveSession?.sendContextNote(cameraContextNote(false));
 }
 
 function toggleLiveCamera() {
@@ -1678,6 +1702,10 @@ function toggleLiveCamera() {
   // From idle home: start the Live session and the camera together, so
   // tapping video is one tap to "Jarvis, look at this".
   const idle = !liveSession && !nativeLiveActive;
+  // Intent first: the Live setup built inside toggleVoiceMic must already
+  // know the camera is coming, so it omits screen-read tools and carries
+  // the camera routing instruction from the very first socket.
+  liveCameraIntent = true;
   if (idle) toggleVoiceMic();
   void startLiveCamera();
 }
@@ -1690,6 +1718,7 @@ async function flipLiveCamera() {
   liveCameraStream = null;
   for (const track of old.getTracks()) { try { track.stop(); } catch { /* ignore */ } }
   await startLiveCamera();
+  if (liveCameraStream) setTimeout(() => sendLiveCameraFrame(true), 250);
   if (!liveCameraStream) {
     // Flip failed (single-camera device): restore the previous facing.
     liveCameraFacing = liveCameraFacing === 'environment' ? 'user' : 'environment';
@@ -2166,7 +2195,15 @@ function toggleVoiceMic() {
   triedNativeFallback = false;
   const session = new MyraaAudioSession({
     connection: {
-      createSocket: () => new MobileLiveTransport(bridge),
+      createSocket: () => new MobileLiveTransport(bridge, {
+        isCameraOn: () => liveCameraOn(),
+        onSetupComplete: () => {
+          // Every (re)connect with camera on: fresh frame immediately, so
+          // re-entering after X never leaves the model frame-blind (which
+          // is what made it reach for the screen reader before).
+          if (liveCameraStream) sendLiveCameraFrame(true);
+        },
+      }),
       outputVolume: currentVoiceVolume(),
       startNativeCapture: async () => {
         if (!bridge.startNativeCapture) return null;
@@ -2191,6 +2228,7 @@ function toggleVoiceMic() {
         if (liveTranscriptNeedsClear) { liveOrb?.clearTranscript(); liveTranscriptNeedsClear = false; }
         liveOrb?.appendTranscript(text);
       } else {
+        if (liveCameraStream) sendLiveCameraFrame();
         liveUserCaption = (liveUserCaption + text).slice(-240);
         if (!liveMuted) liveOrb?.setUserCaption(liveUserCaption);
         // User finished speaking -> thinking ring until audio starts.
@@ -2214,6 +2252,14 @@ function toggleVoiceMic() {
         return;
       }
       if (name !== 'mobile_action') { done({ status: 'unsupported', message: 'That tool is unavailable on mobile.' }); return; }
+      const redirect = screenReadGuard(liveCameraOn(), name, args as Record<string, unknown>);
+      if (redirect) {
+        // Camera on: never touch accessibility; give the model a fresh
+        // frame and send it back to answer from the video.
+        sendLiveCameraFrame(true);
+        done(redirect);
+        return;
+      }
       setStageState('thinking');
       void runMobileAction(name, args).then(result => {
         if (result?.action && typeof args === 'object') void runMobileWithFollowUp;

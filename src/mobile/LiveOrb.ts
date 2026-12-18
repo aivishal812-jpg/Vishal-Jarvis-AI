@@ -50,9 +50,13 @@ export function liveOrbTarget(state: LiveOrbState, width: number, height: number
       return { centerY: bottomCenterY, radius: 0.09, ring: 0, warm: 0, alpha: 1, status: '' };
     case 'idle':
     case 'listening':
-    default:
-      void width;
-      return { centerY: 0.46, radius: 0.325, ring: 0, warm: 1, alpha: 1, status: 'Say something...' };
+    default: {
+      // Radius is a fraction of width, but on short screens (keyboard,
+      // landscape, split-screen) that would push the top of the sphere
+      // off-screen: cap it so the whole orb always fits the height too.
+      const byHeight = width > 0 && height > 0 ? (height * 0.38) / width : 0.325;
+      return { centerY: 0.46, radius: Math.min(0.325, byHeight), ring: 0, warm: 1, alpha: 1, status: 'Say something...' };
+    }
   }
 }
 
@@ -153,12 +157,39 @@ export function cameraFrameSize(videoWidth: number, videoHeight: number, maxSide
  * Drops fast when frames are slow; only climbs back when there is clear
  * headroom, so it never oscillates visibly.
  */
-export function nextQualityTier(tier: number, frameMsEma: number): number {
-  // >19ms EMA means sustained sub-60fps on any display: shed load.
-  // Climb back only with clear 120Hz-class headroom, never oscillate.
-  if (frameMsEma > 19 && tier < LIVE_ORB_TIERS.length - 1) return tier + 1;
-  if (frameMsEma < 7.5 && tier > 0) return tier - 1;
+export function nextQualityTier(tier: number, frameMsEma: number, refreshMs = 1000 / 60): number {
+  // Refresh-aware frame budget: on a 120Hz panel a frame must land inside
+  // ~8.3ms, on 60Hz inside ~16.7ms. Sustained intervals well past the
+  // budget mean dropped frames: shed load. Climb back only with clear
+  // headroom (well under budget), so tiers never oscillate.
+  const budget = Math.min(1000 / 60, Math.max(1000 / 144, refreshMs || 1000 / 60));
+  if (frameMsEma > budget * 1.35 && tier < LIVE_ORB_TIERS.length - 1) return tier + 1;
+  if (frameMsEma < budget * 0.62 && tier > 0) return tier - 1;
   return tier;
+}
+
+/**
+ * Clamp orb geometry so the full sphere (incl. pulse/wave overshoot and
+ * speaking drift) always stays inside the stage with a margin. This is
+ * the hard guarantee against the top of the orb being cut off, whatever
+ * the springs, drift, keyboard or viewport size do.
+ */
+export function clampOrbGeometry(
+  centerX: number,
+  centerY: number,
+  radiusPx: number,
+  width: number,
+  height: number,
+  margin = 10,
+): { centerX: number; centerY: number; radiusPx: number } {
+  const maxRadius = Math.max(8, Math.min(width, height) / 2 - margin);
+  const r = Math.min(Math.max(8, radiusPx), maxRadius);
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  return {
+    centerX: clamp(centerX, r + margin, Math.max(r + margin, width - r - margin)),
+    centerY: clamp(centerY, r + margin, Math.max(r + margin, height - r - margin)),
+    radiusPx: r,
+  };
 }
 
 const VERTEX_SHADER = `
@@ -288,9 +319,12 @@ export class LiveOrbScreen {
   private raf = 0;
   private lastTs = 0;
   private simTime = 0;
-  private tier = 0;
+  private tier = 1; // start at a tier that is smooth on most phones; climb if headroom
   private frameMsEma = 8;
   private framesSinceTierChange = 0;
+  /** Estimated display refresh interval (ms), from the fastest rAF gaps. */
+  private refreshMs = 1000 / 60;
+  private glowCache = '';
   private width = 360;
   private height = 640;
   private dpr = 1;
@@ -309,14 +343,18 @@ export class LiveOrbScreen {
   private outputAnalyser: AnalyserNode | null = null;
   private audioBuf = new Uint8Array(128);
   private wordBuffer = new WordRevealBuffer();
+  private pendingWords: string[] = [];
+  private pendingStagger = false;
+  private revealRaf = 0;
   private wordCount = 0;
   private errorTimer: ReturnType<typeof setTimeout> | undefined;
   private resizeObserver: ResizeObserver | null = null;
 
   private onVisibility = () => {
     if (document.hidden) this.stopLoop();
-    else if (this.visible && !this.paused) this.startLoop();
+    else if (this.visible && !this.paused) { this.measure(); this.startLoop(); }
   };
+  private onViewportChange = () => this.measure();
 
   constructor(host: HTMLElement, callbacks: LiveOrbCallbacks) {
     this.host = host;
@@ -365,11 +403,17 @@ export class LiveOrbScreen {
       callbacks.onStartLive?.();
     });
 
-    this.particles = buildParticles(LIVE_ORB_TIERS[0].particles);
+    this.particles = buildParticles(LIVE_ORB_TIERS[0].particles); // buffer sized for top tier
     this.initRenderer();
     this.resizeObserver = new ResizeObserver(() => this.measure());
     this.resizeObserver.observe(host);
     document.addEventListener('visibilitychange', this.onVisibility);
+    // Keyboard open/close and rotation shrink the visual viewport without
+    // always resizing the fixed host the same way: re-measure on all of
+    // them so the orb geometry (and its clamp) tracks the real stage.
+    window.addEventListener('resize', this.onViewportChange);
+    window.addEventListener('orientationchange', this.onViewportChange);
+    window.visualViewport?.addEventListener('resize', this.onViewportChange);
   }
 
   // ---- public API -------------------------------------------------------
@@ -513,6 +557,49 @@ export class LiveOrbScreen {
     if (!active) this.videoEl.srcObject = null;
   }
 
+  /**
+   * Async JPEG frame: encode via toBlob/convertToBlob so JPEG compression
+   * does not block the orb's rAF frame. Falls back to the sync path.
+   */
+  async captureJpegBase64Async(maxSide = 768, quality = 0.55): Promise<string | null> {
+    const vw = this.videoEl.videoWidth;
+    const vh = this.videoEl.videoHeight;
+    if (!this.cameraActive || !vw || !vh || this.videoEl.readyState < 2) return null;
+    const { width, height } = cameraFrameSize(vw, vh, maxSide);
+    try {
+      let blob: Blob | null = null;
+      const Off = (window as unknown as { OffscreenCanvas?: typeof OffscreenCanvas }).OffscreenCanvas;
+      if (Off) {
+        const oc = new Off(width, height);
+        const octx = oc.getContext('2d');
+        if (octx) {
+          octx.drawImage(this.videoEl, 0, 0, width, height);
+          blob = await oc.convertToBlob({ type: 'image/jpeg', quality });
+        }
+      }
+      if (!blob) {
+        if (!this.captureCanvas) this.captureCanvas = document.createElement('canvas');
+        const canvas = this.captureCanvas;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(this.videoEl, 0, 0, width, height);
+        blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+      }
+      if (!blob) return this.captureJpegBase64(maxSide, quality);
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      let binary = '';
+      const CHUNK = 0x8000;
+      for (let i = 0; i < buf.length; i += CHUNK) {
+        binary += String.fromCharCode(...buf.subarray(i, i + CHUNK));
+      }
+      return btoa(binary);
+    } catch {
+      return this.captureJpegBase64(maxSide, quality);
+    }
+  }
+
   /** One JPEG frame (base64, no data: prefix) from the preview, or null. */
   captureJpegBase64(maxSide = 768, quality = 0.6): string | null {
     const vw = this.videoEl.videoWidth;
@@ -552,6 +639,9 @@ export class LiveOrbScreen {
   }
 
   clearTranscript() {
+    this.pendingWords = [];
+    this.pendingStagger = false;
+    if (this.revealRaf) { cancelAnimationFrame(this.revealRaf); this.revealRaf = 0; }
     this.wordBuffer.reset();
     this.wordCount = 0;
     this.transcriptEl.replaceChildren();
@@ -562,6 +652,9 @@ export class LiveOrbScreen {
     this.visible = false;
     this.stopLoop();
     document.removeEventListener('visibilitychange', this.onVisibility);
+    window.removeEventListener('resize', this.onViewportChange);
+    window.removeEventListener('orientationchange', this.onViewportChange);
+    window.visualViewport?.removeEventListener('resize', this.onViewportChange);
     this.resizeObserver?.disconnect();
     this.releaseWebGL();
   }
@@ -569,6 +662,21 @@ export class LiveOrbScreen {
   // ---- transcript -------------------------------------------------------
 
   private revealWords(words: string[], stagger: boolean) {
+    // Batch DOM writes into one rAF so streaming transcript chunks never
+    // force layout work inside the orb's frame.
+    this.pendingWords.push(...words);
+    this.pendingStagger = this.pendingStagger || stagger;
+    if (this.revealRaf) return;
+    this.revealRaf = requestAnimationFrame(() => {
+      this.revealRaf = 0;
+      const batch = this.pendingWords.splice(0);
+      const stag = this.pendingStagger;
+      this.pendingStagger = false;
+      if (batch.length) this.revealWordsNow(batch, stag);
+    });
+  }
+
+  private revealWordsNow(words: string[], stagger: boolean) {
     const reduced = document.documentElement.dataset.motion === 'reduced';
     const previous = this.transcriptEl.querySelector('.live-orb-word.is-current');
     if (previous) previous.classList.remove('is-current');
@@ -688,7 +796,11 @@ export class LiveOrbScreen {
   private measure() {
     const rect = this.host.getBoundingClientRect();
     this.width = Math.max(200, rect.width || window.innerWidth || 360);
-    this.height = Math.max(320, rect.height || window.innerHeight || 640);
+    const vvHeight = window.visualViewport?.height || 0;
+    const hostHeight = rect.height || window.innerHeight || 640;
+    // If the keyboard/visual viewport is shorter than the host, geometry
+    // must fit the visible part or the orb top slides under chrome.
+    this.height = Math.max(280, vvHeight > 0 ? Math.min(hostHeight, vvHeight) : hostHeight);
     this.applyCanvasSize();
   }
 
@@ -742,15 +854,25 @@ export class LiveOrbScreen {
     // Adaptive quality: judge by real frame interval, change at most
     // once every ~90 frames so the picture never visibly pops.
     if (rawDt > 0 && rawDt < 0.25) {
-      this.frameMsEma += (rawDt * 1000 - this.frameMsEma) * 0.04;
+      const frameMs = rawDt * 1000;
+      this.frameMsEma += (frameMs - this.frameMsEma) * 0.04;
+      // Refresh estimate: fastest gaps reveal the panel rate (8.3ms at
+      // 120Hz even if some frames drop to 16.7). Track down fast, up slow.
+      if (frameMs >= 4 && frameMs < this.refreshMs) {
+        this.refreshMs += (frameMs - this.refreshMs) * 0.25;
+      } else if (frameMs > this.refreshMs && this.refreshMs < 1000 / 60) {
+        this.refreshMs = Math.min(1000 / 60, this.refreshMs + 0.002);
+      }
       this.framesSinceTierChange += 1;
-      if (this.framesSinceTierChange > 90) {
-        const next = nextQualityTier(this.tier, this.frameMsEma);
-        if (next !== this.tier) {
-          this.tier = next;
-          this.framesSinceTierChange = 0;
-          this.applyCanvasSize();
-        }
+      const next = nextQualityTier(this.tier, this.frameMsEma, this.refreshMs);
+      // Shed load quickly (45 frames), climb only after ~5s of headroom
+      // (300 frames): stable pacing, no tier oscillation/pop.
+      const needed = next > this.tier ? 45 : 300;
+      if (next !== this.tier && this.framesSinceTierChange > needed) {
+        this.tier = next;
+        this.framesSinceTierChange = 0;
+        this.frameMsEma = this.refreshMs; // re-judge from the new tier
+        this.applyCanvasSize();
       }
     }
 
@@ -790,18 +912,32 @@ export class LiveOrbScreen {
     // Gentle drift/orbit while speaking: the small orb wanders a slow
     // lissajous path, wider when the voice is stronger. Idle is still.
     const driftAmt = reduced ? 0 : this.speak.value * (0.35 + this.energy.value);
-    const centerX = this.width / 2 + Math.sin(this.simTime * 0.83) * this.width * 0.028 * driftAmt;
-    const centerYpx = this.centerY.value * this.height
+    const rawCenterX = this.width / 2 + Math.sin(this.simTime * 0.83) * this.width * 0.028 * driftAmt;
+    const rawCenterY = this.centerY.value * this.height
       + Math.cos(this.simTime * 1.07) * this.height * 0.012 * driftAmt;
-    const radiusPx = this.radius.value * this.width;
+    // Hard clamp incl. pulse/wave overshoot (~+15%): the whole sphere,
+    // top included, always stays on stage. No cumulative drift possible:
+    // centre is recomputed from springs + bounded drift every frame.
+    const clamped = clampOrbGeometry(
+      rawCenterX, rawCenterY, this.radius.value * this.width * 1.15, this.width, this.height, 12,
+    );
+    const centerX = clamped.centerX;
+    const centerYpx = clamped.centerY;
+    const radiusPx = clamped.radiusPx / 1.15;
 
     // Glow follows the sphere via transform/opacity only (compositor).
     const glowScale = Math.max(0.2, (radiusPx * 4.4) / 420);
-    const glowTransform = `translate3d(${centerX - 210}px, ${centerYpx - 210}px, 0) scale(${glowScale.toFixed(4)})`;
-    this.glowWarm.style.transform = glowTransform;
-    this.glowCool.style.transform = glowTransform;
-    this.glowWarm.style.opacity = String(0.85 * this.warm.value * this.alpha.value);
-    this.glowCool.style.opacity = String(0.85 * (1 - this.warm.value) * this.alpha.value);
+    // Rounded + cached: skip style writes that would not change a pixel,
+    // so the compositor is not woken for sub-pixel glow movement.
+    const glowKey = `${Math.round(centerX)}|${Math.round(centerYpx)}|${glowScale.toFixed(3)}|${(this.warm.value * this.alpha.value).toFixed(2)}`;
+    if (glowKey !== this.glowCache) {
+      this.glowCache = glowKey;
+      const glowTransform = `translate3d(${Math.round(centerX - 210)}px, ${Math.round(centerYpx - 210)}px, 0) scale(${glowScale.toFixed(4)})`;
+      this.glowWarm.style.transform = glowTransform;
+      this.glowCool.style.transform = glowTransform;
+      this.glowWarm.style.opacity = String(0.85 * this.warm.value * this.alpha.value);
+      this.glowCool.style.opacity = String(0.85 * (1 - this.warm.value) * this.alpha.value);
+    }
 
     if (this.gl && this.program) {
       if (this.gl.isContextLost()) {
