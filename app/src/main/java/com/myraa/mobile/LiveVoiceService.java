@@ -33,6 +33,7 @@ public final class LiveVoiceService extends Service {
   private static final java.util.concurrent.atomic.AtomicInteger SESSION_SEQ = new java.util.concurrent.atomic.AtomicInteger();
 
   private int instanceSessionSeq;
+  private boolean endChimePlayed;
   private long callStartTimeMs;
   private Bitmap activeOrbBitmap;
   private Bitmap mutedOrbBitmap;
@@ -110,10 +111,18 @@ public final class LiveVoiceService extends Service {
     }
 
     overlayVisible = false;
+    boolean freshSession = !running;
     acquireLocks();
     JarvisCallConnectionService.placeCall(this);
     postOngoingCallNotification();
     running = true;
+    // Start chime exactly once per session: renew/reconnect re-starts this
+    // service while already running, so the freshSession guard prevents
+    // double-play. Plays before the mic opens (provisioning happens first).
+    if (freshSession) {
+      endChimePlayed = false;
+      LiveChime.play(this);
+    }
     BeepMuter.unmuteNow();
     return START_NOT_STICKY;
   }
@@ -325,6 +334,12 @@ public final class LiveVoiceService extends Service {
   }
 
   private void end() {
+    // Hangup chime (same sound as start), exactly once: island/notification/
+    // Telecom hangup and in-app X all funnel through STOP -> end().
+    if (running && !endChimePlayed) {
+      endChimePlayed = true;
+      LiveChime.playEnd(this);
+    }
     JarvisCallConnectionService.endCall();
     releaseLocks();
     running = false;

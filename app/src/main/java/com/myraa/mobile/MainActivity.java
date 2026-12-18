@@ -1309,7 +1309,18 @@ public class MainActivity extends Activity {
     }
     @JavascriptInterface public void cancelMobileAction(String id){if(id!=null)runOnUiThread(()->mobileActions.cancel(id));}
     @JavascriptInterface public void openFloatingSettings(){runOnUiThread(()->startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName()))));}
-    @JavascriptInterface public void endLive() { runOnUiThread(() -> cancelLive()); }
+    @JavascriptInterface public void endLive() {
+      runOnUiThread(() -> {
+        // User hangup (in-app X): play the hangup chime directly (cancelLive
+        // stopService() would destroy the service before a queued STOP intent
+        // could run end()). Island/notification/Telecom hangup plays it in
+        // LiveVoiceService.end() instead, so it sounds exactly once either way.
+        if (LiveVoiceService.running || currentLiveId != null || nativeLiveActive) {
+          LiveChime.playEnd(MainActivity.this);
+        }
+        cancelLive();
+      });
+    }
     /** Mic mute toggle from the Voice Live screen (native recognizer + capture). */
     @JavascriptInterface public void setLiveMuted(boolean muted) { setLivePaused(muted, false); }
     @JavascriptInterface public void renewLive(String id) {
