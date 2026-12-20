@@ -2515,7 +2515,7 @@ public class MainActivity extends Activity {
     });
   }
   private void cancelLive() { cancelLive(true, true); }
-  private void cancelLive(boolean releaseClaim) { cancelLive(restartWakeWord, true); }
+  private void cancelLive(boolean releaseClaim) { cancelLive(releaseClaim, true); }
   private void cancelLive(boolean releaseClaim, boolean stopVoiceService) {
     pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false; livePaused = false;
     nativeVadMode = false;
