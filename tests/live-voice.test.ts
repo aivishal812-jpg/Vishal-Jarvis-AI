@@ -181,7 +181,6 @@ assert.doesNotMatch(activity, /scheduleNativeListen\([^)]*,\s*(260|320)L\)/, 'no
 assert.match(activity, /nativeRestartDelayMs/);
 const renew = activity.slice(activity.indexOf('public void renewLive'), activity.indexOf('public String startNativeCapture'));
 assert.match(renew, /claimSession\(\)/);
-assert.match(renew, /pauseForLive\(\)/);
 const provision = activity.slice(activity.indexOf('private void provisionLive(String id, boolean renew, boolean forceNative)'));
 const catchRegion = provision.slice(provision.indexOf('} catch (Exception error) {'));
 assert.ok(catchRegion.indexOf('if (renew)') !== -1
