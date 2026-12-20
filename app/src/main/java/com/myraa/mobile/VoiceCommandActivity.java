@@ -296,10 +296,11 @@ public final class VoiceCommandActivity extends Activity {
     });
   }
 
+  private static final java.util.regex.Pattern WAKE_PREFIX = java.util.regex.Pattern.compile("^(hey|hi|hello|ok|okay)?\\s*(jarvis|vj|ভি জে)\\b[\\s,।.!?]*");
   static String stripWakeWord(String raw) {
     if (raw == null) return "";
     String text = raw.trim();
-    Matcher m = WakeWordService.WAKE.matcher(text.toLowerCase(Locale.ROOT));
+    Matcher m = WAKE_PREFIX.matcher(text.toLowerCase(Locale.ROOT));
     if (m.find() && m.start() <= 12) text = text.substring(Math.min(text.length(), m.end()));
     return text.replaceFirst("^[\\s,.!?।:-]+", "").replaceFirst("(?iu)^(?:hey|hi|হেই|হে|हे)\\s+", "").trim();
   }
@@ -422,7 +423,6 @@ public final class VoiceCommandActivity extends Activity {
     AiTaskEvents.speaking = false;
     try { actions.close(); } catch (RuntimeException ignored) { }
     worker.shutdownNow();
-    WakeWordService.poke(getApplicationContext());
     super.onDestroy();
   }
 

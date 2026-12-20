@@ -38,7 +38,7 @@ public final class LiveVoiceService extends Service {
   private Bitmap activeOrbBitmap;
   private Bitmap mutedOrbBitmap;
 
-  /** Marks that an explicit live voice call is starting so WakeWordService yields cleanly. */
+  /** Marks that an explicit live voice call is starting. */
   public static void claimSession() {
     SESSION_SEQ.incrementAndGet();
     liveSessionClaimed = true;

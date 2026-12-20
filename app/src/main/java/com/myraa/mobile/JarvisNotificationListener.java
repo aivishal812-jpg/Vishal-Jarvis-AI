@@ -113,8 +113,8 @@ public final class JarvisNotificationListener extends NotificationListenerServic
         if (ttsReady && tts != null) {
           tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) { AiTaskEvents.speaking = true; }
-            @Override public void onDone(String id) { AiTaskEvents.speaking = false; WakeWordService.poke(getApplicationContext()); }
-            @Override public void onError(String id) { AiTaskEvents.speaking = false; WakeWordService.poke(getApplicationContext()); }
+            @Override public void onDone(String id) { AiTaskEvents.speaking = false; }
+            @Override public void onError(String id) { AiTaskEvents.speaking = false; }
           });
           String wait = pendingSpeech;
           pendingSpeech = null;

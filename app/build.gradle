@@ -8,8 +8,8 @@ android {
         applicationId 'com.myraa.mobile'
         minSdk 26
         targetSdk 35
-        versionCode 69
-        versionName '3.2.1'
+        versionCode 70
+        versionName '3.3.0'
     }
     signingConfigs {
         debugConfig {
@@ -55,7 +55,6 @@ android {
 
 dependencies {
     implementation 'org.maplibre.gl:android-sdk:13.7.1'
-    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
     implementation 'io.modelcontextprotocol:kotlin-sdk-client:0.8.1'
     implementation 'io.ktor:ktor-client-core:3.2.3'

@@ -2,7 +2,7 @@ package com.myraa.mobile;
 import android.content.Context;
 import java.util.*;
 /** Legitimate UPI/banking safety: when a payment app is foreground, VJ fully
- *  stands down (no screen snapshot, no autopilot, no overlay, no wake mic)
+ *  stands down (no screen snapshot, no autopilot, no overlay)
  *  and resumes when the user leaves it. This does not hide VJ from Android's
  *  accessibility list; if a bank still objects, settings guidance tells the
  *  user to turn the accessibility service off for payments. */
@@ -28,11 +28,9 @@ public final class PaymentGuard {
     boolean pay=isPaymentPackage(pkg);
     if(pay && !active){
       active=true; foreground=pkg;
-      WakeWordService.pauseForPayment();
       VoiceCommandActivity.finishIfOpen();
     } else if(!pay && active){
       active=false; foreground="";
-      WakeWordService.resumeAfterPayment(ctx);
     } else if(pay){ foreground=pkg; }
   }
 }

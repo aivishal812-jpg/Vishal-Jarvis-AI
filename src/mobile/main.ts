@@ -50,14 +50,14 @@ interface Turn { role: string; text: string; at?: number }
 interface ChatSummary { id: string; title: string; updatedAt: number; count: number }
 interface ProfileInfo { name?: string; email?: string; dob?: string; phone?: string; address?: string; notes?: string }
 interface AppState {
-  history: Turn[]; model: string; liveModel?: string; quality: string; language: string;
+  history: Turn[]; model: string; liveModel?: string; quality: string; language: string; languageSelected?: boolean;
   keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
   ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; wifiVault?: WifiNetworkMeta[]; mcpServers?: McpServerMeta[]; permissions?: PermissionState;
   profile?: ProfileInfo;
   textScale?: number; voiceVolume?: number; safeGraphics?: boolean; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
   lastFailedTask?: {id: string; text: string; message: string};
   pro?: {
-    wakeWord?: boolean; wakeStatus?: string; busyMode?: boolean; busyAutoReply?: boolean; proactiveMode?: boolean;
+busyMode?: boolean; busyAutoReply?: boolean; proactiveMode?: boolean;
     secureActions?: boolean; notificationAccess?: boolean; calendar?: boolean; homeCity?: string;
     fallbackModel?: string; reminders?: number; notes?: number; vaultCount?: number; imageAttached?: boolean;
     fileAttached?: { name: string; mime: string; sizeBytes?: number; sizeLabel: string; isPdf?: boolean } | null;
@@ -92,7 +92,7 @@ interface Bridge {
   pickImage?(): void; clearImage?(): void; openCamera?(): void; pickFile?(): void; clearFile?(): void;
   selectGeminiModel?(model: string): string; refreshGeminiModels?(): void;
   openExternalUrl?(url: string): void;
-  openProSettings?(): void; takeLaunchAction?(): string;
+  openProSettings?(): void; takeLaunchAction?(): string; setLanguage?(language: string): void;
 }
 declare global {
   interface Window {
@@ -103,7 +103,7 @@ declare global {
 }
 
 const bridge = window.MyraaNative;
-const fallbackState: AppState = { history: [], model: 'gemini-2.5-flash', quality: 'low', language: 'bn-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
+const fallbackState: AppState = { history: [], model: 'gemini-2.5-flash', quality: 'low', language: 'en-IN', keyConfigured: false, memory: [], permissions: { microphone: false, contacts: false, camera: false, notifications: false, overlay: false, phone: false, sms: false, accessibility: false } };
 let state: AppState = bridge ? JSON.parse(bridge.getState()) : fallbackState;
 
 let liveOrb: LiveOrbScreen | null = null;
@@ -337,7 +337,7 @@ app.innerHTML = `
       <h2>Gemini Model</h2>
       <button aria-label="Close model picker" value="close">${ICONS.close}</button>
     </form>
-    <p class="muted">Jarvis চলে আপনার নিজের <strong>Gemini API key</strong> দিয়ে। এখানে Gemini মডেল বেছে নিন।</p>
+    <p class="muted">Jarvis runs on your own <strong>Gemini API key</strong>. Choose a Gemini model here.</p>
 
     <section class="slot-card slot-active" id="gemini-card">
       <div class="slot-card-head">
@@ -402,14 +402,14 @@ app.innerHTML = `
     </div>
 
     <section class="settings-subpage settings-scroll" data-settings-subpage="connection" hidden>
-      <p class="muted">Jarvis শুধু আপনার নিজের <strong>Gemini API key</strong> দিয়ে চলে (Google AI Studio থেকে ফ্রি)। Key আপনার ফোনেই হার্ডওয়্যার-এনক্রিপ্টেড থাকে।</p>
+      <p class="muted">Jarvis runs only on your own <strong>Gemini API key</strong> (free from Google AI Studio). Your key stays hardware-encrypted on your phone.</p>
       <label>Gemini API Key<input id="key" type="password" autocomplete="off" placeholder="AIza… / AQ.… (leave blank to keep saved)"></label>
       <p id="key-state" class="muted"></p>
       <div class="key-guide-box">
-        <div class="key-guide-title">কোথা থেকে ফ্রি Gemini API Key নেবেন?</div>
-        <p class="muted" style="margin:0">Google AI Studio থেকে ফ্রি Key নিয়ে উপরে বসান:</p>
+        <div class="key-guide-title">Where do I get a free Gemini API key?</div>
+        <p class="muted" style="margin:0">Get a free key from Google AI Studio and paste it above:</p>
         <div class="key-guide-grid">
-          <button type="button" class="key-portal-btn" data-portal-url="https://aistudio.google.com/apikey"><strong>✦ Google AI Studio (Gemini)</strong><small>ফ্রি Gemini Flash / Pro ও Live Voice Key</small></button>
+          <button type="button" class="key-portal-btn" data-portal-url="https://aistudio.google.com/apikey"><strong>✦ Google AI Studio (Gemini)</strong><small>Free Gemini Flash / Pro ও Live Voice Key</small></button>
         </div>
       </div>
       <label>Gemini model (auto-detected)<input id="model" autocomplete="off" placeholder="Leave blank to auto-detect from your Gemini key"></label>
@@ -429,12 +429,7 @@ app.innerHTML = `
         <button type="button" id="volume-up" class="volume-step" aria-label="Increase voice volume">+</button>
       </div>
       <p class="muted">Adjust how loudly Jarvis speaks (up to 250% boost with clean sound limiter).</p>
-      <label>Language<select id="language">
-        <option value="bn-IN">বাংলা (পশ্চিমবঙ্গ) · Default</option>
-        <option value="hi-IN">Hindi / Hinglish</option>
-        <option value="en-IN">English (India)</option>
-        <option value="en-US">English</option>
-      </select></label>
+      <label>Language<select id="language"><option value="en-IN">English (India)</option><option value="en-US">English (US)</option><option value="bn-IN">Bengali · বাংলা</option><option value="hi-IN">Hindi · हिन्दी</option><option value="ta-IN">Tamil · தமிழ்</option><option value="te-IN">Telugu · తెలుగు</option><option value="mr-IN">Marathi · मराठी</option><option value="gu-IN">Gujarati · ગુજરાતી</option><option value="kn-IN">Kannada · ಕನ್ನಡ</option><option value="ml-IN">Malayalam · മലയാളം</option><option value="pa-IN">Punjabi · ਪੰਜਾਬੀ</option><option value="or-IN">Odia · ଓଡ଼ିଆ</option><option value="as-IN">Assamese · অসমীয়া</option><option value="ur-IN">Urdu · اردو</option><option value="es-ES">Spanish · Español</option><option value="fr-FR">French · Français</option><option value="de-DE">German · Deutsch</option><option value="ar-SA">Arabic · العربية</option><option value="pt-BR">Portuguese · Português</option><option value="ru-RU">Russian · Русский</option><option value="ja-JP">Japanese · 日本語</option><option value="ko-KR">Korean · 한국어</option><option value="zh-CN">Chinese · 中文</option><option value="it-IT">Italian · Italiano</option><option value="nl-NL">Dutch · Nederlands</option><option value="tr-TR">Turkish · Türkçe</option><option value="id-ID">Indonesian · Bahasa Indonesia</option><option value="vi-VN">Vietnamese · Tiếng Việt</option><option value="th-TH">Thai · ไทย</option></select></label>
       <label class="check"><input id="spoken" type="checkbox"> Read replies aloud with Android voice</label>
       <div class="button-row"><button id="save-voice" class="primary">Save settings</button></div>
     </section>
@@ -850,7 +845,7 @@ function selectGeminiModel(model: string) {
   const clean = normalizeGeminiModel(model);
   if (!hasGeminiKey() && bridge) {
     el<HTMLDialogElement>('model-picker-dialog').close();
-    toast('Settings-এ আপনার Gemini API key যোগ করো। / Add your Gemini API key in Settings.', 3200);
+    toast('Add your Gemini API key in Settings.', 3200);
     openSettings();
     return;
   }
@@ -917,7 +912,7 @@ function renderModelUI() {
       const setupBtn = document.createElement('button');
       setupBtn.type = 'button';
       setupBtn.className = 'slot-setup-btn';
-      setupBtn.textContent = 'Settings-এ Gemini API key যোগ করো →';
+      setupBtn.textContent = 'Add your Gemini API key in Settings →';
       setupBtn.onclick = () => { el<HTMLDialogElement>('model-picker-dialog').close(); openSettings(); };
       list.appendChild(setupBtn);
     }
@@ -1146,7 +1141,7 @@ function sendTypedMessage() {
     if (nativeLiveActive || (liveSession && liveSession.getState() !== 'disconnected')) stopVoice();
     state.history = [...(state.history || []),
       { role: 'user', text },
-      { role: 'model', text: `আসল 3D model খুঁজছি: ${real3dQuery} — ঘুরিয়ে/zoom করে দেখো।` }];
+      { role: 'model', text: `Finding a real 3D model: ${real3dQuery} — rotate and zoom to explore.` }];
     input.value = '';
     autoResizeComposer();
     setChatOpen(true);
@@ -1166,7 +1161,7 @@ function sendTypedMessage() {
     return;
   }
   if (!hasGeminiKey()) {
-    toast('Settings-এ আপনার Gemini API key যোগ করো। / Add your Gemini API key in Settings first.', 3000);
+    toast('Add your Gemini API key in Settings first.', 3000);
     openSettings();
     return;
   }
@@ -1386,7 +1381,7 @@ function refreshSettings() {
 function refreshKeyStatus() {
   el('key-state').textContent = hasGeminiKey()
     ? `Saved Gemini key · Model: ${normalizeGeminiModel(state.model)}. ${state.keyVerified ? 'Verified ✓' : 'Tap Check key & model.'}`
-    : 'উপরে আপনার Gemini API key (AIza… / AQ.…) দিন। / Add your Gemini API key above to start chatting and Live voice.';
+    : 'Add your Gemini API key above to start chatting and Live voice.';
 }
 
 function settingsProgress(active: boolean, message: string) {
@@ -1851,7 +1846,7 @@ async function startLiveCamera() {
   liveCameraIntent = true;
   if (liveCameraStream || liveCameraStarting) return;
   if (!navigator.mediaDevices?.getUserMedia) {
-    toast('Live camera এই ডিভাইসে পাওয়া যাচ্ছে না। / Live camera is unavailable on this device.', 3200);
+    toast('Live camera is unavailable on this device.', 3200);
     return;
   }
   liveCameraStarting = true;
@@ -1910,13 +1905,13 @@ async function startLiveCamera() {
     setTimeout(() => sendLiveCameraFrame(true), 600);
     liveCameraTimer = setInterval(() => sendLiveCameraFrame(), 1000);
     if (nativeLiveActive && !liveSession) {
-      toast('Camera preview চালু, কিন্তু Jarvis দেখতে পেতে Gemini Live লাগবে। / Preview on; Gemini Live is needed for Jarvis to see.', 3400);
+      toast('Preview on; Gemini Live is needed for Jarvis to see.', 3400);
     }
   } catch {
     liveCameraStream = null;
     liveCameraIntent = false;
     liveOrb?.setCameraActive(false);
-    toast('Camera permission দাও, তাহলেই Jarvis দেখতে পাবে। Voice চলতেই থাকবে। / Allow Camera permission so Jarvis can see. Voice keeps working.', 3800);
+    toast('Allow Camera permission so Jarvis can see. Voice keeps working.', 3800);
   } finally {
     liveCameraStarting = false;
   }
@@ -2235,7 +2230,7 @@ window.MyraaEvents = event => {
       activeLiveCodeJob = null;
       syncFloatingBar();
       canvasHud?.finishLiveCodeStream(jobId, title, String(event.content || ''), String(event.previewUrl || ''), mode);
-      toast(`“${title}” রেডি — Live Preview ও Code দুটোই খোলা!`, 2600);
+      toast(`“${title}” is ready — Live Preview and Code are both open!`, 2600);
       return;
     }
     if (phase === 'error') {
@@ -2426,7 +2421,7 @@ function toggleVoiceMic() {
     return;
   }
   if (!hasGeminiKey()) {
-    toast('Settings থেকে আপনার Gemini API key যোগ করো। / Add your Gemini API key in Settings.', 2800);
+    toast('Add your Gemini API key in Settings.', 2800);
     openSettings();
     return;
   }
@@ -2833,7 +2828,7 @@ el<HTMLInputElement>('key').addEventListener('input', () => {
   if (modelInput.value && !isGeminiModel(modelInput.value)) modelInput.value = '';
   el('key-state').textContent = isGeminiKeyInput(typed)
     ? 'Gemini key detected · Best Gemini model will be auto-detected on Save.'
-    : 'এটা Gemini API key মনে হচ্ছে না — Google AI Studio-র Gemini key (AIza… / AQ.…) দিন। / That does not look like a Gemini API key.';
+    : 'That does not look like a Gemini API key — add a Gemini key from Google AI Studio.';
 });
 
 const saveSettingsFromForm = () => {
@@ -3198,6 +3193,30 @@ initMayaHome({
 });
 {
   const pro = state.pro;
-  if (pro) el('pro-status').textContent = `Wake word: ${pro.wakeWord ? 'on' : 'off'} · Proactive: ${pro.proactiveMode !== false ? 'on' : 'off'} · Busy Mode: ${pro.busyMode ? (pro.busyAutoReply ? 'on (auto-reply)' : 'on') : 'off'} · Vault: ${pro.vaultCount ?? 0} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;
+  if (pro) el('pro-status').textContent = `Proactive: ${pro.proactiveMode !== false ? 'on' : 'off'} · Busy Mode: ${pro.busyMode ? (pro.busyAutoReply ? 'on (auto-reply)' : 'on') : 'off'} · Vault: ${pro.vaultCount ?? 0} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;
+}
+
+// First-launch language picker (shown once until a language is selected).
+const LANGUAGES: Array<[string, string]> = [["en-IN", "English (India)"], ["en-US", "English (US)"], ["bn-IN", "Bengali · বাংলা"], ["hi-IN", "Hindi · हिन्दी"], ["ta-IN", "Tamil · தமிழ்"], ["te-IN", "Telugu · తెలుగు"], ["mr-IN", "Marathi · मराठी"], ["gu-IN", "Gujarati · ગુજરાતી"], ["kn-IN", "Kannada · ಕನ್ನಡ"], ["ml-IN", "Malayalam · മലയാളം"], ["pa-IN", "Punjabi · ਪੰਜਾਬੀ"], ["or-IN", "Odia · ଓଡ଼ିଆ"], ["as-IN", "Assamese · অসমীয়া"], ["ur-IN", "Urdu · اردو"], ["es-ES", "Spanish · Español"], ["fr-FR", "French · Français"], ["de-DE", "German · Deutsch"], ["ar-SA", "Arabic · العربية"], ["pt-BR", "Portuguese · Português"], ["ru-RU", "Russian · Русский"], ["ja-JP", "Japanese · 日本語"], ["ko-KR", "Korean · 한국어"], ["zh-CN", "Chinese · 中文"], ["it-IT", "Italian · Italiano"], ["nl-NL", "Dutch · Nederlands"], ["tr-TR", "Turkish · Türkçe"], ["id-ID", "Indonesian · Bahasa Indonesia"], ["vi-VN", "Vietnamese · Tiếng Việt"], ["th-TH", "Thai · ไทย"]];
+if (!state.languageSelected) {
+  const overlay = document.createElement('div');
+  overlay.id = 'language-picker';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-label', 'Choose your language');
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#191919;color:#f5f2ec;display:flex;flex-direction:column;padding:28px 20px;overflow:auto;font-family:system-ui,sans-serif';
+  overlay.innerHTML = '<h1 style="font-size:26px;margin:12px 0 4px">Choose your language</h1>'
+    + '<p style="color:#b8b0a4;margin:0 0 18px">VJ will speak and reply in this language. You can change it later in Settings.</p>'
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">'
+    + LANGUAGES.map(([code, name]) => `<button type="button" data-lang="${code}" style="padding:14px 12px;border-radius:14px;border:1px solid rgba(255,140,0,.45);background:rgba(255,140,0,.10);color:#f5f2ec;font-size:15px;text-align:left;cursor:pointer">${name}</button>`).join('')
+    + '</div>';
+  document.body.appendChild(overlay);
+  overlay.querySelectorAll('button[data-lang]').forEach(btn => btn.addEventListener('click', () => {
+    const lang = (btn as HTMLElement).dataset.lang || 'en-IN';
+    state.language = lang; state.languageSelected = true;
+    const sel = document.getElementById('language') as HTMLSelectElement | null;
+    if (sel) sel.value = lang;
+    bridge?.setLanguage?.(lang);
+    overlay.remove();
+  }));
 }
 setTimeout(autoVoice, 900);

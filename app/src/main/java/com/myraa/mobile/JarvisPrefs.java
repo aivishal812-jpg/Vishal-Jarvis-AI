@@ -15,7 +15,6 @@ import java.util.List;
  */
 final class JarvisPrefs {
   static final String FILE = "myraa.mobile.v1";
-  static final String WAKE_WORD = "pro.wakeWord";
   static final String SECURE_ACTIONS = "pro.secureActions";
   static final String FALLBACK_MODEL = "pro.fallbackModel";
   static final String HOME_CITY = "pro.homeCity";
@@ -28,7 +27,6 @@ final class JarvisPrefs {
   static final String GEMINI_AUTO_SWITCH = "pro.geminiAutoSwitch";
   static final String GEMINI_DISCOVERED_MODELS = "pro.geminiDiscoveredModels";
   static final String DEFAULT_BUSY_REPLY = "আমি এখন একটু ব্যস্ত আছি, একটু পরে কথা বলছি।";
-  static final String EXTRA_FROM_WAKE = "com.myraa.mobile.FROM_WAKE";
   static final String EXTRA_AUTO_VOICE = "com.myraa.mobile.AUTO_VOICE";
   static final String DEFAULT_FALLBACK = GeminiAccess.DEFAULT_GEMINI_MODEL;
 
@@ -50,11 +48,11 @@ final class JarvisPrefs {
     "pro.openrouterDiscoveredModels",
     "pro.omniEndpoint",
     "pro.omniCompression",
-    "pro.omniTokensSaved"
+    "pro.omniTokensSaved",
+    "pro.wakeWord", "wake.legacy", "pro.voiceGuardian", "pro.voicePrint", "pro.offlineMode"
   };
 
   static SharedPreferences get(Context context) { return context.getSharedPreferences(FILE, Context.MODE_PRIVATE); }
-  static boolean wakeWord(Context c) { return get(c).getBoolean(WAKE_WORD, false); }
   static boolean lockScreen(Context c) { return get(c).getBoolean(LOCK_SCREEN, true); }
   static boolean secureActions(Context c) { return get(c).getBoolean(SECURE_ACTIONS, false); }
   static boolean silentMic(Context c) { return get(c).getBoolean(SILENT_MIC, true); }

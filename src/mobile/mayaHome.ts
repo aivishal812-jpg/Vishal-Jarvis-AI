@@ -29,11 +29,11 @@ const ICON = {
 
 function greeting(): string {
   const h = new Date().getHours();
-  if (h < 5) return 'শুভ রাত্রি';
-  if (h < 12) return 'সুপ্রভাত';
-  if (h < 17) return 'শুভ দুপুর';
-  if (h < 20) return 'শুভ সন্ধ্যা';
-  return 'শুভ রাত্রি';
+  if (h < 5) return 'Good night';
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  if (h < 20) return 'Good evening';
+  return 'Good night';
 }
 
 function esc(s: string): string {
@@ -90,62 +90,62 @@ export function initMayaHome(deps: MayaHomeDeps) {
     <div class="maya-greet">
       <div class="maya-greet-text">
         <strong>${greeting()}, ${esc(name)}</strong>
-        <small>${esc(today)} · VJ তোমার সঙ্গে আছে</small>
+        <small>${esc(today)} · VJ is with you</small>
       </div>
       <button type="button" id="maya-bell" class="maya-bell" aria-label="Notifications">${ICON.bell}</button>
     </div>
     <div class="maya-bottom">
       <div class="maya-chips" role="group" aria-label="Quick actions">
-        <button type="button" class="maya-chip" data-chip="study">📖 পড়া</button>
-        <button type="button" class="maya-chip" data-chip="music">♪ গান</button>
-        <button type="button" class="maya-chip" data-chip="news">📰 খবর</button>
+        <button type="button" class="maya-chip" data-chip="study">📖 Study</button>
+        <button type="button" class="maya-chip" data-chip="music">♪ Music</button>
+        <button type="button" class="maya-chip" data-chip="news">📰 News</button>
         <button type="button" class="maya-chip" data-chip="journal">✎ Journal</button>
       </div>
       <div class="maya-cards">
         <button type="button" class="maya-card" id="maya-weather">
-          <span class="maya-card-label">আবহাওয়া</span>
-          <span class="maya-card-value" id="maya-weather-value">দেখতে tap করো</span>
+          <span class="maya-card-label">Weather</span>
+          <span class="maya-card-value" id="maya-weather-value">Tap to see</span>
         </button>
         <button type="button" class="maya-card" id="maya-tasks">
-          <span class="maya-card-label">আজ</span>
+          <span class="maya-card-label">Today</span>
           <span class="maya-card-value" id="maya-tasks-value">${esc(today)}</span>
         </button>
         <button type="button" class="maya-card" id="maya-mood">
           <span class="maya-card-label">Mood</span>
-          <span class="maya-card-value" id="maya-mood-value">${savedMood ? esc(savedMood) : 'কেমন আছো?'}</span>
+          <span class="maya-card-value" id="maya-mood-value">${savedMood ? esc(savedMood) : 'How are you?'}</span>
         </button>
       </div>
       <nav class="maya-nav" aria-label="VJ navigation">
         <button type="button" class="maya-nav-btn is-active" id="maya-nav-home" aria-label="Home">${ICON.home}<span>Home</span></button>
         <button type="button" class="maya-nav-btn" id="maya-nav-scan" aria-label="Scanner">${ICON.scan}<span>Scan</span></button>
         <button type="button" class="maya-nav-mic" id="maya-nav-mic" aria-label="Start voice Live">${ICON.mic}</button>
-        <button type="button" class="maya-nav-btn" id="maya-nav-memory" aria-label="Yaadein memory">${ICON.memory}<span>স্মৃতি</span></button>
+        <button type="button" class="maya-nav-btn" id="maya-nav-memory" aria-label="Yaadein memory">${ICON.memory}<span>Memory</span></button>
         <button type="button" class="maya-nav-btn" id="maya-nav-chat" aria-label="Chat">${ICON.chat}<span>Chat</span></button>
       </nav>
     </div>
 
     <dialog id="maya-scanner" class="maya-dialog maya-scanner" aria-label="Scanner">
       <div class="maya-scanner-head">
-        <div><strong>VJ VISION</strong><small>QR / barcode / লেখা scan করো</small></div>
+        <div><strong>VJ VISION</strong><small>Scan QR / barcode / text</small></div>
         <button type="button" class="maya-dialog-close" data-close="maya-scanner" aria-label="Close scanner">${ICON.close}</button>
       </div>
       <div class="maya-scanner-stage">
         <video id="maya-scan-video" playsinline muted></video>
         <div class="maya-scan-reticle" aria-hidden="true"></div>
-        <p id="maya-scan-status" class="maya-scan-status">Camera চালু হচ্ছে…</p>
+        <p id="maya-scan-status" class="maya-scan-status">Starting camera…</p>
       </div>
       <div id="maya-scan-result" class="maya-scan-result" hidden>
         <p id="maya-scan-text"></p>
         <div class="maya-scan-actions">
           <button type="button" id="maya-scan-copy">Copy</button>
-          <button type="button" id="maya-scan-ask" class="is-primary">VJ-কে জিজ্ঞেস করো</button>
+          <button type="button" id="maya-scan-ask" class="is-primary">Ask VJ</button>
         </div>
       </div>
     </dialog>
 
     <dialog id="maya-yaadein" class="maya-dialog" aria-label="Yaadein memory">
       <div class="maya-dialog-head">
-        <div><strong>স্মৃতি · Yaadein</strong><small>VJ যা মনে রেখেছে আর শিখেছে</small></div>
+        <div><strong>Memory · Yaadein</strong><small>What VJ remembers and learned</small></div>
         <button type="button" class="maya-dialog-close" data-close="maya-yaadein" aria-label="Close memory">${ICON.close}</button>
       </div>
       <div id="maya-yaadein-list" class="maya-yaadein-list"></div>
@@ -153,7 +153,7 @@ export function initMayaHome(deps: MayaHomeDeps) {
 
     <dialog id="maya-notifications" class="maya-dialog" aria-label="Notifications">
       <div class="maya-dialog-head">
-        <div><strong>Notifications</strong><small>সাম্প্রতিক notification</small></div>
+        <div><strong>Notifications</strong><small>Recent notifications</small></div>
         <button type="button" class="maya-dialog-close" data-close="maya-notifications" aria-label="Close notifications">${ICON.close}</button>
       </div>
       <div id="maya-notifications-list" class="maya-yaadein-list"></div>
@@ -167,22 +167,22 @@ export function initMayaHome(deps: MayaHomeDeps) {
   $('maya-bell').addEventListener('click', async () => {
     vibe();
     const list = $('maya-notifications-list');
-    list.innerHTML = '<p class="maya-empty">পড়ছি…</p>';
+    list.innerHTML = '<p class="maya-empty">Loading…</p>';
     const dlg = $<HTMLDialogElement>('maya-notifications');
     if (!dlg.open) dlg.showModal();
     const res = await deps.runAction({ action: 'read_notifications', limit: 8 });
     const text = String(res?.message || res?.text || '').trim();
     list.innerHTML = text
       ? `<div class="maya-memory-item"><span>${esc(text)}</span></div>`
-      : '<p class="maya-empty">কোনো notification পাওয়া যায়নি। Notification access চালু আছে কিনা Settings-এ দেখো।</p>';
+      : '<p class="maya-empty">No notifications found. Check notification access in Settings.</p>';
   });
 
   // ---- Quick chips ----
   const chipPrompts: Record<string, string> = {
-    study: 'আমার পড়ায় সাহায্য করো — আজ কী পড়ব, ছোট্ট করে plan দাও।',
-    music: 'একটা ভালো গান চালাও।',
-    news: 'আজকের প্রধান খবরগুলো ছোট্ট করে বলো।',
-    journal: 'আজকের দিনটা journal-এ লিখে রাখতে সাহায্য করো — আমাকে জিজ্ঞেস করো আজ কী হলো।',
+    study: 'Help me study — give me a short plan for today.',
+    music: 'Play some good music.',
+    news: 'Tell me today's top news briefly.',
+    journal: 'Help me journal today — ask me how my day went.',
   };
   root.querySelectorAll<HTMLButtonElement>('.maya-chip').forEach(btn => {
     btn.addEventListener('click', () => { vibe(); deps.sendPrompt(chipPrompts[btn.dataset.chip || ''] || ''); });
@@ -192,10 +192,10 @@ export function initMayaHome(deps: MayaHomeDeps) {
   const weatherValue = $('maya-weather-value');
   let weatherLoaded = false;
   const loadWeather = async () => {
-    weatherValue.textContent = 'দেখছি…';
+    weatherValue.textContent = 'Loading…';
     const res = await deps.runAction({ action: 'get_weather' });
     const text = String(res?.message || res?.text || '').trim();
-    weatherValue.textContent = text ? text.slice(0, 90) : 'Data নেই — tap করে আবার দেখো';
+    weatherValue.textContent = text ? text.slice(0, 90) : 'No data — tap to retry';
     weatherLoaded = !!text;
   };
   $('maya-weather').addEventListener('click', () => { vibe(); void loadWeather(); });
@@ -207,20 +207,20 @@ export function initMayaHome(deps: MayaHomeDeps) {
   if (rc > 0) tasksValue.textContent = `${today} · ${rc} reminder`;
   $('maya-tasks').addEventListener('click', async () => {
     vibe();
-    tasksValue.textContent = 'দেখছি…';
+    tasksValue.textContent = 'Loading…';
     const res = await deps.runAction({ action: 'list_reminders' });
     const text = String(res?.message || res?.text || '').trim();
-    tasksValue.textContent = text ? text.slice(0, 90) : `${today} · কোনো reminder নেই`;
+    tasksValue.textContent = text ? text.slice(0, 90) : `${today} · no reminders`;
   });
 
-  const moods = ['ভালো আছি 😊', 'ঠিকঠাক 🙂', 'ক্লান্ত 😴', 'মন খারাপ 😔', 'খুব ভালো 🤩'];
+  const moods = ['Good 😊', 'Okay 🙂', 'Tired 😴', 'Low 😔', 'Great 🤩'];
   $('maya-mood').addEventListener('click', () => {
     vibe();
     const cur = $('maya-mood-value').textContent || '';
     const next = moods[(moods.indexOf(cur) + 1) % moods.length];
     $('maya-mood-value').textContent = next;
     try { localStorage.setItem(moodKey, next); } catch { /* ignore */ }
-    deps.toast(`Mood রাখলাম: ${next}`, 1600);
+    deps.toast(`Mood saved: ${next}`, 1600);
   });
 
   // ---- Bottom navigation ----
@@ -245,7 +245,7 @@ export function initMayaHome(deps: MayaHomeDeps) {
     const vault = deps.getVault();
     list.replaceChildren();
     if (!facts.length && !vault.length) {
-      list.innerHTML = '<p class="maya-empty">এখনো কিছু মনে রাখা হয়নি। VJ-কে বলো “মনে রাখো…” — এখানে জমবে, আর ▶ চাপলেই সেই কাজটা করে দেবে।</p>';
+      list.innerHTML = '<p class="maya-empty">Nothing remembered yet. Tell VJ “remember…” and it will appear here; tap ▶ to run it.</p>';
     }
     const addItem = (title: string, sub: string) => {
       const row = document.createElement('div');
@@ -255,10 +255,10 @@ export function initMayaHome(deps: MayaHomeDeps) {
       const run = document.createElement('button');
       run.type = 'button';
       run.className = 'maya-run-btn';
-      run.textContent = '▶ চালাও';
+      run.textContent = '▶ Run';
       run.addEventListener('click', () => {
         $<HTMLDialogElement>('maya-yaadein').close();
-        deps.sendPrompt(`এইটা করো: ${title}${sub ? ` (${sub})` : ''}`);
+        deps.sendPrompt(`Do this: ${title}${sub ? ` (${sub})` : ''}`);
       });
       row.append(text, run);
       list.appendChild(row);
@@ -271,13 +271,13 @@ export function initMayaHome(deps: MayaHomeDeps) {
         const row = document.createElement('div');
         row.className = 'maya-memory-item';
         const text = document.createElement('span');
-        text.innerHTML = `<strong>🎬 ${esc(m.name || 'Macro')}</strong><small>শেখা macro · ${(m.steps || []).length} steps</small>`;
+        text.innerHTML = `<strong>🎬 ${esc(m.name || 'Macro')}</strong><small>Learned macro · ${(m.steps || []).length} steps</small>`;
         const run = document.createElement('button');
-        run.type = 'button'; run.className = 'maya-run-btn'; run.textContent = '▶ চালাও';
+        run.type = 'button'; run.className = 'maya-run-btn'; run.textContent = '▶ Run';
         run.addEventListener('click', () => {
           $<HTMLDialogElement>('maya-yaadein').close();
           bridge.replayMacro(index);
-          deps.toast('Macro চলছে — Jarvis Pro-র Mission Control-এ দেখো।');
+          deps.toast('Macro running — watch Mission Control in Jarvis Pro.');
         });
         row.append(text, run);
         list.appendChild(row);
@@ -285,7 +285,7 @@ export function initMayaHome(deps: MayaHomeDeps) {
       if (macros.length) list.querySelector('.maya-empty')?.remove();
     } catch { /* macros unavailable outside the app */ }
     for (const v of [...vault].reverse()) addItem(v.title, v.detail || v.category || '');
-    for (const f of [...facts].reverse()) addItem(f.text, 'মনে রাখা তথ্য');
+    for (const f of [...facts].reverse()) addItem(f.text, 'Remembered fact');
     const dlg = $<HTMLDialogElement>('maya-yaadein');
     if (!dlg.open) dlg.showModal();
   }
@@ -309,14 +309,14 @@ export function initMayaHome(deps: MayaHomeDeps) {
     const resultBox = $('maya-scan-result');
     resultBox.hidden = true;
     scanResult = '';
-    status.textContent = 'Camera চালু হচ্ছে…';
+    status.textContent = 'Starting camera…';
     try {
       scanStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false,
       });
     } catch {
-      status.textContent = 'Camera permission লাগবে — Settings থেকে camera allow করো।';
+      status.textContent = 'Camera permission needed — allow camera in Settings.';
       return;
     }
     const video = $<HTMLVideoElement>('maya-scan-video');
@@ -325,10 +325,10 @@ export function initMayaHome(deps: MayaHomeDeps) {
     const BD = (window as any).BarcodeDetector;
     const TD = (window as any).TextDetector;
     if (!BD && !TD) {
-      status.textContent = 'এই ফোনে সরাসরি scan নেই — ছবি তুলে VJ-কে পাঠাতে composer-এর camera ব্যবহার করো।';
+      status.textContent = 'Direct scanning is unavailable on this phone — use the composer camera to send VJ a photo.';
       return;
     }
-    status.textContent = 'QR / barcode / লেখার দিকে camera ধরো…';
+    status.textContent = 'Point the camera at a QR / barcode / text…';
     const barcode = BD ? new BD() : null;
     const textDet = TD ? new TD() : null;
     scanTimer = setInterval(async () => {
@@ -347,7 +347,7 @@ export function initMayaHome(deps: MayaHomeDeps) {
           scanResult = found.trim();
           $('maya-scan-text').textContent = scanResult;
           resultBox.hidden = false;
-          status.textContent = 'পেয়ে গেছি ✓';
+          status.textContent = 'Got it ✓';
           try { navigator.vibrate?.([12, 40, 12]); } catch { /* ignore */ }
         }
       } catch { /* frame not ready; keep scanning */ }
@@ -356,13 +356,13 @@ export function initMayaHome(deps: MayaHomeDeps) {
   $('maya-scan-copy').addEventListener('click', () => {
     if (!scanResult) return;
     deps.copyText(scanResult);
-    deps.toast('Copy হয়ে গেছে।', 1600);
+    deps.toast('Copied.', 1600);
   });
   $('maya-scan-ask').addEventListener('click', () => {
     if (!scanResult) return;
     stopScanner();
     $<HTMLDialogElement>('maya-scanner').close();
-    deps.sendPrompt(`Scan করে এটা পেলাম, বুঝিয়ে বলো / দরকার হলে কাজটা করো:\n${scanResult}`);
+    deps.sendPrompt(`I scanned this — explain it, and do the task if needed:\n${scanResult}`);
   });
   $<HTMLDialogElement>('maya-scanner').addEventListener('close', stopScanner);
 }

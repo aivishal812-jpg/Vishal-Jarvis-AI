@@ -43,8 +43,4 @@ assert.ok(actions.indexOf('PhoneCallGuard.prepareOutgoingCall') > -1
   'handover runs before ACTION_CALL is launched');
 assert.ok(guard.includes('JarvisCallConnectionService.endCall()'), 'own Telecom call disconnects');
 assert.ok(guard.includes('BeepMuter.unmuteNow()'), 'streams unmuted for the call');
-assert.ok(guard.includes('WakeWordService.pauseForPhoneCall()'), 'wake recognizer paused');
-assert.ok(guard.includes('WakeWordService.poke(context)'), 'wake word resumes after call');
-const wake = read('app/src/main/java/com/myraa/mobile/WakeWordService.java');
-assert.ok(wake.includes('PhoneCallGuard.isCarrierCallActive()'), 'wake loop stays paused during carrier call');
 assert.ok(activity.includes('PhoneCallGuard.setLiveHandoverHook'), 'Live end hook registered');

@@ -49,21 +49,12 @@ sed 's/<manifest /<manifest package="com.myraa.mobile" /' "$MANIFEST" > "$OUT/An
   --min-sdk-version 26 --target-sdk-version 35 --version-name "$VERSION" --version-code "$VERSION_CODE" \
   -o "$OUT/unsigned.apk" "$OUT/res.zip"
 
-# 2. Java -> dex. ONNX Runtime (wake-word engine) is fetched from Maven Central
-# because this build does not use Gradle; its classes go into the dex and its
-# native libraries into the APK.
-ORT_AAR="$OUT/onnxruntime-android-1.20.0.aar"
-if [ ! -f "$ORT_AAR" ]; then
-  curl -fsSL -o "$ORT_AAR" https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.20.0/onnxruntime-android-1.20.0.aar
-fi
-mkdir -p "$OUT/ort" && (cd "$OUT/ort" && unzip -o -q ../onnxruntime-android-1.20.0.aar classes.jar 'jni/*')
+# 2. Java -> dex.
 { find app/src/main/java -name '*.java'; find "$OUT/gen" -name '*.java'; } > "$OUT/sources.txt"
-"${JAVA_BIN}javac" -encoding UTF-8 --release 8 -nowarn -Xlint:-options -classpath "$JAR:$OUT/ort/classes.jar" -d "$OUT/classes" @"$OUT/sources.txt"
+"${JAVA_BIN}javac" -encoding UTF-8 --release 8 -nowarn -Xlint:-options -classpath "$JAR" -d "$OUT/classes" @"$OUT/sources.txt"
 (cd "$OUT/classes" && "${JAVA_BIN}jar" --create --file ../classes.jar .)
-"$BT/d8" --lib "$JAR" --min-api 26 --release --output "$OUT/dex" "$OUT/classes.jar" "$OUT/ort/classes.jar"
+"$BT/d8" --lib "$JAR" --min-api 26 --release --output "$OUT/dex" "$OUT/classes.jar"
 (cd "$OUT/dex" && zip -q -j ../unsigned.apk classes*.dex)
-mkdir -p "$OUT/ort/lib" && cp -r "$OUT/ort/jni/arm64-v8a" "$OUT/ort/jni/armeabi-v7a" "$OUT/ort/lib/" 2>/dev/null || true
-(cd "$OUT/ort" && zip -q -r ../unsigned.apk lib)
 
 # 3. Align and sign.
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"

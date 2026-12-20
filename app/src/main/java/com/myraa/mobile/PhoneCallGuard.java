@@ -141,7 +141,6 @@ final class PhoneCallGuard {
   private static void handover(boolean restoreAudioMode) {
     Context context = app;
     // 1. Wake recognizer off first so it cannot re-grab the mic mid-handover.
-    WakeWordService.pauseForPhoneCall();
     // 2. End the Live session in the activity (capture stop restores mic,
     //    audio focus, speaker routing and the previous audio mode; JS and
     //    TTS stop too). No wake-word restart — cancelLive(false) in the hook.
@@ -182,7 +181,6 @@ final class PhoneCallGuard {
   private static void resumeAfterCall(Context context) {
     BeepMuter.unmuteNow();
     // Hey VJ / Hey Jarvis works again after the call.
-    WakeWordService.poke(context);
   }
 
   /**

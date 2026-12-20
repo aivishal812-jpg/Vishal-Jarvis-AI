@@ -20,10 +20,9 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * Jarvis Pro v3: Mission Control, Autopilot Vision, Voice Guardian,
- * Macro learning, Multi-Agent, Offline Mode. Orange-black premium UI,
+ * Jarvis Pro: Mission Control, Autopilot Vision, Macro learning,
+ * Multi-Agent. Orange-black premium UI.
  * matching the VJ orb. Old Pro contents were removed by user request;
- * Wake Test stays accessible from here.
  */
 public final class ProSettingsActivity extends Activity {
   private static final int BG = Color.rgb(12, 9, 7), CARD = Color.rgb(26, 19, 14),
@@ -53,19 +52,17 @@ public final class ProSettingsActivity extends Activity {
     setContentView(scroll);
 
     TextView title = text("◉ Jarvis Pro", 26, ACCENT2); title.setTypeface(Typeface.DEFAULT_BOLD); root.addView(title);
-    boolean online = OfflineMode.online(this);
-    root.addView(text("Version " + BuildInfo.VERSION + "  •  " + (online ? "● Online" : "○ Offline mode ready")
-      + "  •  Mission Control live", 13, online ? ACCENT2 : MUTED));
+    root.addView(text("Version " + BuildInfo.VERSION + "  •  Mission Control live", 13, ACCENT2));
 
     // 1. Mission Control
-    LinearLayout mission = card("🛰 Mission Control", "VJ যা যা করছে, live এখানে দেখা যাবে — tool, agent, macro সব।");
+    LinearLayout mission = card("🛰 Mission Control", "Everything VJ is doing, live — tools, agents and macros.");
     missionList = new LinearLayout(this); missionList.setOrientation(LinearLayout.VERTICAL);
     mission.addView(missionList);
     mission.addView(button("Clear missions", () -> { MissionControl.clear(this); renderMissions(); }));
     renderMissions();
 
     // 2. Autopilot Vision
-    LinearLayout vision = card("👁 Autopilot Vision", "VJ যখন নিজে phone চালাবে, কোথায় tap করছে আর কী type করছে — orange ring দিয়ে live দেখা যাবে।");
+    LinearLayout vision = card("👁 Autopilot Vision", "When VJ controls your phone, see where it taps and what it types — live, with an orange ring.");
     vision.addView(toggle("Show tap ring + caption", AutopilotVision.enabled(this),
       on -> JarvisPrefs.get(this).edit().putBoolean(AutopilotVision.PREF, on).apply()));
     vision.addView(button("Test ring (shows for 2 seconds)", () -> {
@@ -74,37 +71,16 @@ public final class ProSettingsActivity extends Activity {
       AutopilotVision.show(this, r, "Tap: Test button");
     }));
 
-    // 3. Voice Guardian
-    LinearLayout guardian = card("🛡 Voice Guardian",
-      VoiceGuardian.enrolled(this)
-        ? "তোমার গলা enrolled। On থাকলে শুধু তোমার গলাতেই \"Hey Jarvis\" সাড়া দেবে, অন্য কেউ ডাকলে চুপ।"
-        : "শুধু তোমার গলা চিনে সাড়া দেবে। প্রথমে ৩ সেকেন্ড কথা বলে enroll করো (\"Hey Jarvis, আমি Vishal\" বললেই হবে)।");
-    guardian.addView(button(VoiceGuardian.enrolled(this) ? "Re-enroll my voice (3 sec)" : "🎙 Enroll my voice (3 sec)", () -> {
-      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 301); return;
-      }
-      toast("এখন ৩ সেকেন্ড কথা বলো…");
-      new Thread(() -> {
-        String result = VoiceGuardian.enroll(this);
-        runOnUiThread(() -> { toast(result); render(); });
-      }).start();
-    }));
-    guardian.addView(toggle("Only my voice wakes VJ", VoiceGuardian.enabled(this), on -> {
-      if (on && !VoiceGuardian.enrolled(this)) { toast("আগে voice enroll করো।"); render(); return; }
-      JarvisPrefs.get(this).edit().putBoolean(VoiceGuardian.PREF_ON, on).apply();
-    }));
-    if (VoiceGuardian.enrolled(this)) guardian.addView(button("Delete voiceprint", () -> { VoiceGuardian.clear(this); render(); }));
-
-    // 4. Macro learning
-    LinearLayout macro = card("🎬 Macro শেখা", "একবার দেখিয়ে দাও, VJ শিখে রাখবে। Record চাপো, অন্য app-এ গিয়ে কাজটা করো, ফিরে এসে Stop + নাম দাও। পরে ▶ চালালেই নিজে করবে।");
+    // 3. Macro learning
+    LinearLayout macro = card("🎬 Macro Learning", "Show it once and VJ learns it. Tap Record, do the task in another app, come back, stop and name it. Then replay it anytime.");
     if (MacroStore.recording) {
       macro.addView(button("⏹ Stop recording + save", () -> {
-        EditText name = new EditText(this); name.setHint("Macro-র নাম (যেমন: YouTube গান)");
-        new AlertDialog.Builder(this).setTitle("Macro save করো").setView(name)
+        EditText name = new EditText(this); name.setHint("Macro name (e.g. YouTube music)");
+        new AlertDialog.Builder(this).setTitle("Save macro").setView(name)
           .setPositiveButton("Save", (d, w) -> {
             String n = name.getText().toString().trim();
-            int steps = MacroStore.stopRecording(this, n.isEmpty() ? "আমার macro" : n);
-            toast(steps > 0 ? steps + " steps শিখেছি!" : "কিছু record হয়নি — Accessibility on আছে তো?");
+            int steps = MacroStore.stopRecording(this, n.isEmpty() ? "My macro" : n);
+            toast(steps > 0 ? steps + " steps learned!" : "Nothing recorded — is Accessibility on?");
             render();
           })
           .setNegativeButton("Cancel", (d, w) -> { MacroStore.stopRecording(this, ""); render(); })
@@ -113,12 +89,12 @@ public final class ProSettingsActivity extends Activity {
     } else {
       macro.addView(button("⏺ Record macro", () -> {
         if (!MessageAutomationService.available()) {
-          toast("আগে Accessibility-তে VJ on করো, নাহলে শিখতে পারবে না।");
+          toast("Turn on VJ in Accessibility first, or it cannot learn.");
           try { startActivity(new Intent("android.settings.ACTION_ACCESSIBILITY_SETTINGS")); } catch (RuntimeException ignored) {}
           return;
         }
         MacroStore.startRecording();
-        toast("Recording… এখন অন্য app-এ গিয়ে কাজটা করে দেখাও, তারপর এখানে ফিরে Stop চাপো।");
+        toast("Recording… do the task in another app, then come back and tap Stop.");
         render();
       }));
     }
@@ -129,53 +105,31 @@ public final class ProSettingsActivity extends Activity {
       int steps = m.optJSONArray("steps") == null ? 0 : m.optJSONArray("steps").length();
       macro.addView(button("▶ " + m.optString("name") + "  (" + steps + " steps)", () -> {
         MacroStore.replay(this, index);
-        toast("Macro চলছে — Mission Control-এ দেখো।");
+        toast("Macro running — watch Mission Control.");
       }));
       macro.addView(button("🗑 Delete: " + m.optString("name"), () -> { MacroStore.delete(this, index); render(); }));
     }
 
-    // 5. Multi-Agent
-    LinearLayout agents = card("🤖 Multi-Agent", "একসঙ্গে কয়েকটা ছোট agent কাজ করবে — খবর, পড়া, message লেখা। ফল Mission Control-এ আসবে।");
-    agents.addView(agentRow("📰 News agent", "আজকের গুরুত্বপূর্ণ খবরগুলো ছোট করে বলো", "news"));
-    agents.addView(agentRow("📖 Study agent", "আজকের পড়ার একটা ছোট্ট plan বানাও", "study"));
-    agents.addView(agentRow("✉ Message agent", "বন্ধুকে পাঠানোর মতো একটা সুন্দর message লিখে দাও", "message"));
+    // 4. Multi-Agent
+    LinearLayout agents = card("🤖 Multi-Agent", "Several small agents work together — news, study, messages. Results appear in Mission Control.");
+    agents.addView(agentRow("📰 News agent", "Tell me today's important news briefly", "news"));
+    agents.addView(agentRow("📖 Study agent", "Make a short study plan for today", "study"));
+    agents.addView(agentRow("✉ Message agent", "Write a nice message I can send to a friend", "message"));
     EditText custom = new EditText(this);
-    custom.setHint("নিজের task লিখে agent চালাও…"); custom.setTextColor(TEXT); custom.setHintTextColor(MUTED);
+    custom.setHint("Write your own task for an agent…"); custom.setTextColor(TEXT); custom.setHintTextColor(MUTED);
     agents.addView(custom);
     agents.addView(button("▶ Run custom agent", () -> {
       String task = custom.getText().toString().trim();
-      if (task.isEmpty()) { toast("আগে task লিখো।"); return; }
+      if (task.isEmpty()) { toast("Write a task first."); return; }
       MultiAgent.run(this, "custom", task);
-      toast("Agent কাজ শুরু করেছে — Mission Control দেখো।");
+      toast("Agent started — watch Mission Control.");
       custom.setText("");
     }));
     agents.addView(button("▶▶ Run all 3 agents together", () -> {
-      MultiAgent.run(this, "news", "আজকের গুরুত্বপূর্ণ খবরগুলো ছোট করে বলো");
-      MultiAgent.run(this, "study", "আজকের পড়ার একটা ছোট্ট plan বানাও");
-      MultiAgent.run(this, "message", "বন্ধুকে পাঠানোর মতো একটা সুন্দর message লিখে দাও");
-      toast("৩টা agent একসঙ্গে চলছে!");
-    }));
-
-    // 6. Offline Mode
-    LinearLayout offline = card("📴 Offline Mode",
-      (online ? "এখন online আছো। " : "এখন offline। ")
-      + "Net না থাকলেও VJ শুনবে আর বলবে — সময়, তারিখ, app খোলা এই কাজগুলো চলবে।");
-    offline.addView(toggle("Offline voice fallback", OfflineMode.enabled(this),
-      on -> JarvisPrefs.get(this).edit().putBoolean(OfflineMode.PREF, on).apply()));
-    offline.addView(button("🎙 Offline-এ বলো (test)", () -> {
-      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 302); return;
-      }
-      toast("বলো: \"কটা বাজে\" বা \"YouTube খোলো\"");
-      OfflineMode.listen(this, reply -> runOnUiThread(() -> toast(reply)));
-    }));
-
-    // Wake Test stays accessible
-    LinearLayout wake = card("🎧 Wake word", "Status: " + WakeWordService.lastStatus
-      + " | Model: " + WakeEngine.diagModel
-      + " | Last score: " + (WakeEngine.diagScore < 0 ? "-" : String.format(Locale.ROOT, "%.2f", WakeEngine.diagScore)));
-    wake.addView(button("▶ Wake Test - score live দেখো", () -> {
-      try { startActivity(new Intent(this, WakeTestActivity.class)); } catch (RuntimeException e) { toast("Wake Test খুলল না।"); }
+      MultiAgent.run(this, "news", "Tell me today's important news briefly");
+      MultiAgent.run(this, "study", "Make a short study plan for today");
+      MultiAgent.run(this, "message", "Write a nice message I can send to a friend");
+      toast("All 3 agents are running together!");
     }));
 
     root.addView(button("← Back to VJ", this::finish));
@@ -186,7 +140,7 @@ public final class ProSettingsActivity extends Activity {
     missionList.removeAllViews();
     JSONArray missions = MissionControl.all(this);
     if (missions.length() == 0) {
-      missionList.addView(text("এখনো কোনো mission নেই। VJ-কে কিছু করতে বললেই এখানে live দেখাবে।", 13, MUTED));
+      missionList.addView(text("No missions yet. Ask VJ to do something and it will appear here live.", 13, MUTED));
       return;
     }
     SimpleDateFormat fmt = new SimpleDateFormat("h:mm:ss a", Locale.ENGLISH);
@@ -204,7 +158,7 @@ public final class ProSettingsActivity extends Activity {
   private View agentRow(String label, String task, String role) {
     return button(label + " — " + task, () -> {
       MultiAgent.run(this, role, task);
-      toast(label + " চলছে — Mission Control দেখো।");
+      toast(label + " running — watch Mission Control.");
     });
   }
 

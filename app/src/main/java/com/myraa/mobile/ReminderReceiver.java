@@ -9,14 +9,13 @@ import android.content.Context;
 import android.content.Intent;
 import org.json.JSONObject;
 
-/** Shows due reminders and restores reminders and the wake word after a reboot. */
+/** Shows due reminders and restores reminders after a reboot. */
 public final class ReminderReceiver extends BroadcastReceiver {
   static final String CHANNEL = "reminders";
   @Override public void onReceive(Context context, Intent intent) {
     String action = intent == null ? null : intent.getAction();
     if (Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
       ReminderScheduler.rescheduleAll(context);
-      if (JarvisPrefs.wakeWord(context)) WakeWordService.start(context);
       return;
     }
     if (!ReminderScheduler.FIRE.equals(action)) return;

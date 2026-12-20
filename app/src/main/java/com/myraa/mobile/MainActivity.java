@@ -65,7 +65,6 @@ public class MainActivity extends Activity {
   private boolean nativeListeningUiSynced;
   private boolean nativeSpeechStarted;
   private long nativeListenStartedAt;
-  private boolean pendingWakeHandoffDelay;
   private volatile boolean nativeLiveActive;
   private volatile boolean nativeLiveThinking;
   private volatile boolean nativeVadMode;
@@ -202,7 +201,7 @@ public class MainActivity extends Activity {
     enableHighRefreshRate();
     setVolumeControlStream(AudioManager.STREAM_MUSIC);
     try { personality = new String(readLimited(getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
-    catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali. Be honest about your capabilities."; }
+    catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Default to clear English unless the user selected another language. Be honest about your capabilities."; }
     tts = new TextToSpeech(this, status -> {
       ttsReady = status == TextToSpeech.SUCCESS;
       if (ttsReady) {
@@ -358,17 +357,16 @@ public class MainActivity extends Activity {
     if (foreground && pendingAutoVoice) emit(json("type", "auto-voice"));
   }
 
-  /** Wake word, Quick Settings tile, widget and the Android assist gesture all open a voice call. */
+  /** Quick Settings tile, widget and the Android assist gesture open a voice call. */
   private void readLaunchIntent(Intent intent) {
     if (intent == null) return;
     String action = intent.getAction();
     if (intent.getBooleanExtra(JarvisPrefs.EXTRA_AUTO_VOICE, false) || Intent.ACTION_ASSIST.equals(action)
         || "android.intent.action.VOICE_COMMAND".equals(action) || "android.intent.action.VOICE_ASSIST".equals(action)) {
       pendingAutoVoice = true;
-      boolean fromWake = intent.getBooleanExtra(JarvisPrefs.EXTRA_FROM_WAKE, false);
-      intent.removeExtra(JarvisPrefs.EXTRA_AUTO_VOICE); intent.removeExtra(JarvisPrefs.EXTRA_FROM_WAKE);
+      intent.removeExtra(JarvisPrefs.EXTRA_AUTO_VOICE);
       // Answer on top of the lock screen without unlocking the phone; the lock stays in place.
-      if ((fromWake || Intent.ACTION_ASSIST.equals(action) || "android.intent.action.VOICE_ASSIST".equals(action)) && JarvisPrefs.lockScreen(this)) {
+      if ((Intent.ACTION_ASSIST.equals(action) || "android.intent.action.VOICE_ASSIST".equals(action)) && JarvisPrefs.lockScreen(this)) {
         setShowWhenLocked(true); setTurnScreenOn(true); shownOverLock = true;
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
       }
@@ -997,7 +995,7 @@ public class MainActivity extends Activity {
     }
     boolean keyConfigured = hasGeminiKey();
     JSONObject value = json("model", activeModel, "quality", prefs.getString("quality", "low"),
-      "language", prefs.getString("language", "bn-IN"), "spokenReplies", prefs.getBoolean("spokenReplies", false),
+      "language", prefs.getString("language", "en-IN"), "languageSelected", prefs.getBoolean("language.selected", false), "spokenReplies", prefs.getBoolean("spokenReplies", false),
       "keyConfigured", keyConfigured, "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(activeModel),
       "keyErrorCode", prefs.getString("keyErrorCode", ""), "ttsAvailable", ttsReady, "version", BuildInfo.VERSION,
       "textScale", prefs.getInt("textScale", 100), "voiceVolume", prefs.getInt("voiceVolume", 165),
@@ -1016,8 +1014,7 @@ public class MainActivity extends Activity {
       modelSet.add(activeModel);
       JSONArray geminiArr = new JSONArray();
       for (String gm : modelSet) geminiArr.put(gm);
-      value.put("pro", json("wakeWord", JarvisPrefs.wakeWord(this), "wakeStatus", WakeWordService.lastStatus,
-        "busyMode", JarvisPrefs.busyMode(this), "busyAutoReply", JarvisPrefs.busyAutoReply(this),
+      value.put("pro", json(        "busyMode", JarvisPrefs.busyMode(this), "busyAutoReply", JarvisPrefs.busyAutoReply(this),
         "proactiveMode", JarvisPrefs.proactiveMode(this),
         "secureActions", JarvisPrefs.secureActions(this), "notificationAccess", JarvisNotificationListener.enabled(this),
         "calendar", granted(Manifest.permission.READ_CALENDAR), "homeCity", JarvisPrefs.homeCity(this),
@@ -1066,6 +1063,13 @@ public class MainActivity extends Activity {
 
   public final class NativeBridge {
     @JavascriptInterface public String getState() { return state().toString(); }
+    @JavascriptInterface public void setLanguage(String language) {
+      if (language == null) return;
+      String lang = language.trim();
+      if (!Arrays.asList("en-IN","en-US","bn-IN","hi-IN","ta-IN","te-IN","mr-IN","gu-IN","kn-IN","ml-IN","pa-IN","or-IN","as-IN","ur-IN","es-ES","fr-FR","de-DE","ar-SA","pt-BR","ru-RU","ja-JP","ko-KR","zh-CN","it-IT","nl-NL","tr-TR","id-ID","vi-VN","th-TH").contains(lang)) return;
+      prefs.edit().putString("language", lang).putBoolean("language.selected", true).apply();
+      runOnUiThread(() -> emit(json("type", "state", "state", state())));
+    }
     @JavascriptInterface public void configure(String raw) {
       configureSettings(raw, false);
     }
@@ -1100,8 +1104,8 @@ public class MainActivity extends Activity {
         final String liveModel = isGeminiModel(rawLiveModel) ? rawLiveModel : "gemini-3.1-flash-live-preview";
         String quality = input.optString("quality", "low");
         if (!Arrays.asList("low", "balanced", "high").contains(quality)) throw new Exception("Invalid graphics preset.");
-        String language = input.optString("language", "bn-IN");
-        if (!Arrays.asList("bn-IN", "hi-IN", "en-IN", "en-US").contains(language)) throw new Exception("Invalid language.");
+        String language = input.optString("language", "en-IN");
+        if (!Arrays.asList("en-IN","en-US","bn-IN","hi-IN","ta-IN","te-IN","mr-IN","gu-IN","kn-IN","ml-IN","pa-IN","or-IN","as-IN","ur-IN","es-ES","fr-FR","de-DE","ar-SA","pt-BR","ru-RU","ja-JP","ko-KR","zh-CN","it-IT","nl-NL","tr-TR","id-ID","vi-VN","th-TH").contains(language)) throw new Exception("Invalid language.");
         final String key = GeminiAccess.sanitizeKey(input.optString("key", ""));
         final int token = settingsGeneration.incrementAndGet();
         emit(json("type", "settings", "status", "checking", "message",
@@ -1170,7 +1174,7 @@ public class MainActivity extends Activity {
               SharedPreferences.Editor edit = prefs.edit();
               if (!checkOnly) {
                 edit.putString("quality", quality)
-                  .putString("language", language)
+                  .putString("language", language).putBoolean("language.selected", true)
                   .putBoolean("spokenReplies", input.optBoolean("spokenReplies", false))
                   .putString("liveModel", liveModel)
                   .putString("provider", GeminiAccess.PROVIDER_GEMINI);
@@ -1273,9 +1277,7 @@ public class MainActivity extends Activity {
           return;
         }
         LiveVoiceService.claimSession();
-        boolean wakeWasActive = WakeWordService.pauseForLive();
         cancelLive(false, false);
-        pendingWakeHandoffDelay = wakeWasActive;
         if (!foreground) {
           LiveVoiceService.releaseClaim();
           emit(json("type", "live-error", "id", id, "message", "Open Vishal Jarvis to start live voice."));
@@ -1333,7 +1335,6 @@ public class MainActivity extends Activity {
         // wake-word recognizer paused, or it can grab the mic (and beep)
         // in the gap between the dropped socket and the renewed token.
         LiveVoiceService.claimSession();
-        WakeWordService.pauseForLive();
         currentLiveId = id;
         provisionLive(id, true);
       });
@@ -2216,7 +2217,7 @@ public class MainActivity extends Activity {
     runOnUiThread(() -> {
       if (!foreground) return;
       if (!ttsReady || tts == null) { error("tts", "No ready Android text-to-speech engine is available. Text chat still works.", null); return; }
-      int language = tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "bn-IN")));
+      int language = tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "en-IN")));
       if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) { error("tts", "This speech engine does not have the selected language installed.", null); return; }
       tts.setSpeechRate(1.12f);
       String limited = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength()));
@@ -2514,17 +2515,16 @@ public class MainActivity extends Activity {
     });
   }
   private void cancelLive() { cancelLive(true, true); }
-  private void cancelLive(boolean restartWakeWord) { cancelLive(restartWakeWord, true); }
-  private void cancelLive(boolean restartWakeWord, boolean stopVoiceService) {
+  private void cancelLive(boolean releaseClaim) { cancelLive(restartWakeWord, true); }
+  private void cancelLive(boolean releaseClaim, boolean stopVoiceService) {
     pendingLiveId = null; currentLiveId = null; nativeLiveActive = false; nativeLiveThinking = false; livePaused = false;
     nativeVadMode = false;
     nativeRecErrors = 0; nativeRapidEmptyErrors = 0; nativeSpeechLang = null; nativeListeningUiSynced = false; nativeSpeechStarted = false; nativeListenStartedAt = 0L;
     resetNativeVadBuffer();
-    if (restartWakeWord) pendingWakeHandoffDelay = false;
     clearPendingAudioQueue();
     liveGeneration.incrementAndGet();
     if (stopVoiceService) allowBackgroundLive = false;
-    if (restartWakeWord) LiveVoiceService.releaseClaim();
+    if (releaseClaim) LiveVoiceService.releaseClaim();
     runOnUiThread(() -> {
       cancelTtsWatchdog();
       if (pendingNativeListenTask != null) {
@@ -2554,7 +2554,6 @@ public class MainActivity extends Activity {
     }
     if (audioCapture != null) audioCapture.stop();
     HttpsURLConnection connection = liveConnection; liveConnection = null; if (connection != null) connection.disconnect();
-    if (restartWakeWord) WakeWordService.poke(this);
   }
   private boolean isLiveCallActive() {
     return allowBackgroundLive || LiveVoiceService.running || currentLiveId != null || nativeLiveActive;
@@ -2620,8 +2619,8 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "language", prefs.getString("language", "bn-IN"),
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: LANGUAGE: Speak pure, clear, fluent Bengali (বিশুদ্ধ ও স্পষ্ট বাংলা) exactly matching the user's language. If the user speaks Bengali, reply ONLY in natural spoken Bengali with correct pronunciation and a calm, clear pace — no Hindi mixing, no English mixing except names and unavoidable technical terms, no robotic fragments. CONTINUOUS DELIVERY — NEVER STOP AND ASK: when the user asks you to tell, read, explain or do anything (news, a story, information, any task), keep going continuously and completely until the content is finished or the user interrupts or says থামো/stop. NEVER say a little and then ask 'আরো বলব?' / 'shall I continue?' / 'আর কিছু জানতে চাও?' mid-task, and never end a long answer early to ask permission. For news, read headline after headline with brief detail, one after another, without pausing for permission. Short questions still get short, complete answers. Never add filler, never cut an answer short, and never invent a result. STRICT ACTION ACCURACY: ONLY call mobile_action when the user explicitly asked for that EXACT device action. For normal questions, knowledge, or conversation, reply by voice WITHOUT calling unrelated device actions. NEVER guess or fire a random action (never call/message/play music/open random apps/open_canvas) if the user's speech was unclear, cut off, or background noise — instead politely ask in Bengali: 'ঠিক পরিষ্কার শুনতে পাইনি, আর একবার বলবে?'. CRITICAL FOR REALISTIC 3D MODELS: when the user asks to see a real object/place in 3D/realistic form, ALWAYS call mobile_action(action='open_3d_model', query=<object name>) — NEVER write code and NEVER call open_canvas for it. CRITICAL FOR GAMES, WEBSITES & WEB APPS: ONLY when the user explicitly asks to build/create a game, website, dashboard, or synth, NEVER write tiny broken HTML yourself in `text`! Instead call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification>). For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid diagrams call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX math call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D maps call open_map(destination=...), and for external MCP tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE text/code into `text`. CRITICAL VISUAL ROUTING: When the live camera is ON, visual questions (\u098f\u099f\u09be \u0995\u09c0 \u099c\u09bf\u09a8\u09bf\u09b8 / what is this / what do you see) must be answered ONLY from the camera video frames you receive; NEVER call read_screen or screen_action and NEVER mention accessibility in camera mode. Only when the camera is OFF and the user explicitly asks what is on their phone screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
+            "language", prefs.getString("language", "en-IN"),
+            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: LANGUAGE: Reply in the user's selected language (language code " + prefs.getString("language", "en-IN") + "), pure, clear and fluent, matching the user if they switch language. No unnecessary mixing except names and unavoidable technical terms, no robotic fragments. CONTINUOUS DELIVERY — NEVER STOP AND ASK: when the user asks you to tell, read, explain or do anything (news, a story, information, any task), keep going continuously and completely until the content is finished or the user interrupts or says থামো/stop. NEVER say a little and then ask 'আরো বলব?' / 'shall I continue?' / 'আর কিছু জানতে চাও?' mid-task, and never end a long answer early to ask permission. For news, read headline after headline with brief detail, one after another, without pausing for permission. Short questions still get short, complete answers. Never add filler, never cut an answer short, and never invent a result. STRICT ACTION ACCURACY: ONLY call mobile_action when the user explicitly asked for that EXACT device action. For normal questions, knowledge, or conversation, reply by voice WITHOUT calling unrelated device actions. NEVER guess or fire a random action (never call/message/play music/open random apps/open_canvas) if the user's speech was unclear, cut off, or background noise — instead politely ask the user to repeat in their selected language. CRITICAL FOR REALISTIC 3D MODELS: when the user asks to see a real object/place in 3D/realistic form, ALWAYS call mobile_action(action='open_3d_model', query=<object name>) — NEVER write code and NEVER call open_canvas for it. CRITICAL FOR GAMES, WEBSITES & WEB APPS: ONLY when the user explicitly asks to build/create a game, website, dashboard, or synth, NEVER write tiny broken HTML yourself in `text`! Instead call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification>). For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid diagrams call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX math call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D maps call open_map(destination=...), and for external MCP tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE text/code into `text`. CRITICAL VISUAL ROUTING: When the live camera is ON, visual questions (\u098f\u099f\u09be \u0995\u09c0 \u099c\u09bf\u09a8\u09bf\u09b8 / what is this / what do you see) must be answered ONLY from the camera video frames you receive; NEVER call read_screen or screen_action and NEVER mention accessibility in camera mode. Only when the camera is OFF and the user explicitly asks what is on their phone screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
@@ -2675,12 +2674,6 @@ public class MainActivity extends Activity {
     nativeSpeechLang = null;
     nativeListeningUiSynced = false;
     resetNativeVadBuffer();
-    if (pendingWakeHandoffDelay) {
-      pendingWakeHandoffDelay = false;
-      scheduleNativeListen(id, mine, false, AUDIO_SETTLE_DELAY_MS);
-    } else {
-      listenNativeVoice(id, mine, false);
-    }
   }
 
   private void startContinuousVadListening(String id, int mine) {
@@ -2709,7 +2702,7 @@ public class MainActivity extends Activity {
     nativeLiveThinking = true;
     nativeListeningUiSynced = false;
     emit(json("type", "live-native", "id", id, "state", "thinking", "backgroundLive", allowBackgroundLive));
-    final String langHint = prefs.getString("language", "bn-IN");
+    final String langHint = prefs.getString("language", "en-IN");
     liveNetwork.execute(() -> {
       try {
         byte[] wav = encodePcm16ToWav(pcm16, SpeechEnhancer.SAMPLE_RATE);
@@ -2792,7 +2785,7 @@ public class MainActivity extends Activity {
       liveRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
       liveRecognizer.setRecognitionListener(new RecognitionListener() {
         @Override public void onReadyForSpeech(Bundle params) {
-          // Mirror WakeWordService: restore the beep streams shortly after
+          // Restore the beep streams shortly after
           // the start ding would have played. Do NOT reset the empty-cycle
           // streak here -- ready fires every cycle, so resetting made the
           // restart delay collapse to its minimum forever (the beep loop).
@@ -2835,7 +2828,7 @@ public class MainActivity extends Activity {
             if (rapid) {
               nativeRapidEmptyErrors++;
               stopNativeRecognizer();
-              String configuredLang = prefs.getString("language", "bn-IN");
+              String configuredLang = prefs.getString("language", "en-IN");
               nativeSpeechLang = nextNativeSpeechLanguage(nativeSpeechLang, configuredLang, 12);
               if (nativeRapidEmptyErrors >= 2 && geminiTranscriptionKey() != null) {
                 startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
@@ -2848,7 +2841,7 @@ public class MainActivity extends Activity {
           }
           stopNativeRecognizer();
           nativeRecErrors++;
-          String configuredLang = prefs.getString("language", "bn-IN");
+          String configuredLang = prefs.getString("language", "en-IN");
           nativeSpeechLang = nextNativeSpeechLanguage(nativeSpeechLang, configuredLang, err);
           if (nativeRecErrors >= 2 && geminiTranscriptionKey() != null) {
             startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
@@ -2887,7 +2880,7 @@ public class MainActivity extends Activity {
     }
     String language = (nativeSpeechLang != null && !nativeSpeechLang.isEmpty())
       ? nativeSpeechLang
-      : prefs.getString("language", "bn-IN");
+      : prefs.getString("language", "en-IN");
     Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
@@ -2899,7 +2892,7 @@ public class MainActivity extends Activity {
       .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
     try {
       nativeListenStartedAt = android.os.SystemClock.elapsedRealtime();
-      BeepMuter.mute(this); // silence the start "ding", as WakeWordService does
+      BeepMuter.mute(this); // silence the start "ding"
       liveRecognizer.startListening(intent);
     } catch (RuntimeException e) {
       BeepMuter.unmuteLater(600);
@@ -2996,7 +2989,7 @@ public class MainActivity extends Activity {
       ttsBargeInStartedAt = System.currentTimeMillis();
       ttsBargeInFrames = 0;
       ttsBargeInTriggered = false;
-      setBestTtsLanguage(prefs.getString("language", "bn-IN"));
+      setBestTtsLanguage(prefs.getString("language", "en-IN"));
       tts.setSpeechRate(1.12f);
       String limited = clean.substring(0, Math.min(clean.length(), TextToSpeech.getMaxSpeechInputLength()));
       if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, ttsParams(), "myraa-live-voice") == TextToSpeech.ERROR) {
@@ -3149,7 +3142,6 @@ public class MainActivity extends Activity {
       if(!keep){ try{web.onPause();}catch(RuntimeException ignored){} }
     }
     if(pendingLiveId==null&&!keep)cancelLive();/* TTS intentionally not stopped on pause: read-aloud must finish in background; stopSpeech()/onDestroy still stop it. */
-    if(!keep)WakeWordService.poke(this);
   }
   @Override protected void onResume() {
     enableHighRefreshRate(); // re-assert 60-120Hz window rate after background/display change
@@ -3161,10 +3153,10 @@ public class MainActivity extends Activity {
       safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:true,backgroundLive:"+allowBackgroundLive+"}}))");
     }
     if(pendingAutoVoice&&web!=null)emit(json("type","auto-voice"));
-    if(JarvisPrefs.wakeWord(this)){if(!WakeWordService.running)WakeWordService.start(this); else WakeWordService.poke(this);}
+    
     if(web!=null&&MessageAutomationService.available()!=lastAccessibility){lastAccessibility=MessageAutomationService.available();emit(json("type","permissions","state",state()));}
   }
-  @Override protected void onStop(){super.onStop();if(shownOverLock){shownOverLock=false;setShowWhenLocked(false);setTurnScreenOn(false);getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}if(!allowBackgroundLive&&pendingLiveId==null){cancelLive();safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false}}))");WakeWordService.poke(this);}}
+  @Override protected void onStop(){super.onStop();if(shownOverLock){shownOverLock=false;setShowWhenLocked(false);setTurnScreenOn(false);getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}if(!allowBackgroundLive&&pendingLiveId==null){cancelLive();safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false}}))");}}
   @Override protected void onDestroy() {
     pendingUiAction=null;if(mobileActions!=null)mobileActions.close();
     if(proactiveMonitor!=null){proactiveMonitor.stop();proactiveMonitor=null;}
