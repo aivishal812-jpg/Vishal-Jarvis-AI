@@ -181,7 +181,7 @@ export function initMayaHome(deps: MayaHomeDeps) {
   const chipPrompts: Record<string, string> = {
     study: 'Help me study — give me a short plan for today.',
     music: 'Play some good music.',
-    news: 'Tell me today's top news briefly.',
+    news: 'Tell me the top news of today briefly.',
     journal: 'Help me journal today — ask me how my day went.',
   };
   root.querySelectorAll<HTMLButtonElement>('.maya-chip').forEach(btn => {
