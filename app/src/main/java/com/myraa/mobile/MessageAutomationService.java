@@ -120,6 +120,7 @@ public final class MessageAutomationService extends AccessibilityService {
     AccessibilityServiceInfo info = new AccessibilityServiceInfo();
     info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        | AccessibilityEvent.TYPE_VIEW_CLICKED
         | AccessibilityEvent.TYPE_VIEW_SCROLLED;
     info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;
     info.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -394,6 +395,18 @@ public final class MessageAutomationService extends AccessibilityService {
       CharSequence pkgCs = event.getPackageName();
       String pkg = pkgCs == null ? "" : pkgCs.toString();
       PaymentGuard.onForeground(this, pkg);
+      if (MacroStore.recording) {
+        String label = "";
+        try {
+          AccessibilityNodeInfo srcNode = event.getSource();
+          if (srcNode != null) {
+            CharSequence t = srcNode.getText();
+            CharSequence d = srcNode.getContentDescription();
+            label = t != null && t.length() > 0 ? t.toString() : (d == null ? "" : d.toString());
+          }
+        } catch (RuntimeException ignored) {}
+        MacroStore.onEvent(pkg, label, event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED);
+      }
       if (!PaymentGuard.active() && !PaymentGuard.isPaymentPackage(pkg) && !isIgnoredSystemPackage(pkg)) {
         long now = System.currentTimeMillis();
         if (now - lastSnapshotScanAt >= 3000L) { // battery: was 650ms full-tree scans

@@ -263,6 +263,27 @@ export function initMayaHome(deps: MayaHomeDeps) {
       row.append(text, run);
       list.appendChild(row);
     };
+    // Learned macros (Jarvis Pro) replay directly from Yaadein.
+    try {
+      const bridge = (window as any).MyraaNative;
+      const macros = bridge?.listMacros ? JSON.parse(bridge.listMacros()) : [];
+      macros.forEach((m: any, index: number) => {
+        const row = document.createElement('div');
+        row.className = 'maya-memory-item';
+        const text = document.createElement('span');
+        text.innerHTML = `<strong>🎬 ${esc(m.name || 'Macro')}</strong><small>শেখা macro · ${(m.steps || []).length} steps</small>`;
+        const run = document.createElement('button');
+        run.type = 'button'; run.className = 'maya-run-btn'; run.textContent = '▶ চালাও';
+        run.addEventListener('click', () => {
+          $<HTMLDialogElement>('maya-yaadein').close();
+          bridge.replayMacro(index);
+          deps.toast('Macro চলছে — Jarvis Pro-র Mission Control-এ দেখো।');
+        });
+        row.append(text, run);
+        list.appendChild(row);
+      });
+      if (macros.length) list.querySelector('.maya-empty')?.remove();
+    } catch { /* macros unavailable outside the app */ }
     for (const v of [...vault].reverse()) addItem(v.title, v.detail || v.category || '');
     for (const f of [...facts].reverse()) addItem(f.text, 'মনে রাখা তথ্য');
     const dlg = $<HTMLDialogElement>('maya-yaadein');

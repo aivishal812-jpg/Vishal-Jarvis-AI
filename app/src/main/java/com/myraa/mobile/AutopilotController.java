@@ -238,6 +238,8 @@ final class AutopilotController {
       return fail("confirmation_required", "নিরাপত্তার জন্য “" + bestLabel + "” বাটনে অটো-ট্যাপ থামিয়েছি। এটা নিজে কনফার্ম করো।");
     }
 
+    Rect visionBounds = new Rect(); try { best.getBoundsInScreen(visionBounds); } catch (RuntimeException ignored) {}
+    AutopilotVision.show(svc, visionBounds, "Tap: " + bestLabel);
     boolean clicked = false;
     try { clicked = best.performAction(AccessibilityNodeInfo.ACTION_CLICK); } catch (RuntimeException ignored) {}
     if (!clicked) {
@@ -293,6 +295,8 @@ final class AutopilotController {
       return fail("not_found", "এই স্ক্রিনে কোনো টাইপ করার বক্স পাওয়া যায়নি।");
     }
 
+    Rect typeBounds = new Rect(); try { chosen.getBoundsInScreen(typeBounds); } catch (RuntimeException ignored) {}
+    AutopilotVision.show(svc, typeBounds, "Type: " + value);
     try { chosen.performAction(AccessibilityNodeInfo.ACTION_CLICK); } catch (RuntimeException ignored) {}
     try { chosen.performAction(AccessibilityNodeInfo.ACTION_FOCUS); } catch (RuntimeException ignored) {}
 

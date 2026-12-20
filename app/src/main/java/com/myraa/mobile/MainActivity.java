@@ -1371,6 +1371,8 @@ public class MainActivity extends Activity {
     }
     @JavascriptInterface public void clearHistory() { cancel(); AiTaskCoordinator.cancelAll(MainActivity.this); AiTaskStore.get(MainActivity.this).clearHistory(); }
     @JavascriptInterface public String listChats() { return ChatSessions.listJson(MainActivity.this); }
+    @JavascriptInterface public String listMacros() { return MacroStore.all(MainActivity.this).toString(); }
+    @JavascriptInterface public void replayMacro(int index) { MacroStore.replay(MainActivity.this, index); }
     @JavascriptInterface public String newChat() { cancel(); return ChatSessions.newChat(MainActivity.this); }
     @JavascriptInterface public String openChat(String id) { cancel(); return ChatSessions.openChat(MainActivity.this, id); }
     @JavascriptInterface public String deleteChat(String id) { return ChatSessions.deleteChat(MainActivity.this, id); }
@@ -2153,6 +2155,7 @@ public class MainActivity extends Activity {
         : "That fact was not saved. Keep it short and never store passwords, OTPs, card numbers or API keys.");
     }
     if (!MobileTools.ACTION.equals(name)) return json("status", "unsupported", "message", "That tool is not available in the Vishal Jarvis Android app.");
+    final String missionId = MissionControl.start(this, "⚙ " + args.optString("action", args.optString("operation", "phone action")), "tool");
     final String actionId = "tool-" + UUID.randomUUID();
     ActionWaiter waiter = new ActionWaiter();
     actionWaiters.put(actionId, waiter);
@@ -2171,6 +2174,8 @@ public class MainActivity extends Activity {
         return json("status", "timeout", "message", "That action did not finish in time. If a chooser or permission prompt is open, answer it and ask again.");
       }
       JSONObject result = waiter.value;
+      MissionControl.update(this, missionId, result == null ? "failed" : "done",
+        result == null ? "No result" : result.optString("message", result.optString("status", "")));
       return result == null ? json("status", "failed", "message", "Android returned no result for that action.") : result;
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();

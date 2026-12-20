@@ -139,6 +139,7 @@ public final class WakeEngine {
       ArrayDeque<float[]> melFrames=new ArrayDeque<>();
       ArrayDeque<float[]> embeddings=new ArrayDeque<>();
       int framesSinceEmb=0; long lastWake=0;
+      short[] ring=new short[40000]; int ringPos=0; // last 2.5s for Voice Guardian
       int zeroChunks=0; double gain=1.0, rmsSmooth=0;
       while(running){
         int filled=0;
@@ -150,6 +151,7 @@ public final class WakeEngine {
         }
         if(!running) break;
         diagAudioAt=System.currentTimeMillis();
+        for(int i=0;i<1280;i++){ ring[ringPos]=chunk[i]; ringPos=(ringPos+1)%ring.length; }
         double energy=0; boolean allZero=true;
         for(int i=0;i<1280;i++){ energy+=(double)chunk[i]*chunk[i]; if(chunk[i]!=0) allZero=false; }
         double rms=Math.sqrt(energy/1280);
@@ -214,7 +216,18 @@ public final class WakeEngine {
               if(score>diagMaxScore){ diagMaxScore=score; diagMaxScoreAt=diagScoreAt; }
               long now=System.currentTimeMillis();
               if(score>THRESHOLD && now-lastWake>4000){
-                lastWake=now; diagWakeAt=now; embeddings.clear(); listener.onWake(score);
+                lastWake=now; embeddings.clear();
+                if(VoiceGuardian.enabled(ctx)){
+                  short[] recent=new short[ring.length];
+                  for(int i=0;i<ring.length;i++)recent[i]=ring[(ringPos+i)%ring.length];
+                  double gs=VoiceGuardian.lastScore(ctx,recent);
+                  if(gs<VoiceGuardian.THRESHOLD){
+                    diagModel="ready (Voice Guardian: not owner, score "+String.format("%.2f",gs)+")";
+                    String gm=MissionControl.start(ctx,"Voice Guardian blocked a non-owner wake","guardian"); MissionControl.update(ctx,gm,"done","score "+String.format("%.2f",gs));
+                    continue;
+                  }
+                }
+                diagWakeAt=now; listener.onWake(score);
               }
             }
           }
