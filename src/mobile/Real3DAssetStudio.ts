@@ -1451,6 +1451,9 @@ export const REAL_3D_PBR_GLB_STUDIO_HTML = `<!DOCTYPE html>
           loadGlbUrl(res.glbUrl, prompt);
         }
         if (res && res.message) setStatus(res.message);
+        else if (!res || (!res.items || !res.items.length) && !res.glbUrl) {
+          setStatus('“' + prompt + '”-এর আসল 3D model খুঁজে পেলাম না। অন্য নামে আবার চেষ্টা করো।');
+        }
       });
 
       document.getElementById('ai3d-native-ar').addEventListener('click', function () {
@@ -1748,3 +1751,15 @@ export const REAL_3D_PBR_GLB_STUDIO_HTML = `<!DOCTYPE html>
   </script>
 </body>
 </html>`;
+
+/**
+ * Studio HTML that immediately searches for a real model of `query` and
+ * auto-opens the best result — used when the user asks in chat/Live for a
+ * realistic 3D model, so no code is ever written for such requests.
+ */
+export function buildReal3DStudioHtml(query: string): string {
+  const q = (query || '').trim();
+  if (!q) return REAL_3D_PBR_GLB_STUDIO_HTML;
+  const bootstrap = `<script>(function(){var q=${JSON.stringify(q)};function go(){var tab=document.querySelector('[data-pane="pane-ai3d"]');if(tab)tab.click();var input=document.getElementById('ai3d-prompt');var btn=document.getElementById('ai3d-go');if(input&&btn){input.value=q;btn.click();}else{setTimeout(go,400);}}if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){setTimeout(go,500);});}else{setTimeout(go,500);}})();</script>`;
+  return REAL_3D_PBR_GLB_STUDIO_HTML.replace('</body>', bootstrap + '</body>');
+}

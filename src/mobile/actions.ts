@@ -40,6 +40,7 @@ export type MobileAction =
   | { action: 'mute_voice'; enabled?: boolean }
   | { action: 'wifi_vault'; mode?: 'save' | 'show' | 'connect' | 'list' | 'delete' | 'settings'; title?: string; text?: string; label?: string; query?: string; category?: string; vaultId?: string }
   | { action: 'open_map'; destination?: string; city?: string; query?: string }
+  | { action: 'open_3d_model'; query: string }
   | { action: 'mcp_tool'; mode?: 'list' | 'save' | 'discover' | 'call' | 'delete'; title?: string; url?: string; text?: string; target?: string; items?: string };
 
 const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'search_web', 'call', 'send_message',
@@ -50,7 +51,7 @@ const ACTION_ENUM = ['open_app', 'open_url', 'play_media', 'search_youtube', 'se
   'ring_phone', 'open_jarvis_settings', 'set_busy_mode', 'reply_notification', 'lock_screen',
   'research_knowledge', 'read_screen', 'install_app',
   'screen_action', 'open_canvas', 'vault_save', 'vault_query', 'vault_update', 'proactive_control', 'mute_voice', 'wifi_vault',
-  'open_map', 'mcp_tool'];
+  'open_map', 'mcp_tool', 'open_3d_model'];
 
 /** Mirrors MobileTools.java so text chat and Live voice share one Android capability set. */
 export const MOBILE_TOOL = {
@@ -60,7 +61,7 @@ export const MOBILE_TOOL = {
     action: { type: 'STRING', enum: ACTION_ENUM, description: 'Which Android action to perform.' },
     app: { type: 'STRING', description: 'For install_app: the name of the app to download/install from Google Play Store (e.g. Instagram, Spotify, Telegram). For send_message: whatsapp (default), telegram, instagram, messenger or sms. For open_app: the app name as shown on the home screen, such as YouTube, Chrome, Calculator. For play_media: spotify, youtube_music, youtube, prime_music, gaana or jiosaavn when the user named a player; omit it otherwise so Android picks the best installed one.' },
     url: { type: 'STRING', description: 'A complete https:// page address explicitly given or implied by the user. Used by open_url (to launch browser) or read_screen (to read and summarize a webpage internally without opening a browser).' },
-    query: { type: 'STRING', description: 'For open_canvas(kind="html"): detailed specification of the game, 3D model, or web app to build via Jarvis\'s dedicated full-power Code Architect Engine (preferred in Live voice over short inline HTML). For research_knowledge: the person, topic, question, live news/score, currency rate, or math/percentage/unit conversion. For vault_query: search terms. For play_media: song/artist/video. For search_youtube and search_web: search text.' },
+    query: { type: 'STRING', description: 'For open_canvas(kind="html"): detailed specification of the game or web app to build (NOT for realistic 3D models of real objects — use open_3d_model for those, never write code) via Jarvis\'s dedicated full-power Code Architect Engine (preferred in Live voice over short inline HTML). For research_knowledge: the person, topic, question, live news/score, currency rate, or math/percentage/unit conversion. For vault_query: search terms. For play_media: song/artist/video. For search_youtube and search_web: search text. For open_3d_model: the real object to find a realistic 3D model of (e.g. Lamborghini Urus, Taj Mahal).' },
     recipient: { type: 'STRING', description: 'Whom to call or message: the name exactly as spoken in Bengali script or Latin letters, including nicknames, or the exact chosen saved name after needs_disambiguation. Or a phone number / @username.' },
     sim: { type: 'STRING', description: 'Optional SIM slot, "1" or "2". Omit to use Android\'s default SIM automatically; only pass when the user explicitly says SIM 1 or SIM 2.' },
     confirm: { type: 'BOOLEAN', description: 'For send_message: omit or true to send immediately; false only for draft. For screen_action: true only after explicit user confirmation for a sensitive/payment tap.' },

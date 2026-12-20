@@ -23,7 +23,8 @@ import {
 import { PRO_3D_INSPECTION_STUDIO_HTML } from './Pro3DInspectionStudio';
 import { ARCHITECT_MINDMAP_STUDIO_HTML } from './ArchitectMindMapStudio';
 import { OFFLINE_CAR_RACING_3D_STARTER } from './CarRacing3DStarter';
-import { REAL_3D_PBR_GLB_STUDIO_HTML } from './Real3DAssetStudio';
+import { buildReal3DStudioHtml } from './Real3DAssetStudio';
+import { parseReal3DRequest } from './real3dRouting';
 import {
   MOLECULE_3D_LAB_HTML,
   FLUID_CIRCUIT_LAB_HTML,
@@ -1108,6 +1109,18 @@ function autoResizeComposer() {
   input.style.height = `${Math.min(112, Math.max(40, input.scrollHeight))}px`;
 }
 
+/** Open the Real 3D studio searching for a real model — never code. */
+function openReal3DModel(query: string) {
+  const html = buildReal3DStudioHtml(query);
+  const url = bridge?.stageCanvasHtml?.(html) || '';
+  canvasHud?.open({
+    kind: 'html',
+    title: query ? `Real 3D · ${query}` : 'Ultra 60–120Hz 3D Showroom · AR & Video',
+    content: html,
+    previewUrl: url || undefined,
+  });
+}
+
 function sendTypedMessage() {
   if (busy) {
     busy = false;
@@ -1124,6 +1137,23 @@ function sendTypedMessage() {
   const text = input.value.trim();
   const hasAttach = stagedImageFlag || !!stagedImageThumb || !!stagedFile;
   if (!text && !hasAttach) return;
+
+  // Realistic-3D requests open the Real 3D studio directly (real model
+  // search) — they must never reach chat/code generation.
+  const real3dQuery = !hasAttach ? parseReal3DRequest(text) : null;
+  if (real3dQuery) {
+    vibe(12);
+    if (nativeLiveActive || (liveSession && liveSession.getState() !== 'disconnected')) stopVoice();
+    state.history = [...(state.history || []),
+      { role: 'user', text },
+      { role: 'model', text: `আসল 3D model খুঁজছি: ${real3dQuery} — ঘুরিয়ে/zoom করে দেখো।` }];
+    input.value = '';
+    autoResizeComposer();
+    setChatOpen(true);
+    renderChatMessages(true);
+    openReal3DModel(real3dQuery);
+    return;
+  }
 
   if (!bridge) {
     const promptShown = text || (stagedFile ? `[File: ${stagedFile.name}]` : '[Photo attached]');
@@ -2017,6 +2047,10 @@ window.MyraaEvents = event => {
   }
   if (event.type === 'canvas' && event.payload) {
     vibe([10, 28, 10]);
+    if ((event.payload as { kind?: string }).kind === 'real3d') {
+      openReal3DModel(String((event.payload as { query?: string }).query || ''));
+      return;
+    }
     canvasHud?.open(event.payload as Partial<CanvasPayload>);
     return;
   }
@@ -2717,8 +2751,7 @@ el<HTMLInputElement>('semantic-search-input').addEventListener('keydown', event 
 });
 el('studio-open-real3d').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();
-  const url = bridge?.stageCanvasHtml?.(REAL_3D_PBR_GLB_STUDIO_HTML) || '';
-  canvasHud?.open({ kind: 'html', title: 'Ultra 60–120Hz 3D Showroom · AR & Video', content: REAL_3D_PBR_GLB_STUDIO_HTML, previewUrl: url || undefined });
+  openReal3DModel('');
 };
 el('studio-open-earth3d').onclick = () => {
   el<HTMLDialogElement>('studio-dialog').close();

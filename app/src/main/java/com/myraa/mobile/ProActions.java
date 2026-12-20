@@ -29,7 +29,7 @@ final class ProActions {
     "read_notifications", "clear_notifications", "read_calendar", "get_weather", "daily_briefing", "ring_phone", "open_jarvis_settings",
     "set_busy_mode", "reply_notification", "research_knowledge", "read_screen",
     "screen_action", "open_canvas", "vault_save", "vault_query", "vault_update", "proactive_control", "mute_voice", "wifi_vault",
-    "open_map", "mcp_tool" };
+    "open_map", "mcp_tool", "open_3d_model" };
   private final Activity activity;
   private final Finisher done;
   private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -75,6 +75,7 @@ final class ProActions {
       case "mute_voice": muteVoice(id, args); break;
       case "wifi_vault": wifiVault(id, args); break;
       case "open_map": openMap(id, args); break;
+      case "open_3d_model": open3dModel(id, args); break;
       case "mcp_tool": mcpTool(id, args); break;
       default: done.finish(id, "unsupported", "That Pro action is unavailable.", null);
     }
@@ -87,7 +88,45 @@ final class ProActions {
     done.finish(id, st, msg, res.optJSONObject("data") != null ? res.optJSONObject("data") : res);
   }
 
+  private void open3dModel(String id, JSONObject args) throws Exception {
+    String query = clean3dQuery(args.optString("query", args.optString("title", "")).trim());
+    if (query.isEmpty()) query = "Lamborghini Urus";
+    JSONObject payload = new JSONObject().put("kind", "real3d").put("query", query)
+      .put("title", "Real 3D · " + query);
+    done.finish(id, "canvas_opened", "আসল 3D model খুঁজছি: " + query + " — ঘুরিয়ে/zoom করে দেখো।", payload);
+  }
+
+  static boolean isReal3dModelSpec(String spec) {
+    if (spec == null) return false;
+    String low = spec.toLowerCase(Locale.ROOT);
+    boolean has3d = low.contains("3d") || low.contains("3 d") || spec.contains("থ্রিডি") || spec.contains("3डी");
+    boolean hasModel = low.contains("model") || spec.contains("মডেল") || spec.contains("मॉडल");
+    boolean hasReal = low.contains("realistic") || low.contains("photoreal") || spec.contains("আসল") || spec.contains("রিয়াল");
+    boolean codeWork = low.contains("game") || low.contains("website") || low.contains("web app")
+      || low.contains("dashboard") || low.contains("three.js") || spec.contains("গেম") || spec.contains("ওয়েবসাইট");
+    if (codeWork && !(hasModel && hasReal)) return false;
+    return (has3d && (hasModel || hasReal)) || (hasModel && hasReal);
+  }
+
+  static String clean3dQuery(String raw) {
+    if (raw == null) return "";
+    String q = raw.trim();
+    q = q.replaceAll("(?i)^(show me|show|open|display|render|generate|create|make)\\s+", "");
+    q = q.replaceAll("(?i)\\s*(realistic|photorealistic|photoreal)?\\s*(3\\s?d|three[-\\s]?d)\\s*(model)?\\s*(showcase|viewer)?\\s*$", "");
+    q = q.replaceAll("(?i)^(realistic|photorealistic|photoreal)\\s+(3\\s?d\\s+)?(model\\s+(of\\s+)?)?", "");
+    q = q.replaceAll("(?i)^(3\\s?d)\\s+(model\\s+(of\\s+)?)?", "");
+    q = q.replaceAll("\\s*(এর|র)?\\s*(আসল|রিয়ালিস্টিক)?\\s*(থ্রিডি|3d)\\s*(মডেল)?\\s*(দেখাও|খোলো|বানাও)?\\s*$", "");
+    return q.trim();
+  }
+
   private void openCanvas(String id, JSONObject args) throws Exception {
+    // Realistic-3D model requests must never become code generation.
+    String specAll = (args.optString("title", "") + " " + args.optString("query", "")).trim();
+    if (isReal3dModelSpec(specAll)) {
+      JSONObject redirect = new JSONObject().put("query", clean3dQuery(specAll));
+      open3dModel(id, redirect);
+      return;
+    }
     String kind = args.optString("kind", "code").trim().toLowerCase(Locale.ROOT);
     boolean preBuilt = args.optBoolean("preBuilt", false);
     String titleArg = args.optString("title", "").trim();

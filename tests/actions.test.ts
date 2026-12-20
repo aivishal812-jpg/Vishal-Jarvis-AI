@@ -135,12 +135,12 @@ const declared = MOBILE_TOOL.parameters.properties.action.enum as string[];
 // Read the Java declaration directly so the two lists can never silently drift apart.
 const javaSource = readFileSync(new URL('../app/src/main/java/com/myraa/mobile/MobileTools.java', import.meta.url), 'utf8');
 const enumBlock = javaSource.slice(javaSource.indexOf('"enum", new JSONArray()'), javaSource.indexOf('"description", "Which Android action'));
-const javaMirror = [...enumBlock.matchAll(/\.put\("([a-z_]+)"\)/g)].map(m => m[1]);
+const javaMirror = [...enumBlock.matchAll(/\.put\("([a-z0-9_]+)"\)/g)].map(m => m[1]);
 if (JSON.stringify(declared) !== JSON.stringify(javaMirror)) {
   failed++;
   console.error('FAIL mobile_action enum drifted from MobileTools.java');
 }
-assert.equal(declared.length, 52);
+assert.equal(declared.length, 53);
 assert.equal(LIVE_TOOLS.length, 2);
 assert.equal(REMEMBER_TOOL.parameters.required?.[0], 'fact');
 assert.match(describeAction('set_alarm', { hour: 7, minute: 5 }), /07:05/);
