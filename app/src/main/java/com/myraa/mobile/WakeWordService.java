@@ -326,7 +326,7 @@ public final class WakeWordService extends Service {
     // counted as "another app", latching otherMic forever after any release.
     int count = 0; boolean silenced = false;
     if (configs != null) for (AudioRecordingConfiguration c : configs) {
-      if (c.getClientUid() == android.os.Process.myUid()) continue;
+      if (isOwnRecording(c)) continue;
       count++;
       if (Build.VERSION.SDK_INT >= 29 && c.isClientSilenced()) silenced = true;
     }
@@ -342,11 +342,18 @@ public final class WakeWordService extends Service {
     }
   }
 
+  /** Our own engine recording, identified by audio session id
+   *  (getClientUid is a hidden SystemApi and does not compile). */
+  private boolean isOwnRecording(AudioRecordingConfiguration c) {
+    return WakeEngine.diagSessionId != 0
+      && c.getClientAudioSessionId() == WakeEngine.diagSessionId;
+  }
+
   private boolean otherAppRecording() {
     try {
       if (audio == null) return false;
       for (AudioRecordingConfiguration c : audio.getActiveRecordingConfigurations())
-        if (c.getClientUid() != android.os.Process.myUid()) return true;
+        if (!isOwnRecording(c)) return true;
     } catch (RuntimeException ignored) { }
     return false;
   }

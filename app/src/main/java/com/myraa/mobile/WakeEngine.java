@@ -44,6 +44,7 @@ public final class WakeEngine {
   public static volatile String diagSource="-";
   public static volatile int diagDownloadPct=-1;
   public static volatile long diagWakeAt=0;
+  public static volatile int diagSessionId=0;
   public static void resetMaxScore(){ diagMaxScore=0f; diagMaxScoreAt=System.currentTimeMillis(); }
   private final Context ctx; private final Listener listener;
   private volatile boolean running; private Thread thread; private AudioRecord recorder;
@@ -113,6 +114,7 @@ public final class WakeEngine {
     if(r.getState()!=AudioRecord.STATE_INITIALIZED){ r.release(); throw new IOException("microphone could not start (source "+source+")"); }
     r.startRecording();
     if(r.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING){ r.release(); throw new IOException("microphone refused to record (source "+source+")"); }
+    diagSessionId=r.getAudioSessionId();
     diagSource=source==MediaRecorder.AudioSource.VOICE_RECOGNITION?"voice-recognition"
       :source==MediaRecorder.AudioSource.MIC?"mic":"unprocessed";
     return r;
