@@ -4,6 +4,7 @@ import { MobileLiveTransport } from './LiveTransport';
 import { parseMobileAction } from './actions';
 import { LiveOrbScreen, CAMERA_LADDER, pickCameraRung, cameraQualityLabel, type LiveOrbState } from './LiveOrb';
 import { cameraContextNote, screenReadGuard } from './liveRouting';
+import { initMayaHome } from './mayaHome';
 import { ICONS, type StageActivityState } from './visualizer';
 import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
 import {
@@ -3142,6 +3143,26 @@ document.getElementById('live-code-bar-stop')?.addEventListener('click', () => {
 renderStudioVault();
 refreshSettings();
 initLiveOrb();
+initMayaHome({
+  sendPrompt: text => {
+    if (!text) return;
+    const input = el<HTMLTextAreaElement>('chat-input');
+    input.value = text;
+    autoResizeComposer();
+    sendTypedMessage();
+  },
+  toggleVoice: () => toggleVoiceMic(),
+  openChat: () => setChatOpen(true),
+  openDrawer: () => setDrawerOpen(true),
+  openSettings: () => openSettings(),
+  toast: (m, ms) => toast(m, ms),
+  runAction: action => runMobileAction('mobile_action', action),
+  getName: () => profileInfo().name || '',
+  getMemory: () => state.memory || [],
+  getVault: () => state.vault || [],
+  getRemindersCount: () => state.pro?.reminders || 0,
+  copyText: text => bridge?.copyText(text),
+});
 {
   const pro = state.pro;
   if (pro) el('pro-status').textContent = `Wake word: ${pro.wakeWord ? 'on' : 'off'} · Proactive: ${pro.proactiveMode !== false ? 'on' : 'off'} · Busy Mode: ${pro.busyMode ? (pro.busyAutoReply ? 'on (auto-reply)' : 'on') : 'off'} · Vault: ${pro.vaultCount ?? 0} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;
