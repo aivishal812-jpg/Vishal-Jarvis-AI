@@ -298,7 +298,9 @@ export const REAL_3D_PBR_GLB_STUDIO_HTML = `<!DOCTYPE html>
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.2;
+      renderer.toneMappingExposure = 1.15;
+      const maxAniso = renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 8;
+      window.__vjMaxAnisotropy = maxAniso;
       if (THREE.SRGBColorSpace) renderer.outputColorSpace = THREE.SRGBColorSpace;
 
       const hasWebGpu = typeof navigator !== 'undefined' && !!navigator.gpu;
@@ -601,7 +603,17 @@ export const REAL_3D_PBR_GLB_STUDIO_HTML = `<!DOCTYPE html>
           if (obj.isMesh) {
             obj.castShadow = true;
             obj.receiveShadow = true;
-            if (obj.material) obj.material.wireframe = wireframeOn;
+            if (obj.material) {
+              obj.material.wireframe = wireframeOn;
+              // Photoreal textures: max anisotropy + sRGB on colour maps.
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              mats.forEach(function (m) {
+                ['map','normalMap','roughnessMap','metalnessMap','emissiveMap'].forEach(function (k) {
+                  if (m[k]) { m[k].anisotropy = window.__vjMaxAnisotropy || 8; m[k].needsUpdate = true; }
+                });
+                if (m.map && THREE.SRGBColorSpace) m.map.colorSpace = THREE.SRGBColorSpace;
+              });
+            }
             const g = obj.geometry;
             if (g) tris += g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0);
           }
@@ -1418,7 +1430,23 @@ export const REAL_3D_PBR_GLB_STUDIO_HTML = `<!DOCTYPE html>
 
         setStatus('⏳ Querying ' + engine.toUpperCase() + ' for “' + prompt + '”…');
         const res = await callAndroid3d(engine === 'sketchfab' ? 'sketchfab_search' : 'generate_3d', { query: prompt, prompt: prompt, engine: engine });
-        if (res && Array.isArray(res.items) && res.items.length) renderSketchfabCards(res.items);
+        if (res && Array.isArray(res.items) && res.items.length) {
+          renderSketchfabCards(res.items);
+          // Same-to-same real look: immediately open the best-ranked real
+          // model in the photoreal 360 viewer (orbit/zoom), cards switch.
+          const best = res.items[0];
+          if (best && best.viewerUrl && !/eiffel|taj|urus|lamborghini|v8/i.test(prompt)) {
+            altLayer.replaceChildren();
+            altLayer.style.display = 'block';
+            const ifr = document.createElement('iframe');
+            ifr.src = best.viewerUrl;
+            ifr.allow = 'autoplay; fullscreen; xr-spatial-tracking';
+            altLayer.appendChild(ifr);
+            engineChip.textContent = 'Real 3D · Photoreal';
+            modePill.textContent = best.name || prompt;
+            setStatus('আসল 3D model লোড হয়েছে: ' + (best.name || prompt) + ' — ঘুরিয়ে/zoom করে দেখো। অন্য model নিচের card থেকে বাছো।');
+          }
+        }
         if (res && res.glbUrl && (res.mode === 'khronos_catalog' || res.mode === 'articulated_showcase')) {
           loadGlbUrl(res.glbUrl, prompt);
         }

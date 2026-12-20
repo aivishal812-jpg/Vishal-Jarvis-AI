@@ -147,7 +147,7 @@ final class Real3DGeneratorClient {
     if (q.isEmpty()) q = "Lamborghini Urus";
     try {
       String encoded = URLEncoder.encode(q, "UTF-8");
-      String url = "https://api.sketchfab.com/v3/search?type=models&q=" + encoded + "&downloadable=true&count=8&sort_by=-likeCount";
+      String url = "https://api.sketchfab.com/v3/search?type=models&q=" + encoded + "&downloadable=true&count=24&sort_by=-likeCount";
       String body = httpRequest("GET", url, null, null, 10000, 14000, 320000);
       JSONObject parsed = new JSONObject(body);
       JSONArray results = parsed.optJSONArray("results");
@@ -184,6 +184,17 @@ final class Real3DGeneratorClient {
             .put("viewerUrl", "https://sketchfab.com/models/" + uid + "/embed?autostart=1&ui_theme=dark&ui_hint=0&transparent=0"));
         }
       }
+      // Photoreal ranking: popularity + geometric detail, best model first.
+      java.util.List<JSONObject> ranked = new java.util.ArrayList<>();
+      for (int i = 0; i < items.length(); i++) ranked.add(items.optJSONObject(i));
+      ranked.sort((a, b) -> {
+        double sa = Math.log10(1 + a.optInt("likes", 0)) * 2 + Math.log10(1 + a.optInt("faces", 0));
+        double sb = Math.log10(1 + b.optInt("likes", 0)) * 2 + Math.log10(1 + b.optInt("faces", 0));
+        return Double.compare(sb, sa);
+      });
+      JSONArray rankedArr = new JSONArray();
+      for (int i = 0; i < Math.min(12, ranked.size()); i++) rankedArr.put(ranked.get(i));
+      items = rankedArr;
       out.put("ok", true)
         .put("provider", "sketchfab")
         .put("query", q)
