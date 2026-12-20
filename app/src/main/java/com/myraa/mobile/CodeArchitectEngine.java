@@ -141,6 +141,11 @@ final class CodeArchitectEngine {
       String snippet = existingDraft.length() > 16000 ? existingDraft.substring(0, 16000) : existingDraft;
       userMsg.append("\nExisting HTML:\n").append(snippet).append('\n');
     }
+    userMsg.append(CodingAgent.planFirst());
+    userMsg.append(CodingAgent.repoMap(existingDraft));
+    userMsg.append(CodingAgent.errorMemory(app));
+    if (observer != null) observer.onStatus("planning", "Planning architecture + checking latest docs (Context7)…");
+    userMsg.append(CodingAgent.context7Docs(specHint));
     userMsg.append("\nReturn ONLY the complete raw HTML starting with <!doctype html> and ending with </html>. No markdown fences or prose.");
 
     String initialLabel = GeminiAccess.shortModelLabel(model);
@@ -177,26 +182,31 @@ final class CodeArchitectEngine {
     if (observer != null) observer.onStatus("auditing", "Running quality & syntax audit…");
     String defect = CodeValidator.auditForRequest(specHint, html);
 
-    // Fast Single-Pass Repair Gate: ONLY run a repair pass if an actual defect was caught!
-    // Never waste 30-60s re-writing already-valid, defect-free HTML.
-    if (!defect.isEmpty() && (cancel == null || !cancel.cancelled())) {
+    // Verify-repair loop: audit -> repair -> re-audit, up to 3 rounds.
+    // Every defect is remembered so future builds do not repeat it.
+    for (int round = 0; round < 3 && !defect.isEmpty() && (cancel == null || !cancel.cancelled()); round++) {
+      CodingAgent.recordError(app, defect);
       if (observer != null) {
-        observer.onStatus("repairing", "Fixing detected issue: " + (defect.length() > 90 ? defect.substring(0, 90) + "…" : defect));
+        observer.onStatus("repairing", "Verify-repair round " + (round + 1) + "/3: "
+          + (defect.length() > 80 ? defect.substring(0, 80) + "…" : defect));
       }
       String repairPrompt = "Fix ONLY this defect cleanly and return the COMPLETE runnable HTML (`<!doctype html>...</html>`):\n"
-        + "DEFECT: " + defect + "\n\n"
-        + "Current HTML:\n" + (html.length() > 20000 ? html.substring(0, 20000) : html);
+        + "DEFECT: " + defect + "\n"
+        + CodingAgent.errorMemory(app)
+        + "\nCurrent HTML:\n" + (html.length() > 20000 ? html.substring(0, 20000) : html);
       try {
         String repairedRaw = generateRawStream(key, model, buildSurgicalFixBlueprint(), repairPrompt, 512, conn, cancel, connSink, app, observer);
         String repairedHtml = extractHtmlDocument(repairedRaw);
+        if (repairedHtml.isEmpty()) break;
         String defect2 = CodeValidator.auditForRequest(specHint, repairedHtml);
-        if (defect2.isEmpty() || repairedHtml.length() > html.length()) {
-          html = repairedHtml;
-        }
+        html = repairedHtml;
+        defect = defect2;
+        if (defect.isEmpty() && observer != null) observer.onStatus("auditing", "Audit passed after repair round " + (round + 1) + " ✓ Live preview ready.");
       } catch (Exception ignoredRepair) {
-        // Keep Pass 1 HTML if repair attempt encounters a transient error rather than failing completely
+        break; // keep current HTML rather than failing completely
       }
     }
+    if (!defect.isEmpty()) CodingAgent.recordError(app, defect);
 
     if (html.isEmpty() || !html.toLowerCase(Locale.ROOT).contains("<")) {
       if (lastFailure instanceof GeminiAccess.Failure) throw lastFailure;
