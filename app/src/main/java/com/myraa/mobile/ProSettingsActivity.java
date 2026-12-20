@@ -73,6 +73,8 @@ public final class ProSettingsActivity extends Activity {
       } else WakeWordService.stop(this);
       root.postDelayed(this::render, 600);
     }));
+    wake.addView(button("▶ Wake Test - see the score live, say \"Hey Jarvis\"",
+      () -> open(new Intent(this, WakeTestActivity.class))));
     wake.addView(toggle("Silence the microphone beep", BeepMuter.enabled(this), on -> { prefs.edit().putBoolean(JarvisPrefs.SILENT_MIC, on).apply(); if (!on) BeepMuter.unmuteNow(); }));
     wake.addView(toggle("Answer on the lock screen (phone stays locked)", JarvisPrefs.lockScreen(this), on -> prefs.edit().putBoolean(JarvisPrefs.LOCK_SCREEN, on).apply()));
     if (Build.VERSION.SDK_INT >= 34) {

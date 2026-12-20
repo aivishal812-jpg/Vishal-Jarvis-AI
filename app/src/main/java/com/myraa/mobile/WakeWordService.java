@@ -28,6 +28,9 @@ import java.util.regex.Pattern;
 public final class WakeWordService extends Service {
   static final String STOP = "com.myraa.mobile.WAKE_STOP";
   static final String POKE = "com.myraa.mobile.WAKE_POKE";
+  static final String PAUSE = "com.myraa.mobile.WAKE_PAUSE";
+  static final String RESUME = "com.myraa.mobile.WAKE_RESUME";
+  static volatile boolean manuallyPaused;
   private static final int NOTIFICATION_ID = 512;
   private static final String CHANNEL = "wake_word";
   private static final long WATCHDOG_INTERVAL_MS = 60000L; // battery: was 6s
@@ -76,7 +79,7 @@ public final class WakeWordService extends Service {
         // Double-check if another app already released the mic so otherMic never stays latched.
         if (otherMic && !LiveVoiceService.running && !VoiceCommandActivity.active) {
           try {
-            if (audio != null && audio.getActiveRecordingConfigurations().isEmpty()) {
+            if (audio != null && !otherAppRecording()) {
               otherMic = false;
               otherMicFreeSince = 0;
               handler.removeCallbacks(loopTask);
@@ -84,7 +87,13 @@ public final class WakeWordService extends Service {
             }
           } catch (RuntimeException ignored) { }
         }
-      } else if (listening && now - lastActivityAt > STUCK_LISTENING_MS) {
+      } else if (listening && engine != null && WakeEngine.diagAudioAt > 0
+          && System.currentTimeMillis() - WakeEngine.diagAudioAt > 10000L) {
+        // Engine thread died / mic froze: hard reset (heartbeat = audio frames).
+        release();
+        handler.removeCallbacks(loopTask);
+        handler.postDelayed(loopTask, 300);
+      } else if (listening && engine == null && now - lastActivityAt > STUCK_LISTENING_MS) {
         // Recognizer stalled silently (common 2-3 min after screen off / Live call end): hard reset.
         release();
         errorsInRow = 0;
@@ -115,7 +124,9 @@ public final class WakeWordService extends Service {
           if (!running || paused()) return;
           // Screen transitions on many OEM ROMs silently break active SpeechRecognizer bindings.
           long idle = SystemClock.elapsedRealtime() - lastActivityAt;
-          if (!listening || idle > 5000L) {
+          boolean engineHealthy = engine != null && WakeEngine.diagAudioAt > 0
+            && System.currentTimeMillis() - WakeEngine.diagAudioAt < 3000L;
+          if (!engineHealthy && (!listening || idle > 5000L)) {
             release();
             otherMic = false;
             otherMicFreeSince = 0;
@@ -190,6 +201,14 @@ public final class WakeWordService extends Service {
   @Override public IBinder onBind(Intent intent) { return null; }
   @Override public int onStartCommand(Intent intent, int flags, int id) {
     activeInstance = this;
+    if (intent != null && PAUSE.equals(intent.getAction())) {
+      manuallyPaused = true; release();
+      try { startForeground(NOTIFICATION_ID, foregroundNotification("Paused by you - mic is off. Tap Resume to listen again."),
+        Build.VERSION.SDK_INT >= 30 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0); } catch (RuntimeException ignored) { }
+      running = true; activeInstance = this; status("Paused by you - mic is off");
+      return START_STICKY;
+    }
+    if (intent != null && RESUME.equals(intent.getAction())) manuallyPaused = false;
     if (intent != null && STOP.equals(intent.getAction())) {
       JarvisPrefs.get(this).edit().putBoolean(JarvisPrefs.WAKE_WORD, false).apply();
       stopForeground(true); stopSelf(); return START_NOT_STICKY;
@@ -200,6 +219,9 @@ public final class WakeWordService extends Service {
       else startForeground(NOTIFICATION_ID, n);
     } catch (RuntimeException e) { lastStatus = "Android blocked the microphone in background; open the app once"; stopSelf(); return START_NOT_STICKY; }
     running = true;
+    // Clear the old permanent legacy latch: the on-device engine is the way.
+    if (JarvisPrefs.get(this).getBoolean("wake.legacy", false))
+      JarvisPrefs.get(this).edit().putBoolean("wake.legacy", false).apply();
     ensureWakeLock();
     if (!SpeechRecognizer.isRecognitionAvailable(this)) { lastStatus = "no speech recognizer on this phone (install Google app)"; stopSelf(); return START_NOT_STICKY; }
     BeepMuter.restore(this);
@@ -274,14 +296,18 @@ public final class WakeWordService extends Service {
     PendingIntent open = PendingIntent.getActivity(this, 11, new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(JarvisPrefs.EXTRA_AUTO_VOICE, true),
       PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     PendingIntent stop = PendingIntent.getService(this, 12, new Intent(this, WakeWordService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    PendingIntent pauseResume = PendingIntent.getService(this, 14,
+      new Intent(this, WakeWordService.class).setAction(manuallyPaused ? RESUME : PAUSE),
+      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now)
-      .setContentTitle("VJ is listening for its name").setContentText(text)
+      .setContentTitle(manuallyPaused ? "VJ wake word paused" : "VJ is listening for its name").setContentText(text)
       .setContentIntent(open).setOngoing(true).setShowWhen(false)
+      .addAction(new Notification.Action.Builder(null, manuallyPaused ? "Resume" : "Pause mic", pauseResume).build())
       .addAction(new Notification.Action.Builder(null, "Turn off", stop).build()).build();
   }
 
   /** Pause only while the mic is needed elsewhere: a Live call, Jarvis speaking, or right after a wake. */
-  private boolean paused() { return PaymentGuard.active() || PhoneCallGuard.isCarrierCallActive() || LiveVoiceService.running || LiveVoiceService.liveSessionClaimed || VoiceCommandActivity.active || AiTaskEvents.speaking || micBusy() || SystemClock.elapsedRealtime() < cooldownUntil; }
+  private boolean paused() { return manuallyPaused || PaymentGuard.active() || PhoneCallGuard.isCarrierCallActive() || LiveVoiceService.running || LiveVoiceService.liveSessionClaimed || VoiceCommandActivity.active || AiTaskEvents.speaking || micBusy() || SystemClock.elapsedRealtime() < cooldownUntil; }
 
   /** Watch other recordings so the keyboard microphone (Gboard voice typing etc.) always wins. */
   private void watchMicrophone() {
@@ -296,9 +322,14 @@ public final class WakeWordService extends Service {
   }
 
   private void onRecordings(List<AudioRecordingConfiguration> configs) {
-    int count = configs == null ? 0 : configs.size();
-    boolean silenced = false;
-    if (Build.VERSION.SDK_INT >= 29 && configs != null) for (AudioRecordingConfiguration c : configs) if (c.isClientSilenced()) silenced = true;
+    // Ignore OUR OWN recording: previously the engine's own AudioRecord was
+    // counted as "another app", latching otherMic forever after any release.
+    int count = 0; boolean silenced = false;
+    if (configs != null) for (AudioRecordingConfiguration c : configs) {
+      if (c.getClientUid() == android.os.Process.myUid()) continue;
+      count++;
+      if (Build.VERSION.SDK_INT >= 29 && c.isClientSilenced()) silenced = true;
+    }
     boolean ownTail = !listening && SystemClock.elapsedRealtime() - ownMicStoppedAt < 1200;
     boolean busy = listening ? (count >= 2 || silenced) : (count >= 1 && !ownTail);
     if (busy) {
@@ -311,10 +342,19 @@ public final class WakeWordService extends Service {
     }
   }
 
+  private boolean otherAppRecording() {
+    try {
+      if (audio == null) return false;
+      for (AudioRecordingConfiguration c : audio.getActiveRecordingConfigurations())
+        if (c.getClientUid() != android.os.Process.myUid()) return true;
+    } catch (RuntimeException ignored) { }
+    return false;
+  }
+
   private boolean micBusy() {
     if (!otherMic) {
       try {
-        if (!listening && audio != null && !audio.getActiveRecordingConfigurations().isEmpty()) {
+        if (!listening && audio != null && otherAppRecording()) {
           if (SystemClock.elapsedRealtime() - ownMicStoppedAt < 1200) return true;
           otherMic = true; otherMicFreeSince = 0;
         }
@@ -359,7 +399,8 @@ public final class WakeWordService extends Service {
     if (paused()) {
       release();
       BeepMuter.unmuteNow();
-      if (PhoneCallGuard.isCarrierCallActive() || LiveVoiceService.running || otherMic || VoiceCommandActivity.active) {
+      if (manuallyPaused) status("Paused by you - mic is off. The green mic dot means VJ is listening for \"Hey Jarvis\" only.");
+      else if (PhoneCallGuard.isCarrierCallActive() || LiveVoiceService.running || otherMic || VoiceCommandActivity.active) {
         status(PhoneCallGuard.isCarrierCallActive() ? "Paused during phone call" : LiveVoiceService.running ? "Paused during the voice call" : otherMic ? "Paused: another app is using the microphone" : "Talking with you");
       }
       handler.removeCallbacks(loopTask);
@@ -370,12 +411,13 @@ public final class WakeWordService extends Service {
     if (engineMode || WakeEngine.modelsReady(this) || !JarvisPrefs.get(this).getBoolean("wake.legacy", false)) {
       if (engine == null) {
         engineMode = true; listening = true;
+        lastActivityAt = SystemClock.elapsedRealtime();
         status("Listening on-device · say \"Hey Jarvis\"");
         engine = new WakeEngine(this, new WakeEngine.Listener(){
           public void onWake(float score){ handler.post(() -> { listening=false; if(engine!=null){engine.stop();engine=null;} wake(""); }); }
           public void onError(String msg){ handler.post(() -> { listening=false; engine=null;
             if(++engineRetries<=5){ status("Wake model retry "+engineRetries+"/5: "+msg); handler.postDelayed(loopTask,3000L*engineRetries); }
-            else { engineMode=false; JarvisPrefs.get(WakeWordService.this).edit().putBoolean("wake.legacy",true).apply(); status("Wake model failed after retries, backup listener on"); handler.postDelayed(loopTask,500); } }); }
+            else { engineRetries=0; status("Wake engine problem: "+msg+" - retrying. Open Wake Test in Jarvis Pro settings."); handler.postDelayed(loopTask,15000); } }); }
         });
         engine.start();
       }
@@ -551,6 +593,7 @@ public final class WakeWordService extends Service {
     handler.removeCallbacks(partialWakeTask);
     if (listening) ownMicStoppedAt = SystemClock.elapsedRealtime();
     listening = false;
+    if (engine != null) { engine.stop(); engine = null; }
     if (recognizer != null) { try { recognizer.cancel(); recognizer.destroy(); } catch (RuntimeException ignored) { } recognizer = null; }
   }
 

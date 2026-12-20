@@ -7,25 +7,44 @@ import java.net.*;
 import java.nio.FloatBuffer;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.concurrent.*;
 /** On-device keyword spotting (openWakeWord "hey_jarvis", CC BY-NC-SA 4.0
  *  pre-trained model; code Apache-2.0). Models download on first use from the
- *  official GitHub release and are SHA-256 verified, so the APK stays small
- *  and no binary is pushed through the text-only connector. Continuous
- *  AudioRecord at 16kHz: no recognizer restart loop, therefore no mic beeps.
- *  A simple energy gate skips inference in silence to save battery. */
+ *  official GitHub release (jsDelivr mirror as fallback) and are SHA-256
+ *  verified. Continuous AudioRecord at 16kHz: no recognizer restart loop,
+ *  therefore no mic beeps.
+ *
+ *  v2.9.1 robustness (user: notification said listening, never woke):
+ *  - AudioRecord state is validated; read() error codes surface as errors
+ *    instead of looping forever on a dead recorder.
+ *  - Partial reads are accumulated to exactly 1280 samples (a short read
+ *    previously indexed chunk[read-480] and could kill the thread).
+ *  - All-zero audio (HyperOS/Android silencing a background mic) is detected
+ *    and the capture source cycles VOICE_RECOGNITION -> MIC -> UNPROCESSED.
+ *  - Slow AGC normalises far/quiet speech. Numeric check (3 Piper voices,
+ *    gain 1.0..0.01, added noise): max score 0.997-0.999 with and without
+ *    AGC; other speech 0.000; noise-only <=0.179. Threshold 0.40. */
 public final class WakeEngine {
   public interface Listener { void onWake(float score); void onError(String msg); }
-  private static final String BASE="https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/";
+  private static final String[] BASES={
+    "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/",
+    "https://cdn.jsdelivr.net/gh/dscripka/openWakeWord@v0.5.1/openwakeword/resources/models/"};
   private static final String[][] MODELS={
     {"melspectrogram.onnx","ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"},
     {"embedding_model.onnx","70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"},
     {"hey_jarvis_v0.1.onnx","94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb"}};
-  /** Diagnostics for Settings: model state, last classifier score, mic RMS. */
+  public static final float THRESHOLD=0.40f;
+  /** Diagnostics for Settings / Wake Test screen. */
   public static volatile String diagModel="not started";
   public static volatile float diagScore=-1f;
+  public static volatile float diagMaxScore=0f;
+  public static volatile long diagMaxScoreAt=0;
   public static volatile double diagRms=0;
   public static volatile long diagScoreAt=0;
+  public static volatile long diagAudioAt=0;
+  public static volatile String diagSource="-";
+  public static volatile int diagDownloadPct=-1;
+  public static volatile long diagWakeAt=0;
+  public static void resetMaxScore(){ diagMaxScore=0f; diagMaxScoreAt=System.currentTimeMillis(); }
   private final Context ctx; private final Listener listener;
   private volatile boolean running; private Thread thread; private AudioRecord recorder;
   public WakeEngine(Context c,Listener l){ctx=c.getApplicationContext();listener=l;}
@@ -33,6 +52,12 @@ public final class WakeEngine {
     File dir=new File(c.getFilesDir(),"wake");
     for(String[] m:MODELS){ File f=new File(dir,m[0]); if(!f.exists()||f.length()<100000) return false; }
     return true;
+  }
+  /** Force re-download (Wake Test screen repair button). */
+  public static void deleteModels(Context c){
+    File dir=new File(c.getFilesDir(),"wake");
+    for(String[] m:MODELS){ new File(dir,m[0]).delete(); new File(dir,m[0]+".tmp").delete(); }
+    diagModel="models deleted, will re-download";
   }
   public void start(){
     if(running) return; running=true;
@@ -49,19 +74,25 @@ public final class WakeEngine {
       File f=new File(dir,m[0]);
       if(f.exists()&&sha256(f).equals(m[1])) continue;
       File tmp=new File(dir,m[0]+".tmp");
-      diagModel="downloading "+m[0];
       IOException last=null;
-      for(int attempt=0;attempt<3;attempt++){
+      // 3 attempts on the official release, then 2 on the mirror.
+      for(int attempt=0;attempt<5&&running;attempt++){
+        String base=BASES[attempt<3?0:1];
+        diagModel="downloading "+m[0]+" (try "+(attempt+1)+"/5)";
         try{
-          HttpURLConnection conn=(HttpURLConnection)new URL(BASE+m[0]).openConnection();
+          HttpURLConnection conn=(HttpURLConnection)new URL(base+m[0]).openConnection();
           conn.setConnectTimeout(15000); conn.setReadTimeout(60000);
           conn.setInstanceFollowRedirects(true);
+          int total=conn.getContentLength();
           try(InputStream in=conn.getInputStream(); OutputStream out=new FileOutputStream(tmp)){
-            byte[] buf=new byte[16384]; int n; while((n=in.read(buf))>0) out.write(buf,0,n);
+            byte[] buf=new byte[16384]; int n; long got=0;
+            while((n=in.read(buf))>0){ out.write(buf,0,n); got+=n;
+              if(total>0) diagDownloadPct=(int)(got*100/total); }
           }
+          diagDownloadPct=-1;
           if(sha256(tmp).equals(m[1])){ last=null; break; }
           last=new IOException("checksum mismatch "+m[0]);
-        }catch(IOException e){ last=e; }
+        }catch(IOException e){ last=e; diagDownloadPct=-1; }
         try{ Thread.sleep(1500L*(attempt+1)); }catch(InterruptedException ie){ Thread.currentThread().interrupt(); throw ie; }
       }
       if(last!=null){ tmp.delete(); diagModel="download failed: "+last.getMessage(); throw last; }
@@ -74,6 +105,18 @@ public final class WakeEngine {
     try(InputStream in=new FileInputStream(f)){ byte[] b=new byte[16384]; int n; while((n=in.read(b))>0) md.update(b,0,n); }
     StringBuilder s=new StringBuilder(); for(byte x:md.digest()) s.append(String.format("%02x",x)); return s.toString();
   }
+  private AudioRecord openRecorder(int source) throws Exception{
+    int minBuf=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+    if(minBuf<=0) throw new IOException("AudioRecord buffer unsupported");
+    AudioRecord r=new AudioRecord(source,16000,AudioFormat.CHANNEL_IN_MONO,
+      AudioFormat.ENCODING_PCM_16BIT,Math.max(minBuf,1280*8));
+    if(r.getState()!=AudioRecord.STATE_INITIALIZED){ r.release(); throw new IOException("microphone could not start (source "+source+")"); }
+    r.startRecording();
+    if(r.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING){ r.release(); throw new IOException("microphone refused to record (source "+source+")"); }
+    diagSource=source==MediaRecorder.AudioSource.VOICE_RECOGNITION?"voice-recognition"
+      :source==MediaRecorder.AudioSource.MIC?"mic":"unprocessed";
+    return r;
+  }
   private void run(){
     OrtEnvironment env=null; OrtSession mel=null,emb=null,cls=null;
     try{
@@ -85,33 +128,60 @@ public final class WakeEngine {
       mel=env.createSession(new File(dir,MODELS[0][0]).getAbsolutePath(),opt);
       emb=env.createSession(new File(dir,MODELS[1][0]).getAbsolutePath(),opt);
       cls=env.createSession(new File(dir,MODELS[2][0]).getAbsolutePath(),opt);
-      int minBuf=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
-      recorder=new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,
-        AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(minBuf,1280*4));
-      recorder.startRecording();
+      int[] sources={MediaRecorder.AudioSource.VOICE_RECOGNITION,MediaRecorder.AudioSource.MIC,MediaRecorder.AudioSource.UNPROCESSED};
+      int sourceIdx=0;
+      recorder=openRecorder(sources[sourceIdx]);
       short[] chunk=new short[1280];
-      // openWakeWord reference: mel model input is 1280 new samples PLUS 480
-      // lookback samples (1760 total), yielding 8 mel frames per 80ms chunk.
-      // Feeding only 1280 yields 5 frames and time-compresses the phrase:
-      // measured max score 0.02 (never wakes) vs 0.99 with lookback.
+      // openWakeWord reference: mel input is 1280 new samples PLUS 480 lookback.
       float[] prev=new float[480];
       ArrayDeque<float[]> melFrames=new ArrayDeque<>();
       ArrayDeque<float[]> embeddings=new ArrayDeque<>();
       int framesSinceEmb=0; long lastWake=0;
+      int zeroChunks=0; double gain=1.0, rmsSmooth=0;
       while(running){
-        int read=recorder.read(chunk,0,chunk.length);
-        if(read<=0){ Thread.sleep(20); continue; }
-        double energy=0; for(int i=0;i<read;i++) energy+=(double)chunk[i]*chunk[i];
-        diagRms=Math.sqrt(energy/read);
-        // NO silence gate: skipping/clearing on quiet chunks destroys the
-        // continuous mel/embedding context the classifier was trained on
-        // (measured: gated pipeline max score 0.0). Inference every 80ms
-        // on one thread is cheap; battery is saved by the VAD-free design
-        // being far lighter than the old recognizer restart loop.
-        float[] audio=new float[480+read];
+        int filled=0;
+        while(filled<1280&&running){
+          int read=recorder.read(chunk,filled,1280-filled);
+          if(read<0) throw new IOException("microphone read error "+read);
+          if(read==0){ Thread.sleep(10); continue; }
+          filled+=read;
+        }
+        if(!running) break;
+        diagAudioAt=System.currentTimeMillis();
+        double energy=0; boolean allZero=true;
+        for(int i=0;i<1280;i++){ energy+=(double)chunk[i]*chunk[i]; if(chunk[i]!=0) allZero=false; }
+        double rms=Math.sqrt(energy/1280);
+        diagRms=rms;
+        if(allZero){
+          // Android/HyperOS feeds exact zeros when it silences a background
+          // mic. A real room is never sample-perfect silence: cycle source.
+          if(++zeroChunks>=50){ // ~4s of zeros
+            zeroChunks=0;
+            if(sourceIdx<sources.length-1){
+              sourceIdx++;
+              try{ recorder.stop(); recorder.release(); }catch(RuntimeException ignored){}
+              recorder=openRecorder(sources[sourceIdx]);
+              melFrames.clear(); embeddings.clear(); framesSinceEmb=0;
+              diagModel="ready (mic was silenced, switched source)";
+              continue;
+            } else {
+              diagModel="microphone silenced by Android - open VJ once / allow background mic";
+            }
+          }
+        } else zeroChunks=0;
+        // Slow AGC toward speech RMS ~3000 (numeric-tested, see class doc).
+        rmsSmooth=rmsSmooth==0?rms:0.95*rmsSmooth+0.05*rms;
+        if(rmsSmooth>80){
+          double target=Math.max(0.5,Math.min(12.0,3000.0/rmsSmooth));
+          gain=0.98*gain+0.02*target;
+        }
+        float[] audio=new float[480+1280];
         System.arraycopy(prev,0,audio,0,480);
-        for(int i=0;i<read;i++) audio[480+i]=chunk[i];
-        for(int i=0;i<480;i++) prev[i]=chunk[read-480+i];
+        for(int i=0;i<1280;i++){
+          double v=chunk[i]*gain;
+          audio[480+i]=(float)Math.max(-32767,Math.min(32767,v));
+        }
+        System.arraycopy(audio,1280,prev,0,480);
         try(OnnxTensor in=OnnxTensor.createTensor(env,FloatBuffer.wrap(audio),new long[]{1,audio.length});
             OrtSession.Result out=mel.run(Collections.singletonMap("input",in))){
           float[][][][] spec=(float[][][][])out.get(0).getValue();
@@ -139,15 +209,18 @@ public final class WakeEngine {
                 OrtSession.Result out=cls.run(Collections.singletonMap("x.1",in))){
               float score=((float[][])out.get(0).getValue())[0][0];
               diagScore=score; diagScoreAt=System.currentTimeMillis();
+              if(score>diagMaxScore){ diagMaxScore=score; diagMaxScoreAt=diagScoreAt; }
               long now=System.currentTimeMillis();
-              if(score>0.45f && now-lastWake>4000){ lastWake=now; embeddings.clear(); listener.onWake(score); }
+              if(score>THRESHOLD && now-lastWake>4000){
+                lastWake=now; diagWakeAt=now; embeddings.clear(); listener.onWake(score);
+              }
             }
           }
         }
       }
     }catch(Exception e){
       diagModel="failed: "+e.getMessage();
-      if(running) listener.onError("wake model unavailable: "+e.getMessage());
+      if(running) listener.onError("wake engine: "+e.getMessage());
     }finally{
       try{ if(mel!=null)mel.close(); if(emb!=null)emb.close(); if(cls!=null)cls.close(); }catch(Exception ignored){}
       try{ if(recorder!=null){recorder.stop();recorder.release();recorder=null;} }catch(RuntimeException ignored){}
