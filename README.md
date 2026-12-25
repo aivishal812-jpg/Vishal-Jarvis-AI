@@ -1,5 +1,12 @@
 <div align="center">
 
+[![Built by a Class 12 Student](https://img.shields.io/badge/Built%20by-a%20Class%2012%20Student-0d9488?style=for-the-badge)](https://github.com/aivishal812-jpg)
+
+### **Vishal Jarvis — Built by a Class 12 Student**  
+*Hi, I am Vishal, and I made this.*
+
+---
+
 # VJ — Android AI Assistant
 
 **A native-first, Bengali-and-English Android AI assistant powered by Google Gemini.**  
