@@ -22,3 +22,10 @@ android/app/google-services.json
 *.pfx
 *.pem
 *.key
+*.aab
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

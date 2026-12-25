@@ -1,12 +1,12 @@
 # Android Module Notes
 
-The active Android application source lives in the repository root `app/` module (`com.myraa.mobile`, `minSdk 26`, `targetSdk 35`, `versionName 2.1.2`, `versionCode 33`).
+The active Android application source lives in the root `app/` module (`com.myraa.mobile`, `minSdk 26`, `targetSdk 35`, `compileSdk 35`, `versionName 3.3.0`, `versionCode 70`).
 
-## CI & Builds
+## Builds & Tests
 
-- **Active GitHub Actions workflow:** `.github/workflows/build-apk.yml` (runs typecheck, web tests, signing preparation, `bash scripts/build-android.sh`, artifact upload, and latest GitHub Release publishing).
+- **CI/CD Workflow:** `.github/workflows/build-apk.yml`
 - **Local JVM unit tests:** `./gradlew :app:testDebugUnitTest`
-- **Local Linux/macOS APK build:** `ANDROID_HOME=... JAVA_HOME=... bash scripts/build-android.sh`
-- **Local Windows APK build:** `npm run build:android`
+- **Linux/macOS APK build:** `ANDROID_HOME=... JAVA_HOME=... bash scripts/build-android.sh`
+- **Windows APK build:** `npm run build:android`
 
-See the root [`README.md`](../README.md) and [`ANDROID-SOURCE-NOTES.md`](../ANDROID-SOURCE-NOTES.md) for current architecture, voice pipeline design, security posture, and engineering audit notes.
+See the root [`README.md`](../README.md), [`ANDROID-SOURCE-NOTES.md`](../ANDROID-SOURCE-NOTES.md), and [`CHANGELOG.md`](../CHANGELOG.md) for architecture details and release history.
