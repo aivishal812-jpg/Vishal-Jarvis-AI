@@ -2,7 +2,7 @@
 ANDROID-SOURCE-NOTES.md
 CONTENTS.txt
 LICENSE
-README-BN.md
+README.md
 THIRD-PARTY-NOTICES.md
 android/README.md
 android/app/build.gradle

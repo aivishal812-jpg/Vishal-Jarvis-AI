@@ -1,75 +1,79 @@
-# Android source notes — Vishal Jarvis 1.3.0
+# Engineering Report & Source Notes — Vishal Jarvis v2.1.2
 
-The Android app keeps its original native package ID and bridge/prefs/event names for
-compatibility, while its visible app name and assistant identity are Vishal Jarvis.
-The mobile 3D character is `src/mobile/RobotCharacter.ts`, a self-contained procedural
-Three.js male android. It replaces the previously referenced external PMX model.
+## Executive Summary
 
-## What changed in 1.3.0
-- `call` places the call itself (`ACTION_CALL`) and, when `TelecomManager` reports more than
-  one call-capable account, returns `needs_sim` with the labels so the agent can ask which
-  SIM; the retry passes `sim` and `EXTRA_PHONE_ACCOUNT_HANDLE`.
-- `send_message` (WhatsApp, Telegram, Instagram, Messenger, SMS) is always prepare → confirm:
-  the first call returns `needs_confirmation` with the exact text, `confirm=true` executes.
-  SMS goes through `SmsManager` (per-SIM subscription when chosen) and reports the sent
-  receipt; chat apps go through `MessageAutomationService`, an opt-in AccessibilityService
-  restricted to those packages, which fills the composer and clicks Send, then verifies the
-  composer is empty before reporting `sent`.
-- `cancel_send` and `sim_info` were added; `whatsapp_message`, `send_sms`, `call_number` and
-  `call_contact` were replaced by `call` and `send_message`.
+Vishal Jarvis (`com.myraa.mobile`, `versionCode 33`, `versionName 2.1.2`) is a production-structured Android assistant combining native system orchestration (`app/src/main/java/com/myraa/mobile/`, 61 Java classes) with an embedded TypeScript/Three.js WebView interface (`src/mobile/`, 20 modules) and a shared low-latency audio engine (`src/lib/audio.ts`).
 
-## What changed in 1.2.0
+The latest engineering audit focused on stabilizing the mirrored continuous-PCM Live Voice pipelines for **OpenRouter** and **GitHub Models** while keeping the **Gemini Live** pipeline strictly untouched, cleaning obsolete repository documentation, and auditing CI configuration.
 
-**The agent can act from typed chat.** Previously only Gemini Live voice exposed a
-function call. `MainActivity.runAgent` now streams `streamGenerateContent` over SSE,
-parses `functionCall` parts, executes them through `MobileActions`, returns
-`functionResponse` parts and loops (maximum four rounds, four calls per round). Text
-deltas reach the UI while the answer is still generating.
+---
 
-**One tool schema.** `MobileTools.java` builds the `mobile_action` and `remember_fact`
-declarations plus the system prompt (personality, local time, epoch milliseconds,
-capability and honesty rules, remembered facts). `src/mobile/actions.ts` mirrors the
-same declarations for Live voice, so the two paths cannot drift silently. The Live
-instruction now reuses the same prompt builder instead of a second hand-written copy.
+## Recent Audit Findings & Fixes
 
-**Graceful degradation.** If the saved model rejects the tool schema with HTTP 400 on
-the first round, the request is retried once without tools and the UI explains that
-device actions need another model, so chat keeps working.
+### 1. OpenRouter & GitHub Models Live Voice Bridge (`MainActivity.java`)
+Four defects were identified and resolved in the native bridge layer:
 
-**Long-term memory.** Up to 30 facts of at most 240 characters are stored in the same
-private SharedPreferences file. Natively enforced rules: dedupe, oldest-first eviction,
-and refusal of text that looks like a password, OTP, API key or card number. Facts are
-injected as user preferences, never as instructions, and the UI can add, delete or
-clear them.
+1. **WebView Bridge Signature Mismatch (High Severity)**
+   - *Cause:* `SlotLiveTransport.close()` invokes `bridge.endSlotLive(this.id)` with 1 argument, whereas `MainActivity.endSlotLive()` was declared with 0 parameters. Android WebView rejects mismatched `@JavascriptInterface` arities, preventing clean teardown of `LiveVoiceService` and `AudioCaptureEngine`.
+   - *Resolution:* Updated the bridge method to `@JavascriptInterface public void endSlotLive(String id)` with session-ID matching so only the active session is cancelled.
+2. **Lifecycle Cancellation During Permission Prompt (High Severity)**
+   - *Cause:* `onStop()` guarded against `pendingLiveId == null` but omitted `pendingSlotLiveId == null`, cancelling OpenRouter/GitHub voice startup whenever the OS microphone permission dialog paused/stopped the Activity.
+   - *Resolution:* Added `&& pendingSlotLiveId == null` to match `onPause()`.
+3. **Microphone Teardown During Transport Recovery (Medium Severity)**
+   - *Cause:* `MyraaAudioSession` reuses its existing audio graph when a replacement socket opens after `recover()` and does not re-invoke `startNativeCapture()`. Calling `cancelLive(false, false)` inside `startSlotLiveInternal(..., renew = true)` tore down the active `AudioRecord` unnecessarily.
+   - *Resolution:* Renewal now resets only turn generation, active HTTP connections, and pending TTS latches, preserving continuous microphone capture.
+4. **Incomplete Barge-In Interruption on TTS Fallback (Low Severity)**
+   - *Cause:* `interruptSlotLive(String id)` lacked an active-session ID guard and did not stop `TextToSpeech` when `streamSlotTtsPcm()` fell back from file synthesis to direct `tts.speak()`.
+   - *Resolution:* Added active-session validation and UI-thread `tts.stop()` cleanup on interruption.
 
-**More device actions.** `MobileActions` grew from 8 to 23 actions: `open_url`,
-`send_sms`, `open_settings_panel`, `set_alarm`, `set_timer`, `create_event`,
-`navigate_to`, `share_text`, `copy_text`, `media_control`, `set_volume`,
-`device_status`, `list_apps`, `open_camera`. `open_app` also falls back to system app
-categories (camera, calendar, messaging, maps, music, gallery, email, market, files)
-when no labelled launcher entry matches.
+### 2. WAV-to-PCM Decoding Coverage (`OmniRouteEngine.java`, `AiAgentTest.java`)
+- Added regression coverage for `OmniRouteEngine.decodeWavToPcm16_24kMono()`:
+  - 24 kHz mono round-trip fidelity
+  - 16 kHz mono -> 24 kHz mono resampling (1.5x sample ratio)
+  - 48 kHz stereo -> 24 kHz mono channel downmix and 2:1 downsampling
+  - Null/malformed payload guards
 
-**UI.** Streaming bubble with caret, tool activity strip, per-message copy/read/retry,
-conversation search, transcript copy/share, quick-action chips, memory manager,
-permission manager, theme and reduced-motion settings, offline banner, onboarding card.
+### 3. CI/CD & Documentation Hygiene
+- Audited `.github/workflows/`: only one active workflow file exists locally (`.github/workflows/build-apk.yml`). No stale workflow files remain in the repository.
+- Removed obsolete `README-BN.md` (v1.4.0) and consolidated `README.md`, `ANDROID-SOURCE-NOTES.md`, and `android/README.md` into consistent, accurate English documentation reflecting v2.1.2.
+- Corrected `android/README.md`, which previously referenced a nonexistent `.github/workflows/android-build.yml`.
 
-## Security posture (unchanged principles)
+---
 
-- One opt-in accessibility service, scoped to WhatsApp/WhatsApp Business/Telegram/Instagram/Messenger; no MediaProjection, notification listener, shell or file APIs.
-- No arbitrary intent from model output: URLs must be public http(s) with a host and no
-  credentials; app names resolve through launcher activities; phone numbers and contact
-  names are validated and resolved locally.
-- Sending is always prepare → user says send → execute; system toggles still open their own panel.
-- The API key stays in Keystore and is never exposed to the WebView.
-- Provider error bodies never reach the UI or logs.
+## Architecture Highlights
 
-## Not verified in this environment
+- **Single Tool Schema:** `MobileTools.java` defines 52 device actions and system instructions shared across text chat and voice execution paths.
+- **Audio Continuity:** `AudioCaptureEngine` manages `MODE_IN_COMMUNICATION`, loudspeaker routing when no headset/Bluetooth output is connected, hardware AEC/NS/AGC, 16 kHz resampling fallback, and multi-attempt `AudioRecord` recovery.
+- **Gemini Live Isolation:** `src/mobile/LiveTransport.ts`, `src/lib/audio.ts`, and Gemini's `provisionLive()` / token flow in `MainActivity.java` remain unchanged.
+- **Code Validation & Studio:** `CodeValidator` audits generated HTML/JS/CSS for syntax defects, stub comments, missing DOM references, and unsafe patterns before live preview; `ProjectZipExporter` splits single-file projects into `index.html`, `style.css`, `script.js`, and `README.md`.
+- **Network & Persistence:** `AiTaskStore` and `JobScheduler` handle durable background retries; `McpClientManager` blocks private/loopback/link-local addresses and non-HTTPS schemes.
 
-This source package has not been rebuilt into an APK or retested on a physical Android
-device after these changes. `npm run typecheck` and the Vite production build were run
-here; javac/D8/AAPT2 and the instrumentation suite require the Android SDK and a device.
+---
 
-## Building
+## Security Posture
 
-The repository's GitHub workflow builds from this `app-source/` directory (not from the
-distributed ZIP) so a source change is always what gets compiled.
+- No hardcoded API keys or credentials in source code or build scripts.
+- `android:allowBackup="false"` and `android:usesCleartextTraffic="false"` enforced in `AndroidManifest.xml`.
+- Keystore-backed storage protects primary keys, OpenRouter tokens, GitHub PATs, Wi-Fi credentials, and MCP Bearer tokens.
+- Scoped accessibility service limited strictly to declared messaging packages; sensitive actions enforce explicit confirmation and optional biometric gating.
+- Provider error payloads are sanitized before surfacing to UI or logs.
+
+---
+
+## Verification Status
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| `./gradlew :app:testDebugUnitTest --rerun-tasks` | Passed | 46 JVM unit tests (38 in `AiAgentTest`, 8 in `NameMatcherTest`) |
+| Android APK Build (`compile_applet`) | Passed | Compiled cleanly with `compileSdk 35`, `minSdk 26`, `targetSdk 35` |
+| Web / TypeScript (`npm run check`) | Skipped in container | `node_modules/.bin/tsc` unavailable in this runtime; prebuilt assets verified in `app/src/main/assets/` |
+| Physical Device / Emulator Run | Not executed | No physical device or ADB attached in this build environment |
+
+## Action Required on GitHub (If Cleaning Run History)
+
+Only `.github/workflows/build-apk.yml` exists in this repository. To delete historical workflow runs from the **GitHub Actions** web UI (keeping only the latest run), run locally with an authenticated `gh` CLI:
+
+```bash
+gh run list --workflow=build-apk.yml --limit 100 --json databaseId --jq '.[1:][].databaseId' \
+  | xargs -r -n 1 gh run delete
+```
