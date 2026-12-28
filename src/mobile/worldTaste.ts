@@ -165,6 +165,57 @@ export interface SceneHealthReport {
   };
 }
 
+export interface RainOptions {
+  /** Streak instances; capped at 1400 for POCO F6. Default 700. */
+  count?: number;
+  /** Half-extent (m) of the rain box that wraps around the camera. Default 26. */
+  areaRadius?: number;
+  /** Box height (m) above its base. Default 22. */
+  height?: number;
+  /** Fall speed m/s. Default 13. */
+  speed?: number;
+  /** Horizontal drift m/s on x/z. */
+  windX?: number;
+  windZ?: number;
+  color?: number;
+  opacity?: number;
+  /** Streak length in metres. Default 0.55. */
+  streakLength?: number;
+  seed?: number;
+  /** 0..1 fraction of instances drawn. Default 1. */
+  intensity?: number;
+}
+
+export interface RainResult {
+  mesh: THREE.InstancedMesh;
+  count: number;
+  setIntensity: (intensity: number) => void;
+  /** Advance rain; drops wrap inside a box centred on the camera (or origin). */
+  update: (dtSec: number, camera?: THREE.Camera | null) => void;
+  dispose: () => void;
+}
+
+export interface RealismPreset {
+  id: 'rainyStreet' | 'goldenHour';
+  name: string;
+  /** Existing ART_DIRECTIONS id this preset builds on. */
+  artDirectionId: string;
+  /** Poly Haven HDRI id (CC0) suggested for IBL; see studio/realism.ts manifest. */
+  hdriId: string;
+  rain: { count: number; intensity: number; opacity: number; speed: number; windX: number; windZ: number };
+  wetness: {
+    /** 0 dry .. 1 soaked; drive ground roughness down / clearcoat up by this. */
+    amount: number;
+    groundRoughness: number;
+    envMapIntensity: number;
+    puddleOpacity: number;
+    clearcoat: number;
+  };
+  bloom: { threshold: number; strength: number };
+  contactShadowOpacity: number;
+  notes: string;
+}
+
 export const ART_DIRECTIONS: readonly ArtDirectionPreset[] = [
   {
     id: 'golden-hour-valley',
@@ -1717,7 +1768,9 @@ export function validateSceneHealth(
       child.name.startsWith('WorldTasteSkyDome') ||
       child.name === 'WorldTasteTerrain' ||
       child.name === 'WorldTasteWater' ||
-      child.name === 'WorldTasteFoliage'
+      child.name === 'WorldTasteFoliage' ||
+      child.name.startsWith('WorldTasteRain') ||
+      child.name.startsWith('WorldTasteContactShadow')
     ) {
       continue;
     }
@@ -1774,6 +1827,169 @@ export function validateSceneHealth(
   };
 }
 
+
+/**
+ * Realism presets: thin layer over existing art directions adding rain,
+ * wet-surface and contact-grounding parameters. Apply with applyArtDirection
+ * for lighting, createRain for streaks, and studio/realism.ts for the HDRI.
+ */
+export const REALISM_PRESETS: Record<RealismPreset['id'], RealismPreset> = {
+  rainyStreet: {
+    id: 'rainyStreet',
+    name: 'Rainy Street (wet neon)',
+    artDirectionId: 'neon-rain-tokyo',
+    hdriId: 'shanghai_bund',
+    rain: { count: 900, intensity: 0.85, opacity: 0.42, speed: 14, windX: 1.6, windZ: 0.4 },
+    wetness: { amount: 0.9, groundRoughness: 0.18, envMapIntensity: 1.35, puddleOpacity: 0.55, clearcoat: 0.85 },
+    bloom: { threshold: 0.68, strength: 0.55 },
+    contactShadowOpacity: 0.42,
+    notes: 'Wet asphalt: low ground roughness + clearcoat so neon/HDRI reflects; blob contact shadows under props/vehicles; rain wraps camera.',
+  },
+  goldenHour: {
+    id: 'goldenHour',
+    name: 'Golden Hour (warm IBL)',
+    artDirectionId: 'golden-hour-valley',
+    hdriId: 'venice_sunset',
+    rain: { count: 0, intensity: 0, opacity: 0, speed: 0, windX: 0, windZ: 0 },
+    wetness: { amount: 0.08, groundRoughness: 0.82, envMapIntensity: 0.95, puddleOpacity: 0, clearcoat: 0.08 },
+    bloom: { threshold: 0.86, strength: 0.32 },
+    contactShadowOpacity: 0.34,
+    notes: 'Dry warm scene: HDRI IBL + ACES, long raking sun shadows, soft blob contact shadows to ground props.',
+  },
+};
+
+export function resolveRealismPreset(id?: string | null): RealismPreset {
+  const key = String(id || '').trim();
+  if (key === 'rainyStreet' || key === 'rainy-street' || key === 'rain') return REALISM_PRESETS.rainyStreet;
+  return REALISM_PRESETS.goldenHour;
+}
+
+/**
+ * Instanced rain streaks wrapping a box around the camera, so a small capped
+ * instance count (<=1400, one draw call) reads as endless rain on POCO F6.
+ * Add `mesh` to the scene; call update(dt, camera) each frame.
+ */
+export function createRain(options?: RainOptions): RainResult {
+  const count = Math.max(0, Math.min(1400, Math.floor(Number(options?.count) || 700)));
+  const areaRadius = Math.max(6, Math.min(60, Number(options?.areaRadius) || 26));
+  const height = Math.max(6, Math.min(60, Number(options?.height) || 22));
+  const speed = Math.max(2, Math.min(30, Number(options?.speed) || 13));
+  const windX = Math.max(-8, Math.min(8, Number(options?.windX) || 0));
+  const windZ = Math.max(-8, Math.min(8, Number(options?.windZ) || 0));
+  const streakLength = Math.max(0.15, Math.min(1.6, Number(options?.streakLength) || 0.55));
+  const rng = mulberry32(Number.isFinite(options?.seed) ? Math.floor(Number(options?.seed)) : 7919);
+
+  // Thin vertical quad; per-instance Y scale varies streak length. Half-res
+  // friendly: MeshBasicMaterial, no lighting, no depth write, one draw call.
+  const geo = new THREE.PlaneGeometry(0.035, 1);
+  const mat = new THREE.MeshBasicMaterial({
+    color: options?.color ?? 0xbdd7ee,
+    transparent: true,
+    opacity: Math.max(0.05, Math.min(0.9, Number(options?.opacity) || 0.38)),
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: true,
+  });
+  const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, count));
+  mesh.name = 'WorldTasteRain';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 5;
+
+  const pos = new Float32Array(count * 3);
+  const scaleY = new Float32Array(count);
+  const span = areaRadius * 2;
+  for (let i = 0; i < count; i++) {
+    pos[i * 3] = (rng() - 0.5) * span;
+    pos[i * 3 + 1] = rng() * height;
+    pos[i * 3 + 2] = (rng() - 0.5) * span;
+    scaleY[i] = streakLength * (0.7 + rng() * 0.7);
+  }
+
+  const dummy = new THREE.Object3D();
+  const tiltZ = Math.atan2(windX, speed) * 0.8;
+  let intensity = Math.max(0, Math.min(1, options?.intensity ?? 1));
+
+  const writeMatrices = (cx: number, cy: number, cz: number) => {
+    const visible = Math.floor(count * intensity);
+    mesh.count = visible;
+    for (let i = 0; i < visible; i++) {
+      const x = pos[i * 3];
+      const z = pos[i * 3 + 2];
+      dummy.position.set(cx + x, cy + pos[i * 3 + 1], cz + z);
+      // Face the camera around Y so the flat streak never disappears edge-on.
+      dummy.rotation.set(0, Math.atan2(cx - (cx + x), cz - (cz + z)), tiltZ);
+      dummy.scale.set(1, scaleY[i], 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  };
+  writeMatrices(0, 0, 0);
+
+  return {
+    mesh,
+    count,
+    setIntensity: (next: number) => {
+      intensity = Math.max(0, Math.min(1, Number(next) || 0));
+    },
+    update: (dtSec: number, camera?: THREE.Camera | null) => {
+      if (count === 0 || intensity <= 0) {
+        mesh.count = 0;
+        return;
+      }
+      const dt = Math.max(0, Math.min(0.05, Number(dtSec) || 0));
+      const cx = camera ? camera.position.x : 0;
+      const cz = camera ? camera.position.z : 0;
+      const baseY = camera ? Math.max(0, camera.position.y - height * 0.35) : 0;
+      for (let i = 0; i < count; i++) {
+        let x = pos[i * 3] + windX * dt;
+        let y = pos[i * 3 + 1] - speed * dt;
+        let z = pos[i * 3 + 2] + windZ * dt;
+        if (y < 0) y += height;
+        // Wrap horizontally inside the camera-centred box.
+        x = ((x + areaRadius) % span + span) % span - areaRadius;
+        z = ((z + areaRadius) % span + span) % span - areaRadius;
+        pos[i * 3] = x;
+        pos[i * 3 + 1] = y;
+        pos[i * 3 + 2] = z;
+      }
+      writeMatrices(cx, baseY, cz);
+    },
+    dispose: () => {
+      geo.dispose();
+      mat.dispose();
+    },
+  };
+}
+
+/**
+ * Soft blob contact shadow: radial-falloff shader disc that grounds props,
+ * characters and vehicles even where shadow maps are coarse/absent.
+ * Position it at ground height + ~0.02 under the object; scale x/z for
+ * elliptical footprints. Headless-safe (no canvas texture needed).
+ */
+export function createContactShadow(radius = 1, opacity = 0.35): THREE.Mesh {
+  const r = Math.max(0.05, Math.min(50, Number(radius) || 1));
+  const geo = new THREE.CircleGeometry(r, 28);
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { uOpacity: { value: Math.max(0, Math.min(0.95, Number(opacity) || 0.35)) } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader:
+      'varying vec2 vUv; uniform float uOpacity; void main(){ float d = length(vUv - 0.5) * 2.0; float a = smoothstep(1.0, 0.15, d); gl_FragColor = vec4(0.0, 0.0, 0.0, a * a * uOpacity); }',
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'WorldTasteContactShadow';
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.renderOrder = 1;
+  mesh.userData.dispose = () => {
+    geo.dispose();
+    mat.dispose();
+  };
+  return mesh;
+}
+
 export const WorldTaste = {
   ART_DIRECTIONS,
   normalizeDials,
@@ -1787,6 +2003,10 @@ export const WorldTaste = {
   createFoliage,
   createCameraDirector,
   validateSceneHealth,
+  REALISM_PRESETS,
+  resolveRealismPreset,
+  createRain,
+  createContactShadow,
 };
 
 export default WorldTaste;

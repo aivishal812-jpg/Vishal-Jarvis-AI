@@ -112,7 +112,7 @@ final class AiAgent {
     check();
     AutopilotController.clearAbort();
     SharedPreferences prefs = app.getSharedPreferences("myraa.mobile.v1", Context.MODE_PRIVATE);
-    String quickTime = MobileTools.localTimeReply(task.prompt, prefs.getString("language", "bn-IN"), System.currentTimeMillis(), java.util.TimeZone.getDefault());
+    String quickTime = MobileTools.localTimeReply(task.prompt, JarvisPrefs.language(app), System.currentTimeMillis(), java.util.TimeZone.getDefault());
     if (quickTime != null) {
       listener.event(json("type", "delta", "id", taskId, "text", quickTime));
       return quickTime;
@@ -170,7 +170,7 @@ final class AiAgent {
     ));
     String personality;
     try { personality = new String(readLimited(app.getAssets().open("personality.txt"), 16000), StandardCharsets.UTF_8); }
-    catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Bengali. Be honest about your capabilities."; }
+    catch (Exception ignored) { personality = "You are Vishal Jarvis, created by Vishal. Reply in the user's selected language. Be honest about your capabilities."; }
     JSONArray memory;
     try { memory = new JSONArray(prefs.getString("memory", "[]")); } catch (Exception e) { memory = new JSONArray(); }
     JSONArray history = store.history(), contents = new JSONArray();
@@ -193,7 +193,27 @@ final class AiAgent {
     contents.put(json("role", "user", "parts", userParts));
     String fallback = JarvisPrefs.fallbackModel(app);
     boolean fallbackUsed = fallback.isEmpty() || fallback.equals(model) || !GeminiAccess.isGeminiModel(fallback);
-    if (!recovery && image == null && filePayload == null && CodeArchitectEngine.isInteractiveHtmlBuildRequest(task.prompt)) {
+    // Intent routing: casual talk while a game is building/playing must
+    // NEVER rebuild it, and an explicit change to the existing game must
+    // be a targeted patch (Canvas modify path, where the draft lives) —
+    // not a from-scratch rebuild. Only an explicit new-build request
+    // (or an internal Canvas fix/modify prompt, which embeds its HTML)
+    // launches the coding lane from chat. A prompt counts as
+    // game-context when a coding job is active or it is shaped like an
+    // interactive-HTML request, so "add rain to the game" classifies as
+    // edit even between builds.
+    boolean internalCanvasPrompt = task.prompt != null
+      && (task.prompt.startsWith("Fix the runtime JavaScript error in ")
+        || task.prompt.startsWith("Modify my existing Canvas project "));
+    String activeCodingStatus = "";
+    if (codingLauncher != null) {
+      try { activeCodingStatus = codingLauncher.activeStatus(); } catch (Exception ignored) { activeCodingStatus = ""; }
+      if (activeCodingStatus == null) activeCodingStatus = "";
+    }
+    boolean htmlBuildRequest = CodeArchitectEngine.isInteractiveHtmlBuildRequest(task.prompt);
+    String gameIntent = CodePatch.classifyIntent(task.prompt, !activeCodingStatus.isEmpty() || htmlBuildRequest);
+    if (!recovery && image == null && filePayload == null && htmlBuildRequest
+        && (internalCanvasPrompt || CodePatch.NEW_BUILD.equals(gameIntent))) {
       String derivedTitle = CodeArchitectEngine.deriveTitle(task.prompt, "");
       boolean hasBengali = task.prompt != null && task.prompt.matches("(?s).*[\u0980-\u09FF].*");
       CodingLauncher launcher = codingLauncher;
@@ -232,7 +252,19 @@ final class AiAgent {
       listener.event(json("type", "delta", "id", taskId, "text", reply));
       return reply;
     }
-    String instruction = MobileTools.systemPrompt(personality, memory);
+    String instruction = MobileTools.systemPrompt(personality, memory, JarvisPrefs.language(app));
+    instruction += "\n## Game Intent Routing (never rebuild on casual talk)\n"
+      + "While a game/app is building or on screen: casual talk, questions, opinions, or chat about anything else = normal conversation. The game keeps running untouched — NEVER call open_canvas, never rebuild, restart, or replace the game for casual talk. "
+      + "Only an EXPLICIT request for a new/another game or app starts a new build. "
+      + "An explicit change to the EXISTING game (add/remove/change/recolour/speed up, রং বদলাও, বৃষ্টি যোগ করো, speed বাড়াও) is a targeted incremental edit of just that part, preserving everything else — never a whole-game rewrite.";
+    if ((CodePatch.EDIT.equals(gameIntent) || CodePatch.FIX.equals(gameIntent)) && !internalCanvasPrompt) {
+      instruction += "\nThe user just asked for a " + (CodePatch.FIX.equals(gameIntent) ? "fix to" : "change to")
+        + " the existing game, but this chat path does not hold the game's HTML, so you cannot patch it here. "
+        + "Do NOT call open_canvas, do NOT generate a replacement game, and do NOT claim the change was made. "
+        + "Briefly acknowledge the exact change they want, reassure them the current game is unchanged and still running, "
+        + "and ask them to tap Modify (or Auto-Fix for errors) inside the Canvas game and repeat the request there, "
+        + "where it will be applied as a small targeted patch preserving the rest of the game. Reply in the user's language.";
+    }
     String vaultSnippet = KnowledgeVaultStore.promptSnippet(app, 12);
     if (!vaultSnippet.isEmpty()) {
       instruction += "\n## Super-Memory Knowledge Vault (Latest)\n" + vaultSnippet;

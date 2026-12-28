@@ -71,7 +71,7 @@ public class AiAgentTest {
     assertEquals("OBJECT", params.getString("type"));
     org.json.JSONObject actionProp = params.getJSONObject("properties").getJSONObject("action");
     assertEquals("STRING", actionProp.getString("type"));
-    assertEquals(52, actionProp.getJSONArray("enum").length());
+    assertEquals(53, actionProp.getJSONArray("enum").length());
   }
 
   @Test public void resolvesPlayStorePackagesAndMusicPlayersAcrossBengaliAndEnglish() {
@@ -134,6 +134,41 @@ public class AiAgentTest {
     assertTrue(compactPrompt.length() < MobileTools.systemPrompt("Jarvis", new org.json.JSONArray()).length());
   }
 
+  @Test public void systemPromptFollowsSelectedLanguage() throws Exception {
+    String english = MobileTools.systemPrompt("Jarvis", new org.json.JSONArray(), "en-IN");
+    assertTrue(english.contains("Always reply in English"));
+    assertFalse(english.contains("clarifying question in Bengali"));
+    assertFalse(english.contains("answer directly in natural Bengali"));
+    assertFalse(english.contains("translate the text clearly in Bengali"));
+
+    String bengali = MobileTools.systemPrompt("Jarvis", new org.json.JSONArray(), "bn-IN");
+    assertTrue(bengali.contains("Always reply in Bengali"));
+    assertTrue(bengali.contains("চলিত বাংলা"));
+
+    String hindi = MobileTools.compactSystemPrompt("Jarvis", new org.json.JSONArray(), "hi-IN");
+    assertTrue(hindi.contains("Always reply in Hindi"));
+    assertFalse(hindi.contains("Default to natural West Bengal Bengali"));
+
+    // No selection yet: English default, matching the first-launch picker.
+    assertEquals("en-IN", JarvisPrefs.normalizeLanguage(null));
+    assertEquals("en-IN", JarvisPrefs.normalizeLanguage(""));
+    assertEquals("bn-IN", JarvisPrefs.normalizeLanguage("bn-IN"));
+  }
+
+  @Test public void speechRecognitionTriesSelectedLanguageFirst() {
+    // Selected language is tried first (listen() starts from the pref);
+    // this helper only steps to the fallback after a language error.
+    assertEquals("en-IN", MainActivity.nextNativeSpeechLanguage(null, "bn-IN", 12));
+    assertEquals("en-IN", MainActivity.nextNativeSpeechLanguage("bn-IN", "bn-IN", 12));
+    assertEquals("en-US", MainActivity.nextNativeSpeechLanguage("en-IN", "bn-IN", 12));
+    assertEquals("en-IN", MainActivity.nextNativeSpeechLanguage(null, "hi-IN", 12));
+    assertEquals("en-IN", MainActivity.nextNativeSpeechLanguage("hi-IN", "hi-IN", 12));
+    assertEquals("en-US", MainActivity.nextNativeSpeechLanguage("en-IN", "en-IN", 12));
+    assertEquals("en-US", MainActivity.nextNativeSpeechLanguage("en-US", "en-US", 12));
+    // Non-language errors keep the current language.
+    assertEquals("bn-IN", MainActivity.nextNativeSpeechLanguage("bn-IN", "bn-IN", 7));
+  }
+
   @Test public void stripsReasoningTagsFromVisibleText() throws Exception {
     assertEquals("হোয়াটসঅ্যাপে পাঠিয়ে দিয়েছি।", AiAgent.stripReasoningTags("<think>internal steps</think>\nহোয়াটসঅ্যাপে পাঠিয়ে দিয়েছি।"));
     assertEquals("ঠিক আছে", AiAgent.stripReasoningTags("ঠিক আছে<think>cut off"));
@@ -168,7 +203,10 @@ public class AiAgentTest {
   }
   @Test public void fullActionSchemaParityAndAuditGuards() throws Exception {
     org.json.JSONArray fullDecls = MobileTools.declarations();
-    assertEquals(52, fullEnum.length());
+    org.json.JSONArray fullEnum = fullDecls.getJSONObject(0)
+      .getJSONObject("parameters").getJSONObject("properties")
+      .getJSONObject("action").getJSONArray("enum");
+    assertEquals(53, fullEnum.length());
     java.util.Set<String> fullSet = new java.util.HashSet<>();
     for (int i = 0; i < fullEnum.length(); i++) {
       fullSet.add(fullEnum.getString(i));
@@ -1037,7 +1075,7 @@ public class AiAgentTest {
     assertTrue(JarvisPrefs.isObsoletePrefKey("pro.omniEndpoint"));
     assertFalse(JarvisPrefs.isObsoletePrefKey("pro.notes"));
     assertFalse(JarvisPrefs.isObsoletePrefKey("pro.reminders"));
-    assertFalse(JarvisPrefs.isObsoletePrefKey(JarvisPrefs.WAKE_WORD));
+    assertFalse(JarvisPrefs.isObsoletePrefKey(JarvisPrefs.LANGUAGE));
     assertFalse(JarvisPrefs.isObsoletePrefKey(JarvisPrefs.GEMINI_DISCOVERED_MODELS));
     assertFalse(JarvisPrefs.isObsoletePrefKey(JarvisPrefs.FALLBACK_MODEL));
     assertFalse(JarvisPrefs.obsoletePrefKeys().contains("model"));
