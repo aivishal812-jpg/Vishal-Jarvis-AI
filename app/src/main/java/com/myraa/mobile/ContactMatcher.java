@@ -100,7 +100,7 @@ public final class ContactMatcher {
     try { country = activity.getSystemService(TelephonyManager.class).getNetworkCountryIso(); }
     catch (Exception ignored) {}
     if (country == null || country.length() != 2) {
-      String language = activity.getSharedPreferences("myraa.mobile.v1", 0).getString("language", "bn-IN");
+      String language = JarvisPrefs.language(activity);
       country = language.endsWith("IN") ? "IN" : "US";
     }
     String e164 = PhoneNumberUtils.formatNumberToE164(raw, country.toUpperCase(Locale.ROOT));

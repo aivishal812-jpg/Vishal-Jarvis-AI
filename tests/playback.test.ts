@@ -119,3 +119,151 @@ console.log('Playback regression tests passed: no premature termination, ordered
   assert.equal(player.playbackClock().duration, 0, 'clock resets on interrupt');
   console.log('Playback clock tests passed.');
 }
+
+// ---- Adaptive jitter buffer (anti-stutter) -------------------------------
+// Fake timers: the hold-flush callback is captured and fired manually, so
+// these tests are deterministic and never wait on a real clock.
+function rigWithFakeTimers() {
+  const ctx = new FakeContext(); const events: string[] = [];
+  let pending: { cb: () => void; ms: number } | null = null;
+  let armCount = 0;
+  const player = new GaplessPcmPlayer(ctx as never, {}, {
+    onTurnStarted: () => events.push('started'),
+    onTurnFinished: () => events.push('finished'),
+  }, {
+    setTimeoutFn: (cb, ms) => { armCount += 1; pending = { cb, ms }; return pending; },
+    clearTimeoutFn: (handle) => { if (pending === handle) pending = null; },
+  });
+  return {
+    ctx, events, player,
+    get pendingTimer() { return pending; },
+    get armCount() { return armCount; },
+    fireTimer() { const t = pending; pending = null; t?.cb(); },
+  };
+}
+const approx = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+
+// Jitter hold: scheduling waits until ~0.30 s is buffered, then starts once.
+{
+  const rigged = rigWithFakeTimers();
+  const { ctx, player } = rigged;
+  assert.ok(approx(player.jitterHoldSeconds, 0.30), 'initial jitter hold ~0.30s');
+  player.enqueue(chunk(0.1));
+  player.enqueue(chunk(0.1));
+  assert.equal(ctx.sources.length, 0, 'held below jitter target: nothing scheduled yet');
+  assert.ok(approx(player.bufferedSeconds, 0.2));
+  assert.equal(rigged.pendingTimer?.ms, 250, 'hold-flush timer armed at ~250ms');
+  assert.equal(rigged.armCount, 1, 'trickling chunks must not re-arm/push back the flush timer');
+  player.enqueue(chunk(0.1)); // 0.30 s buffered: target reached
+  assert.equal(ctx.sources.length, 2, 'scheduling starts once hold target is buffered');
+  assert.ok(approx(ctx.sources[0].startedAt, 0.35), 'first-chunk lead preserved');
+  assert.ok(approx(ctx.sources[0].buffer!.duration, 0.2), 'held chunks coalesced to >=120ms buffers');
+  assert.ok(approx(ctx.sources[1].startedAt, 0.55), 'held buffers scheduled gaplessly');
+  assert.equal(rigged.pendingTimer, null, 'flush timer cleared once scheduling starts');
+  player.markTurnComplete(); ctx.sources.forEach(src => src.finish());
+  assert.deepEqual(rigged.events, ['started', 'finished']);
+}
+// Hold-flush timer: a short utterance never stalls waiting for the target.
+{
+  const rigged = rigWithFakeTimers();
+  const { ctx, player } = rigged;
+  player.enqueue(chunk(0.1));
+  assert.equal(ctx.sources.length, 0);
+  rigged.fireTimer();
+  assert.equal(ctx.sources.length, 1, 'timer force-pumps held audio');
+  assert.ok(approx(ctx.sources[0].startedAt, 0.35));
+  player.markTurnComplete(); ctx.sources[0].finish();
+  assert.deepEqual(rigged.events, ['started', 'finished']);
+}
+// turnComplete flushes a short held utterance immediately.
+{
+  const { ctx, player } = rigWithFakeTimers();
+  player.enqueue(chunk(0.2));
+  assert.equal(ctx.sources.length, 0, 'short chunk held');
+  player.markTurnComplete();
+  assert.equal(ctx.sources.length, 1, 'turnComplete must flush held audio');
+  ctx.sources[0].finish();
+  assert.equal(player.hasPendingAudio, false);
+}
+// Interrupt cancels the hold: stale timer fire schedules nothing.
+{
+  const rigged = rigWithFakeTimers();
+  const { ctx, player } = rigged;
+  player.enqueue(chunk(0.1));
+  const stale = rigged.pendingTimer?.cb;
+  player.interrupt();
+  assert.equal(rigged.pendingTimer, null, 'interrupt clears hold timer');
+  stale?.();
+  assert.equal(ctx.sources.length, 0, 'stale hold timer must not schedule after interrupt');
+  assert.equal(player.hasPendingAudio, false);
+}
+// Underrun adaptation: gap mid-turn grows hold + lead (once per episode),
+// restart waits for the bigger cushion; a later clean turn decays it.
+{
+  const { ctx, events, player } = rigWithFakeTimers();
+  player.enqueue(chunk(0.5)); // starts 0.35, ends 0.85
+  assert.equal(ctx.sources.length, 1);
+  ctx.currentTime = 2; // network/main-thread hiccup: timeline ran dry
+  player.enqueue(chunk(0.1));
+  assert.equal(player.underrunCount, 1, 'mid-turn gap counted as underrun');
+  assert.ok(approx(player.jitterHoldSeconds, 0.45), 'hold grows on underrun');
+  assert.ok(approx(player.adaptiveLeadSeconds, 0.40), 'lead grows on underrun');
+  assert.equal(ctx.sources.length, 1, 'restart held for the bigger cushion');
+  player.enqueue(chunk(0.1));
+  player.enqueue(chunk(0.1)); // 0.30 s held, still below 0.45 s target
+  assert.equal(player.underrunCount, 1, 'one underrun per restart episode, not per chunk');
+  assert.equal(ctx.sources.length, 1);
+  player.enqueue(chunk(0.2)); // 0.50 s held: target reached
+  assert.equal(ctx.sources.length, 3, 'held audio scheduled (coalesced) once cushion buffered');
+  assert.ok(approx(ctx.sources[1].startedAt, 2.40), 'restart uses grown adaptive lead');
+  player.markTurnComplete();
+  ctx.sources.forEach(s => s.finish());
+  assert.deepEqual(events, ['started', 'finished']);
+  assert.ok(approx(player.jitterHoldSeconds, 0.45), 'no decay after a turn with an underrun');
+  // Next turn is clean: cushion decays halfway back toward baseline.
+  player.enqueue(chunk(0.5));
+  const cleanSource = ctx.sources[ctx.sources.length - 1];
+  assert.ok(approx(cleanSource.startedAt, 2.40), 'adapted lead still applies to next turn start');
+  player.markTurnComplete(); cleanSource.finish();
+  assert.ok(approx(player.jitterHoldSeconds, 0.375), 'hold decays after clean turn');
+  assert.ok(approx(player.adaptiveLeadSeconds, 0.325), 'lead decays after clean turn');
+}
+// Scheduled-ahead cap: excess stays queued, pumped gaplessly on source end.
+{
+  const { ctx, events, player } = rigWithFakeTimers();
+  for (let i = 0; i < 10; i++) player.enqueue(chunk(1));
+  assert.equal(ctx.sources.length, 6, 'scheduled-ahead capped at ~6s');
+  assert.equal(player.queuedCount, 4, 'rest held in queue, not scheduled minutes ahead');
+  assert.ok(approx(player.playbackClock().duration, 10), 'clock duration includes queued audio');
+  ctx.currentTime = 1.35; // first source ends
+  ctx.sources[0].finish();
+  assert.equal(ctx.sources.length, 7, 'source end pumps one more buffer');
+  assert.ok(approx(ctx.sources[6].startedAt, 6.35), 'pumped buffer stays gapless');
+  player.markTurnComplete();
+  let idx = 1;
+  while (!events.includes('finished') && idx < ctx.sources.length) {
+    ctx.currentTime += 1;
+    ctx.sources[idx].finish();
+    idx += 1;
+  }
+  assert.equal(ctx.sources.length, 10, 'every queued chunk eventually scheduled');
+  assert.deepEqual(events, ['started', 'finished'], 'cap-held turn still finishes cleanly');
+}
+// Coalescing: tiny chunks merge into >=120 ms buffers.
+{
+  const { ctx, player } = rigWithFakeTimers();
+  for (let i = 0; i < 15; i++) player.enqueue(chunk(0.02)); // 0.30 s total
+  assert.equal(ctx.sources.length, 3, 'micro-chunks coalesced, not one source each');
+  assert.ok(approx(ctx.sources[0].buffer!.duration, 0.12));
+  assert.ok(approx(ctx.sources[1].buffer!.duration, 0.12));
+  assert.ok(approx(ctx.sources[2].buffer!.duration, 0.06));
+  assert.ok(approx(ctx.sources[1].startedAt, 0.47));
+  player.interrupt();
+}
+// Anti-stutter wiring guards: transcript batching + orb frame cap.
+assert.match(ui, /queueModelTranscript\(text\)/, 'model transcript must be batched, not appended per token');
+assert.match(ui, /setTimeout\(flushModelTranscriptBatch, 150\)/, 'transcript batch window ~150ms');
+assert.match(ui, /flushModelTranscriptBatch\(\); flushLiveTurn\(\); liveOrb\?\.flushTranscript\(\)/, 'batch flushes on turn end');
+const orb = readFileSync('src/mobile/LiveOrb.ts', 'utf8');
+assert.match(orb, /ts - this\.lastRenderTs < 15/, 'LiveOrb rendering capped at ~60fps');
+console.log('Adaptive jitter buffer tests passed: hold, flush timer, underrun growth/decay, scheduled-ahead cap, coalescing.');

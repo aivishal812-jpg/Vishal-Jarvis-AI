@@ -71,6 +71,9 @@ mkdir -p artifacts/android
 APK="artifacts/android/Vishal-Jarvis-$VERSION.apk"
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KS_ALIAS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" --out "$APK" "$OUT/aligned.apk"
 "$BT/apksigner" verify "$APK"
-"$BT/aapt2" dump badging "$APK" | head -3
+# Avoid `| head` here: with pipefail, aapt2 gets SIGPIPE (exit 141) after a
+# successful sign/verify, making good builds look failed.
+BADGING="$("$BT/aapt2" dump badging "$APK")"
+printf '%s\n' "$BADGING" | sed -n '1,3p'
 sha256sum "$APK"
 echo "APK ready: $APK"

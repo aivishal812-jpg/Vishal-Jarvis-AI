@@ -11,9 +11,19 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test && npm run build:mobile-assets",
     "build:android-tests": "pwsh -NoProfile -File scripts/build-android-tests.ps1",
-    "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts && tsx tests/world-taste.test.ts && tsx tests/live-voice.test.ts && tsx tests/live-orb.test.ts && tsx tests/live-routing.test.ts && tsx tests/drawer-chats.test.ts && tsx tests/live-continue.test.ts && tsx tests/real3d-routing.test.ts"
+    "test": "tsx tests/actions.test.ts && tsx tests/background.test.ts && tsx tests/playback.test.ts && tsx tests/world-taste.test.ts && tsx tests/live-voice.test.ts && tsx tests/live-orb.test.ts && tsx tests/live-routing.test.ts && tsx tests/drawer-chats.test.ts && tsx tests/live-continue.test.ts && tsx tests/real3d-routing.test.ts && tsx tests/studio.test.ts && tsx tests/realism-selfcheck.test.ts && tsx tests/preview-audio.test.ts && tsx tests/intent-patch.test.ts && tsx tests/onboarding.test.ts && tsx tests/asset-resolver.test.ts && tsx tests/self-test.test.ts"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@codemirror/view": "^6.44.5",
     "@dimforge/rapier3d-compat": "^0.14.0",
     "katex": "^0.16.21",
     "mermaid": "^11.4.1",

@@ -15,6 +15,12 @@ import java.util.List;
  */
 final class JarvisPrefs {
   static final String FILE = "myraa.mobile.v1";
+  static final String LANGUAGE = "language";
+  static final String LANGUAGE_SELECTED = "language.selected";
+  /** First-entry onboarding (profile + API key) finished or skipped. */
+  static final String ONBOARDING_COMPLETED = "onboarding.completed";
+  /** Language used before the user picks one on the first-launch picker. */
+  static final String DEFAULT_LANGUAGE = "en-IN";
   static final String SECURE_ACTIONS = "pro.secureActions";
   static final String FALLBACK_MODEL = "pro.fallbackModel";
   static final String HOME_CITY = "pro.homeCity";
@@ -53,6 +59,27 @@ final class JarvisPrefs {
   };
 
   static SharedPreferences get(Context context) { return context.getSharedPreferences(FILE, Context.MODE_PRIVATE); }
+
+  /**
+   * The single source of truth for the user's selected language. Every
+   * surface (prompt, STT, TTS, notifications) reads the language through
+   * here so they can never disagree; before the first-launch picker runs
+   * the default is English (India), matching the picker interface.
+   */
+  static String language(Context context) {
+    if (context == null) return DEFAULT_LANGUAGE;
+    return normalizeLanguage(get(context).getString(LANGUAGE, DEFAULT_LANGUAGE));
+  }
+
+  /** Pure normalization: a valid language tag is kept; anything else is the default. */
+  static String normalizeLanguage(String language) {
+    String lang = language == null ? "" : language.trim();
+    if (lang.matches("[a-z]{2,3}-[A-Z]{2}")) return lang;
+    if ("bn".equals(lang) || "hi".equals(lang) || "en".equals(lang)) return lang + "-IN";
+    return DEFAULT_LANGUAGE;
+  }
+
+  static boolean isBengali(Context context) { return language(context).startsWith("bn"); }
   static boolean lockScreen(Context c) { return get(c).getBoolean(LOCK_SCREEN, true); }
   static boolean secureActions(Context c) { return get(c).getBoolean(SECURE_ACTIONS, false); }
   static boolean silentMic(Context c) { return get(c).getBoolean(SILENT_MIC, true); }

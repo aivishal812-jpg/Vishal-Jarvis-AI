@@ -11,6 +11,7 @@ export interface MayaHomeDeps {
   toast(message: string, ms?: number): void;
   runAction(action: Record<string, unknown>): Promise<any>;
   getName(): string;
+  getLanguage?(): string;
   getMemory(): Array<{ text: string }>;
   getVault(): Array<{ title: string; detail?: string; category?: string }>;
   getRemindersCount(): number;
@@ -79,7 +80,7 @@ export function initMayaHome(deps: MayaHomeDeps) {
   if (document.getElementById('maya-home')) return;
 
   const name = (deps.getName() || '').trim().split(/\s+/)[0] || 'Vishal';
-  const today = new Date().toLocaleDateString('bn-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+  const today = new Date().toLocaleDateString(deps.getLanguage?.() || 'en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
   const moodKey = `vj-mood-${new Date().toISOString().slice(0, 10)}`;
   const savedMood = (() => { try { return localStorage.getItem(moodKey) || ''; } catch { return ''; } })();
 

@@ -16,8 +16,9 @@ final class MultiAgent {
       try{
         String key=CredentialVault.read(JarvisPrefs.get(c));
         if(key==null||key.isEmpty()){ MissionControl.update(c,mission,"failed","Gemini API key not saved in Settings."); return; }
-        String prompt="You are the "+role+" sub-agent of VJ, a Bengali-first assistant. "
-          +"Answer in Bengali (mix English terms naturally), short and useful. Task: "+task;
+        String prompt="You are the "+role+" sub-agent of VJ. "
+          +MobileTools.languageInstruction(JarvisPrefs.language(c))
+          +"Answer short and useful. Task: "+task;
         String answer=generate(key,prompt);
         MissionControl.update(c,mission,"done",answer);
       }catch(Exception e){

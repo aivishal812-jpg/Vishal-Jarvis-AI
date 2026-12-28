@@ -93,7 +93,7 @@ final class ProactiveMonitor {
     }
     if (pct <= LOW_BATTERY_THRESHOLD && !lowBatteryNotified) {
       lowBatteryNotified = true;
-      boolean bn = JarvisPrefs.get(app).getString("language", "bn-IN").startsWith("bn");
+      boolean bn = JarvisPrefs.isBengali(app);
       String msg = bn
         ? ("ব্যাটারি মাত্র " + pct + "% বাকি আছে। ব্যাটারি সেভার অন করবে নাকি?")
         : ("Battery is down to " + pct + "%. Want to open Battery Saver?");
@@ -105,7 +105,7 @@ final class ProactiveMonitor {
     long now = System.currentTimeMillis();
     if (now - lastHeadsetAlertAt < HEADSET_COOLDOWN_MS) return;
     lastHeadsetAlertAt = now;
-    boolean bn = JarvisPrefs.get(app).getString("language", "bn-IN").startsWith("bn");
+    boolean bn = JarvisPrefs.isBengali(app);
     int urgentCount = JarvisNotificationListener.urgentRecent(5).length();
     int dueReminders = countUpcomingReminders(app);
     String msg;

@@ -212,7 +212,7 @@ public final class JarvisNotificationListener extends NotificationListenerServic
     lastAnnouncedSig = sig;
     lastAnnouncedAt = now;
 
-    boolean bn = JarvisPrefs.get(this).getString("language", "bn-IN").startsWith("bn");
+    boolean bn = JarvisPrefs.isBengali(this);
     String cleanSender = cleanSender(title);
     if (isCall) {
       String spoken = bn
@@ -277,7 +277,7 @@ public final class JarvisNotificationListener extends NotificationListenerServic
         return;
       }
       BeepMuter.unmuteNow();
-      String lang = JarvisPrefs.get(this).getString("language", "bn-IN");
+      String lang = JarvisPrefs.language(this);
       tts.setLanguage(Locale.forLanguageTag(lang));
       tts.setSpeechRate(1.12f);
       Bundle params = new Bundle();
