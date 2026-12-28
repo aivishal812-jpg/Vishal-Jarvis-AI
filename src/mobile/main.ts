@@ -7,6 +7,7 @@ import { cameraContextNote, screenReadGuard } from './liveRouting';
 import { initMayaHome } from './mayaHome';
 import { ICONS, type StageActivityState } from './visualizer';
 import { JarvisCanvas, type CanvasPayload } from './JarvisCanvas';
+import { classifyGameIntent } from './studio/intent';
 import {
   ProjectVault,
   OFFLINE_HTML_STARTER,
@@ -25,6 +26,10 @@ import { ARCHITECT_MINDMAP_STUDIO_HTML } from './ArchitectMindMapStudio';
 import { OFFLINE_CAR_RACING_3D_STARTER } from './CarRacing3DStarter';
 import { buildReal3DStudioHtml } from './Real3DAssetStudio';
 import { parseReal3DRequest } from './real3dRouting';
+import {
+  hasProfileInfo, mountOnboarding, readOnboardingCompleted, resolveOnboardingStep,
+  writeOnboardingCompleted, type OnboardingKeyResult, type OnboardingProfile,
+} from './onboarding';
 import {
   MOLECULE_3D_LAB_HTML,
   FLUID_CIRCUIT_LAB_HTML,
@@ -51,7 +56,7 @@ interface ChatSummary { id: string; title: string; updatedAt: number; count: num
 interface ProfileInfo { name?: string; email?: string; dob?: string; phone?: string; address?: string; notes?: string }
 interface AppState {
   history: Turn[]; model: string; liveModel?: string; quality: string; language: string; languageSelected?: boolean;
-  keyConfigured: boolean; keyVerified?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
+  keyConfigured: boolean; keyVerified?: boolean; onboardingCompleted?: boolean; spokenReplies?: boolean; floatingControlsAllowed?: boolean;
   ttsAvailable?: boolean; version?: string; memory?: MemoryFact[]; vault?: VaultItem[]; wifiVault?: WifiNetworkMeta[]; mcpServers?: McpServerMeta[]; permissions?: PermissionState;
   profile?: ProfileInfo;
   textScale?: number; voiceVolume?: number; safeGraphics?: boolean; pendingTasks?: number; pending?: Array<{id: string; text: string; status: string}>;
@@ -91,7 +96,7 @@ interface Bridge {
   requestPermission(name: string): void; setTextScale(percent: number): void; setVoiceVolume?(percent: number): void; setSystemBarTheme?(light: boolean): void; exportTranscript(): void; exportCanvasHtml?(title: string, html: string): void; exportCanvasZip?(title: string, html: string): void; stageCanvasHtml?(html: string): string; saveCanvasPng?(dataUrl: string, filename: string): void; saveCanvasVideo?(dataUrl: string, filename: string): void; shareTranscript(): void;
   pickImage?(): void; clearImage?(): void; openCamera?(): void; pickFile?(): void; clearFile?(): void;
   selectGeminiModel?(model: string): string; refreshGeminiModels?(): void;
-  openExternalUrl?(url: string): void;
+  openExternalUrl?(url: string): void; setOnboardingCompleted?(completed: boolean): void;
   openProSettings?(): void; takeLaunchAction?(): string; setLanguage?(language: string): void;
 }
 declare global {
@@ -112,6 +117,31 @@ let liveThinkingTimer: ReturnType<typeof setTimeout> | undefined;
 let liveTranscriptNeedsClear = false;
 let liveNativeDeltaSeen = false;
 let liveUserCaption = '';
+// Model transcript tokens arrive per-token; appending each one to the DOM
+// (word split + karaoke queue) on the main thread starves audio scheduling
+// during a reply. Batch them for ~150 ms instead. The timer is armed by
+// the first token of a batch and never pushed back, so latency is bounded;
+// turn-end / state changes flush immediately. User captions are unchanged.
+let liveModelTranscriptBatch = '';
+let liveModelTranscriptTimer: ReturnType<typeof setTimeout> | undefined;
+function flushModelTranscriptBatch() {
+  clearTimeout(liveModelTranscriptTimer);
+  liveModelTranscriptTimer = undefined;
+  const text = liveModelTranscriptBatch;
+  liveModelTranscriptBatch = '';
+  if (!text || !liveOrb) return;
+  // Session already ended (orb back to idle): drop, never resurrect words.
+  if (document.getElementById('live-orb-screen')?.dataset.liveState === 'idle') return;
+  if (liveTranscriptNeedsClear) { liveOrb.clearTranscript(); liveTranscriptNeedsClear = false; }
+  liveOrb.appendTranscript(text);
+}
+function queueModelTranscript(text: string) {
+  if (!text) return;
+  liveModelTranscriptBatch += text;
+  if (liveModelTranscriptBatch.length >= 512) { flushModelTranscriptBatch(); return; }
+  if (liveModelTranscriptTimer) return;
+  liveModelTranscriptTimer = setTimeout(flushModelTranscriptBatch, 150);
+}
 let liveCameraStream: MediaStream | null = null;
 let liveCameraTimer: ReturnType<typeof setInterval> | undefined;
 let liveCameraFacing: 'environment' | 'user' = 'environment';
@@ -321,13 +351,27 @@ app.innerHTML = `
 
   <footer id="composer-dock" class="composer-dock" aria-label="Type a message or attach camera and files">
     <div id="composer-attachments" class="composer-attachments" hidden></div>
+    <div id="composer-sheet" class="composer-sheet" hidden>
+      <button type="button" id="composer-camera" class="composer-sheet-item">${CAMERA_ICON}<span>Camera</span></button>
+      <button type="button" id="composer-attach" class="composer-sheet-item">${ATTACH_ICON}<span>Attach file or photo</span></button>
+      <button type="button" id="composer-studio" class="composer-sheet-item">${STUDIO_ICON}<span>Coding Studio</span></button>
+    </div>
     <div id="composer-bar" class="composer-bar">
-      <button type="button" id="composer-camera" class="composer-icon-btn" aria-label="Take a photo with camera">${CAMERA_ICON}</button>
-      <button type="button" id="composer-attach" class="composer-icon-btn" aria-label="Attach a file or image">${ATTACH_ICON}</button>
+      <button type="button" id="composer-plus" class="composer-icon-btn composer-plus-btn" aria-label="More actions" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
       <textarea id="chat-input" class="composer-input" rows="1" maxlength="6000" placeholder="Type to Jarvis…" aria-label="Type your message to AI"></textarea>
+      <span id="composer-count" class="composer-count" hidden></span>
+      <button type="button" id="composer-expand" class="composer-icon-btn composer-expand-btn" aria-label="Expand to write" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
+      <button type="button" id="composer-mic" class="composer-icon-btn composer-mic-btn" aria-label="Talk to Jarvis"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg></button>
       <button type="button" id="composer-send" class="composer-send-btn" aria-label="Send message">${SEND_ICON}</button>
     </div>
   </footer>
+  <div id="composer-write-overlay" class="composer-write-overlay" hidden>
+    <div class="composer-write-head">
+      <strong id="composer-write-title">Write to Jarvis</strong>
+      <button type="button" id="composer-write-done" class="primary">Done</button>
+    </div>
+    <textarea id="composer-write-input" class="composer-write-input" maxlength="6000" aria-label="Write a long message to Jarvis"></textarea>
+  </div>
 
   <div id="notice" class="toast" role="status" aria-live="polite"></div>
 
@@ -1097,11 +1141,28 @@ function updateComposerButton() {
   sendBtn.setAttribute('aria-label', busy ? 'Stop response' : 'Send message');
 }
 
+const COMPOSER_DRAFT_KEY = 'jarvis.composer.draft';
+
 function autoResizeComposer() {
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null;
   if (!input) return;
+  const maxH = Math.round(window.innerHeight * 0.4);
   input.style.height = 'auto';
-  input.style.height = `${Math.min(112, Math.max(40, input.scrollHeight))}px`;
+  input.style.height = `${Math.min(maxH, Math.max(44, input.scrollHeight))}px`;
+  const len = input.value.length;
+  const count = document.getElementById('composer-count');
+  if (count) {
+    count.hidden = len < 4800;
+    count.textContent = `${len}/6000`;
+  }
+  const expand = document.getElementById('composer-expand');
+  if (expand) expand.hidden = len < 160 && input.scrollHeight <= 96;
+  const mic = document.getElementById('composer-mic');
+  if (mic) mic.hidden = len > 0;
+  try {
+    if (input.value) localStorage.setItem(COMPOSER_DRAFT_KEY, input.value);
+    else localStorage.removeItem(COMPOSER_DRAFT_KEY);
+  } catch { /* storage unavailable */ }
 }
 
 /** Open the Real 3D studio searching for a real model — never code. */
@@ -1774,6 +1835,7 @@ function liveState(value: LiveState | 'thinking') {
   void stage;
   // Fullscreen particle-orb Live screen mirrors the same state machine.
   if (value === 'disconnected') {
+    flushModelTranscriptBatch();
     flushLiveTurn();
     clearTimeout(liveThinkingTimer);
     if (document.getElementById('live-orb-screen')?.dataset.liveState !== 'error') liveOrb?.hide();
@@ -1784,7 +1846,7 @@ function liveState(value: LiveState | 'thinking') {
       clearTimeout(liveThinkingTimer);
       vibe(6); // subtle haptic as the assistant starts speaking
     }
-    if (value === 'listening') { flushLiveTurn(); liveOrb?.flushTranscript(); liveTranscriptNeedsClear = true; }
+    if (value === 'listening') { flushModelTranscriptBatch(); flushLiveTurn(); liveOrb?.flushTranscript(); liveTranscriptNeedsClear = true; }
     if (value === 'speaking') liveUserCaption = '';
     liveOrb?.setAnalysers(liveSession?.inputAnalyser ?? null, liveSession?.outputAnalyser ?? null);
     liveOrb?.show(value as LiveOrbState);
@@ -2025,6 +2087,7 @@ async function runMobileWithFollowUp(action: Record<string, unknown>, originalTe
   }
 }
 
+let onboardingKeyWaiter: ((result: OnboardingKeyResult) => void) | null = null;
 window.MyraaEvents = event => {
   if (event.type === 'mobile-action-result') {
     const request = actionRequests.get(event.id);
@@ -2261,6 +2324,7 @@ window.MyraaEvents = event => {
       toast(String(event.text), 4000);
     }
     if (event.role === 'user' && event.text) {
+      flushModelTranscriptBatch();
       liveUserCaption = String(event.text);
       livePendingUser = liveUserCaption;
       if (!liveMuted) liveOrb?.setUserCaption(liveUserCaption);
@@ -2269,9 +2333,14 @@ window.MyraaEvents = event => {
     if (event.role === 'model' && event.text) {
       if (event.delta) livePendingModel += String(event.text);
       else if (event.final && !liveNativeDeltaSeen) livePendingModel = String(event.text);
-      if (liveTranscriptNeedsClear) { liveOrb?.clearTranscript(); liveTranscriptNeedsClear = false; }
-      if (event.delta) { liveNativeDeltaSeen = true; liveOrb?.appendTranscript(String(event.text)); }
-      else if (event.final && !liveNativeDeltaSeen) liveOrb?.appendTranscriptFinal(String(event.text));
+      if (event.delta) { liveNativeDeltaSeen = true; queueModelTranscript(String(event.text)); }
+      else if (event.final) {
+        flushModelTranscriptBatch();
+        if (!liveNativeDeltaSeen) {
+          if (liveTranscriptNeedsClear) { liveOrb?.clearTranscript(); liveTranscriptNeedsClear = false; }
+          liveOrb?.appendTranscriptFinal(String(event.text));
+        }
+      }
     }
     if (event.state) {
       const st = event.state as LiveState | 'thinking';
@@ -2301,6 +2370,16 @@ window.MyraaEvents = event => {
     return;
   }
   if (event.type === 'settings') {
+    const onboardingWaiting = onboardingKeyWaiter !== null;
+    if (onboardingWaiting && (event.status === 'saved' || event.status === 'error')) {
+      const waiter = onboardingKeyWaiter;
+      onboardingKeyWaiter = null;
+      waiter?.({
+        ok: event.status === 'saved' && event.state?.keyConfigured === true,
+        verified: event.state?.keyVerified === true,
+        message: event.status === 'error' && event.message ? String(event.message) : undefined,
+      });
+    }
     settingsProgress(event.status === 'checking', event.message || '');
     if (event.state) {
       state = event.state;
@@ -2319,11 +2398,11 @@ window.MyraaEvents = event => {
       }
       if (event.status === 'saved') {
         el<HTMLDialogElement>('settings-panel').close();
-        toast(event.message || 'Settings saved.', 2200);
-      } else if (event.status === 'error' && event.message) {
+        if (!onboardingWaiting) toast(event.message || 'Settings saved.', 2200);
+      } else if (event.status === 'error' && event.message && !onboardingWaiting) {
         toast(String(event.message), 4200);
       }
-    } else if (event.status === 'error' && event.message) {
+    } else if (event.status === 'error' && event.message && !onboardingWaiting) {
       toast(String(event.message), 4200);
     }
     return;
@@ -2463,9 +2542,9 @@ function toggleVoiceMic() {
       if (role === 'model') {
         livePendingModel += text;
         clearTimeout(liveThinkingTimer);
-        if (liveTranscriptNeedsClear) { liveOrb?.clearTranscript(); liveTranscriptNeedsClear = false; }
-        liveOrb?.appendTranscript(text);
+        queueModelTranscript(text);
       } else {
+        flushModelTranscriptBatch();
         if (liveCameraStream) sendLiveCameraFrame();
         liveUserCaption = (liveUserCaption + text).slice(-240);
         livePendingUser = liveUserCaption;
@@ -2575,6 +2654,66 @@ el('composer-attach').onclick = () => {
   bridge.pickFile();
 };
 el('composer-send').onclick = sendTypedMessage;
+{
+  const sheet = el('composer-sheet');
+  const plus = el<HTMLButtonElement>('composer-plus');
+  const closeSheet = () => {
+    sheet.hidden = true;
+    plus.setAttribute('aria-expanded', 'false');
+    plus.classList.remove('open');
+  };
+  plus.onclick = () => {
+    vibe(8);
+    const open = sheet.hidden;
+    sheet.hidden = !open;
+    plus.setAttribute('aria-expanded', String(open));
+    plus.classList.toggle('open', open);
+  };
+  sheet.addEventListener('click', closeSheet);
+  document.addEventListener('pointerdown', e => {
+    if (!sheet.hidden && !(e.target as HTMLElement).closest('#composer-dock')) closeSheet();
+  });
+  el('composer-studio').onclick = () => {
+    vibe(10);
+    const dlg = el<HTMLDialogElement>('studio-dialog');
+    if (!dlg.open) dlg.showModal();
+  };
+  el('composer-mic').onclick = () => { vibe(10); toggleVoiceMic(); };
+  const overlay = el('composer-write-overlay');
+  const writeInput = el<HTMLTextAreaElement>('composer-write-input');
+  el('composer-expand').onclick = () => {
+    writeInput.value = el<HTMLTextAreaElement>('chat-input').value;
+    overlay.hidden = false;
+    writeInput.focus();
+  };
+  el('composer-write-done').onclick = () => {
+    const input = el<HTMLTextAreaElement>('chat-input');
+    input.value = writeInput.value;
+    overlay.hidden = true;
+    autoResizeComposer();
+    input.focus();
+  };
+  // Restore an unsent draft from the previous session.
+  try {
+    const draft = localStorage.getItem(COMPOSER_DRAFT_KEY);
+    const input = el<HTMLTextAreaElement>('chat-input');
+    if (draft && !input.value) {
+      input.value = draft;
+      autoResizeComposer();
+    }
+  } catch { /* storage unavailable */ }
+  // Composer placeholder follows the selected language.
+  const syncComposerLanguage = () => {
+    const bn = (state.language || '').toLowerCase().startsWith('bn');
+    el<HTMLTextAreaElement>('chat-input').placeholder = bn ? 'Jarvis-কে লেখো…' : 'Type to Jarvis…';
+    el('composer-write-title').textContent = bn ? 'Jarvis-কে লেখো' : 'Write to Jarvis';
+    el('composer-write-done').textContent = bn ? 'হয়ে গেছে' : 'Done';
+  };
+  syncComposerLanguage();
+  el<HTMLSelectElement>('language').addEventListener('change', () => {
+    window.setTimeout(syncComposerLanguage, 0);
+  });
+}
 el<HTMLTextAreaElement>('chat-input').addEventListener('input', autoResizeComposer);
 el<HTMLTextAreaElement>('chat-input').addEventListener('keydown', event => {
   const ke = event as KeyboardEvent;
@@ -3066,6 +3205,7 @@ const reduceMotion = localStorage.getItem(MOTION_KEY) === 'true';
 el<HTMLInputElement>('reduce-motion').checked = reduceMotion;
 document.documentElement.dataset.motion = reduceMotion ? 'reduced' : 'full';
 canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
+  getLanguage: () => state.language || 'en-IN',
   onCopy: text => { bridge?.copyText(text); toast('Copied to clipboard.', 1800); },
   onShare: text => { bridge?.shareText(text); },
   onExportHtml: (title, html) => {
@@ -3122,27 +3262,62 @@ canvasHud = new JarvisCanvas(el<HTMLDialogElement>('canvas-dialog'), {
   },
   onAutoFix: (title, html, errors) => {
     if (!bridge) { toast('Auto-Fix runs inside the Android app.'); return; }
-    const snippet = html.length > 18000 ? `${html.slice(0, 18000)}\n<!-- truncated -->` : html;
-    const prompt = `Fix the runtime JavaScript error in "${title}".\nRuntime error(s):\n- ${errors.join('\n- ')}\n\nCurrent HTML:\n${snippet}`;
     if (bridge.startCodingJob) {
-      // Runs on independent background coding lane: keeps Live Code ALWAYS visible & voice 100% free!
-      bridge.startCodingJob(title, prompt, snippet, 'fix');
+      // Targeted patch against the full current HTML (spec = the error,
+      // draft = the game): fixes only the broken place and preserves the
+      // rest, instead of rewriting the whole game. Falls back to a full
+      // rewrite in the engine only if the patch cannot apply.
+      const spec = `Fix the runtime JavaScript error in "${title}".\nRuntime error(s):\n- ${errors.join('\n- ')}`;
+      bridge.startCodingJob(title, spec, html, 'patch');
       return;
     }
+    const snippet = html.length > 18000 ? `${html.slice(0, 18000)}\n<!-- truncated -->` : html;
+    const prompt = `Fix the runtime JavaScript error in "${title}".\nRuntime error(s):\n- ${errors.join('\n- ')}\n\nCurrent HTML:\n${snippet}`;
     const id = crypto.randomUUID();
     requestId = id;
     busy = true;
     setStageState('thinking');
     bridge.chat(prompt, id);
   },
-  onModifyWithAi: (title, html, instruction) => {
-    if (!bridge) { toast('AI modification runs inside the Android app.'); return; }
-    const snippet = html.length > 20000 ? `${html.slice(0, 20000)}\n<!-- truncated -->` : html;
-    const prompt = `Modify my existing Canvas project "${title}" according to this request: "${instruction}". Preserve everything that already works and apply the requested upgrade cleanly with zero TODOs.\n\nCurrent HTML:\n${snippet}`;
+  onSelfTestFix: (title, html, prompt) => {
+    if (!bridge) { toast('Auto-Fix runs inside the Android app.'); return; }
     if (bridge.startCodingJob) {
-      bridge.startCodingJob(title, prompt, snippet, 'modify');
+      // Self-test-before-delivery: the spec is the exact failure report
+      // from running the preview, the draft is the full current HTML, and
+      // patch mode fixes only the broken place. The redelivered build is
+      // retested in Studio (bounded retries, then an honest failure).
+      bridge.startCodingJob(title, prompt, html, 'patch');
       return;
     }
+    const snippet = html.length > 18000 ? `${html.slice(0, 18000)}\n<!-- truncated -->` : html;
+    const chatPrompt = `${prompt}\n\nCurrent HTML:\n${snippet}`;
+    const id = crypto.randomUUID();
+    requestId = id;
+    busy = true;
+    setStageState('thinking');
+    bridge.chat(chatPrompt, id);
+  },
+  onModifyWithAi: (title, html, instruction) => {
+    if (!bridge) { toast('AI modification runs inside the Android app.'); return; }
+    // Intent routing: casual talk must not rebuild (or even touch) the
+    // running game; only an explicit change starts a targeted patch.
+    const intent = classifyGameIntent(instruction, { gameActive: true });
+    if (intent === 'conversation') {
+      toast('That sounded like chat, so I left the game unchanged. Ask for a specific change (e.g. "add rain") to edit it.', 3400);
+      return;
+    }
+    if (bridge.startCodingJob) {
+      if (intent === 'new-build') {
+        bridge.startCodingJob(title, instruction, '', 'build');
+      } else {
+        // edit/fix: spec = the instruction, draft = the full current
+        // HTML, so the engine patches only the right place.
+        bridge.startCodingJob(title, instruction, html, 'patch');
+      }
+      return;
+    }
+    const snippet = html.length > 20000 ? `${html.slice(0, 20000)}\n<!-- truncated -->` : html;
+    const prompt = `Modify my existing Canvas project "${title}" according to this request: "${instruction}". Preserve everything that already works and apply the requested upgrade cleanly with zero TODOs.\n\nCurrent HTML:\n${snippet}`;
     const id = crypto.randomUUID();
     requestId = id;
     busy = true;
@@ -3186,6 +3361,7 @@ initMayaHome({
   toast: (m, ms) => toast(m, ms),
   runAction: action => runMobileAction('mobile_action', action),
   getName: () => profileInfo().name || '',
+  getLanguage: () => state.language || 'en-IN',
   getMemory: () => state.memory || [],
   getVault: () => state.vault || [],
   getRemindersCount: () => state.pro?.reminders || 0,
@@ -3194,6 +3370,69 @@ initMayaHome({
 {
   const pro = state.pro;
   if (pro) el('pro-status').textContent = `Proactive: ${pro.proactiveMode !== false ? 'on' : 'off'} · Busy Mode: ${pro.busyMode ? (pro.busyAutoReply ? 'on (auto-reply)' : 'on') : 'off'} · Vault: ${pro.vaultCount ?? 0} · Reminders: ${pro.reminders} · Notes: ${pro.notes}`;
+}
+
+// First-entry onboarding (profile + Gemini key), after language choice.
+// Reuses My Info profile storage and the settings configure() key path
+// (GeminiAccess validation + CredentialVault). Existing users with a key
+// and profile are marked complete without ever seeing it.
+function persistOnboardingCompleted() {
+  state.onboardingCompleted = true;
+  writeOnboardingCompleted();
+  bridge?.setOnboardingCompleted?.(true);
+}
+function submitOnboardingApiKey(key: string): Promise<OnboardingKeyResult> {
+  if (!bridge) return Promise.resolve({ ok: false });
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      if (onboardingKeyWaiter !== settle) return;
+      onboardingKeyWaiter = null;
+      resolve({ ok: hasGeminiKey(), verified: state.keyVerified === true });
+    }, 60000);
+    const settle = (result: OnboardingKeyResult) => { clearTimeout(timer); resolve(result); };
+    onboardingKeyWaiter = settle;
+    // Preserve current settings; blank model lets native auto-detect the best.
+    bridge.configure(JSON.stringify({
+      key,
+      model: '',
+      liveModel: state.liveModel || 'gemini-3.1-flash-live-preview',
+      quality: state.quality || 'low',
+      language: state.language || 'en-IN',
+      spokenReplies: state.spokenReplies === true,
+    }));
+  });
+}
+function maybeStartOnboarding() {
+  const completed = state.onboardingCompleted === true || readOnboardingCompleted();
+  const step = resolveOnboardingStep({
+    languageSelected: state.languageSelected === true,
+    onboardingCompleted: completed,
+    hasKey: hasGeminiKey(),
+    hasProfile: hasProfileInfo(profileInfo()),
+  });
+  if (step === 'language') return; // picker runs first, then calls back here
+  if (step === 'done') {
+    if (!completed) persistOnboardingCompleted(); // existing key + profile
+    return;
+  }
+  mountOnboarding({
+    language: state.language || 'en-IN',
+    startStep: step,
+    hasKey: hasGeminiKey(),
+    initialProfile: profileInfo() as OnboardingProfile,
+    saveProfile: info => {
+      state.profile = info;
+      if (bridge?.saveProfile) bridge.saveProfile(JSON.stringify(info));
+      else localStorage.setItem(PROFILE_KEY, JSON.stringify(info));
+      renderMyInfo();
+    },
+    openApiKeyPage: url => {
+      if (bridge?.openExternalUrl) bridge.openExternalUrl(url);
+      else window.open(url, '_blank', 'noopener');
+    },
+    submitApiKey: submitOnboardingApiKey,
+    onComplete: () => persistOnboardingCompleted(),
+  });
 }
 
 // First-launch language picker (shown once until a language is selected).
@@ -3217,6 +3456,9 @@ if (!state.languageSelected) {
     if (sel) sel.value = lang;
     bridge?.setLanguage?.(lang);
     overlay.remove();
+    maybeStartOnboarding();
   }));
+} else {
+  maybeStartOnboarding();
 }
 setTimeout(autoVoice, 900);

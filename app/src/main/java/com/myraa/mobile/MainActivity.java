@@ -487,7 +487,7 @@ public class MainActivity extends Activity {
             Map<String,String> headers = new HashMap<>();
             headers.put("X-Content-Type-Options", "nosniff");
             headers.put("Cache-Control", "no-store");
-            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js " + ORIGIN + "/assets/canvas-rapier.js " + ORIGIN + "/assets/canvas-tone.js https://www.gstatic.com/draco/ https://cdn.babylonjs.com https://ajax.googleapis.com/ajax/libs/model-viewer/ https://cdn.jsdelivr.net https://cesium.com; style-src 'unsafe-inline' https://cesium.com; img-src data: blob: https://media.sketchfab.com https://dl.polyhaven.org https://cdn.polyhaven.com https://tile.openstreetmap.org https://*.cesium.com https://*.basemaps.cartocdn.com; font-src data:; media-src data: blob:; worker-src blob: https://www.gstatic.com/draco/; connect-src data: blob: https://www.gstatic.com/draco/ https://raw.githubusercontent.com https://dl.polyhaven.org https://api.polyhaven.com https://cdn.babylonjs.com https://ajax.googleapis.com https://pubchem.ncbi.nlm.nih.gov https://api.sketchfab.com https://assets.meshy.ai https://tripo-data.rg1.data.tripo3d.com https://*.amazonaws.com https://*.cloudfront.net https://*.cesium.com https://tiles.googleapis.com https://demotiles.maplibre.org; frame-src https://sketchfab.com; object-src 'none'; base-uri 'none'; form-action 'none'");
+            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' " + ORIGIN + "/assets/canvas-three.js " + ORIGIN + "/assets/canvas-physics.js " + ORIGIN + "/assets/canvas-rapier.js " + ORIGIN + "/assets/canvas-tone.js https://www.gstatic.com/draco/ https://cdn.babylonjs.com https://ajax.googleapis.com/ajax/libs/model-viewer/ https://cdn.jsdelivr.net https://cesium.com; style-src 'unsafe-inline' https://cesium.com; img-src data: blob: https://media.sketchfab.com https://dl.polyhaven.org https://cdn.polyhaven.com https://ambientcg.com https://tile.openstreetmap.org https://*.cesium.com https://*.basemaps.cartocdn.com; font-src data:; media-src data: blob:; worker-src blob: https://www.gstatic.com/draco/; connect-src data: blob: https://www.gstatic.com/draco/ https://raw.githubusercontent.com https://dl.polyhaven.org https://api.polyhaven.com https://ambientcg.com https://cdn.babylonjs.com https://ajax.googleapis.com https://pubchem.ncbi.nlm.nih.gov https://api.sketchfab.com https://assets.meshy.ai https://tripo-data.rg1.data.tripo3d.com https://*.amazonaws.com https://*.cloudfront.net https://*.cesium.com https://tiles.googleapis.com https://demotiles.maplibre.org; frame-src https://sketchfab.com; object-src 'none'; base-uri 'none'; form-action 'none'");
             return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
           }
           return blocked();
@@ -642,7 +642,7 @@ public class MainActivity extends Activity {
     String code = rawCode == null ? "" : rawCode;
     String b64 = Base64.encodeToString(code.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
     return "<!doctype html><html><head><meta charset=\"UTF-8\">"
-      + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">"
+      + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
       + "<style>html,body{margin:0;padding:12px;background:#080d16;color:#e6f2ff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.5;}"
       + "#status{color:#6ee7ff;font-weight:700;margin-bottom:8px;font-size:12px;}"
       + "#out{white-space:pre-wrap;word-break:break-word;margin:0;}"
@@ -725,7 +725,7 @@ public class MainActivity extends Activity {
     String toneTag = (usesTone && !hasLocalTone)
       ? "<script src=\"" + localToneUrl + "\"></script>"
       : "";
-    String shim = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">"
+    String shim = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
       + "<style>html,body{touch-action:manipulation;-webkit-tap-highlight-color:transparent;}button{touch-action:manipulation;}</style>"
       + "<script>(function(){var mk=function(){var m={};return{getItem:function(k){return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m={};},key:function(i){return Object.keys(m)[i]||null;},get length(){return Object.keys(m).length;}};};"
       + "['localStorage','sessionStorage'].forEach(function(n){try{var s=window[n];s.setItem('__t','1');s.removeItem('__t');}catch(_){try{Object.defineProperty(window,n,{value:mk(),configurable:true});}catch(__){}}});"
@@ -733,10 +733,157 @@ public class MainActivity extends Activity {
       + "var report=function(msg,line){post({type:'jarvis-canvas-error',message:String(msg||'Runtime error').slice(0,320),line:Number(line||0)});};"
       + "window.addEventListener('error',function(e){report(e&&(e.message||(e.error&&e.error.message))||'Script error',e&&e.lineno);});"
       + "window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;report(r&&(r.message||String(r))||'Unhandled promise rejection',0);});"
-      + "['log','warn','error'].forEach(function(lv){var orig=console[lv];console[lv]=function(){try{var parts=[];for(var i=0;i<arguments.length;i++){var a=arguments[i];parts.push(typeof a==='object'&&a!==null?(function(o){try{return JSON.stringify(o);}catch(_){return String(o);}})(a):String(a));}post({type:'jarvis-canvas-console',level:lv,text:parts.join(' ').slice(0,300)});}catch(_){}if(orig){try{orig.apply(console,arguments);}catch(_){}}};});"
+      + "['log','info','debug','warn','error'].forEach(function(lv){var orig=console[lv];console[lv]=function(){try{var parts=[];for(var i=0;i<arguments.length;i++){var a=arguments[i];parts.push(typeof a==='object'&&a!==null?(function(o){try{return JSON.stringify(o);}catch(_){return String(o);}})(a):String(a));}post({type:'jarvis-canvas-console',level:lv,text:parts.join(' ').slice(0,300)});}catch(_){}if(orig){try{orig.apply(console,arguments);}catch(_){}}};});"
+      + "var ready=function(){post({type:'jarvis-canvas-ready'});};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',ready);}else{ready();}window.addEventListener('load',ready);"
       + "var fc=0,ft=performance.now();function fpsTick(now){fc++;if(now-ft>=700){var fps=Math.round((fc*1000)/(now-ft));post({type:'jarvis-canvas-fps',fps:fps});fc=0;ft=now;}requestAnimationFrame(fpsTick);}requestAnimationFrame(fpsTick);"
+      // Preview-audio registry/suspend: silence game sound when Studio closes,
+      // switches to Code, or the app backgrounds. KEEP IN SYNC with
+      // src/mobile/studio/previewAudio.ts (PREVIEW_AUDIO_SHIM_JS), which the
+      // srcdoc fallback path injects from TypeScript.
+      + "(function(){"
+      + "if(window.__jarvisPreviewAudioShim)return;"
+      + "window.__jarvisPreviewAudioShim=true;"
+      + "var contexts=[],media=[],wasPlaying=[],toneWasPlaying=false,suspended=false;"
+      + "function swallow(p){try{if(p&&typeof p.catch==='function')p.catch(function(){});}catch(_){}}"
+      + "function trackCtx(c){"
+      + "  if(!c)return c;"
+      + "  if(contexts.indexOf(c)<0)contexts.push(c);"
+      + "  if(suspended&&c.state==='running'){try{swallow(c.suspend());}catch(_){}}"
+      + "  return c;"
+      + "}"
+      + "function wrapCtx(name){"
+      + "  var Orig=window[name];"
+      + "  if(!Orig||Orig.__jarvisWrapped)return;"
+      + "  function Wrapped(){"
+      + "    var ctx;"
+      + "    if(typeof Reflect!=='undefined'&&Reflect.construct){"
+      + "      ctx=Reflect.construct(Orig,Array.prototype.slice.call(arguments));"
+      + "    }else if(arguments.length){"
+      + "      ctx=new Orig(arguments[0]);"
+      + "    }else{"
+      + "      ctx=new Orig();"
+      + "    }"
+      + "    return trackCtx(ctx);"
+      + "  }"
+      + "  Wrapped.prototype=Orig.prototype;"
+      + "  try{Object.setPrototypeOf(Wrapped,Orig);}catch(_){}"
+      + "  Wrapped.__jarvisWrapped=true;"
+      + "  Wrapped.__jarvisOriginal=Orig;"
+      + "  try{window[name]=Wrapped;}catch(_){}"
+      + "}"
+      + "wrapCtx('AudioContext');"
+      + "wrapCtx('webkitAudioContext');"
+      + "try{"
+      + "  var origPlay=HTMLMediaElement.prototype.play;"
+      + "  if(origPlay&&!origPlay.__jarvisWrapped){"
+      + "    var patchedPlay=function(){"
+      + "      if(media.indexOf(this)<0)media.push(this);"
+      + "      if(suspended){"
+      + "        if(wasPlaying.indexOf(this)<0)wasPlaying.push(this);"
+      + "        return typeof Promise!=='undefined'?Promise.resolve():undefined;"
+      + "      }"
+      + "      return origPlay.apply(this,arguments);"
+      + "    };"
+      + "    patchedPlay.__jarvisWrapped=true;"
+      + "    HTMLMediaElement.prototype.play=patchedPlay;"
+      + "  }"
+      + "}catch(_){}"
+      + "function collectMedia(){"
+      + "  try{"
+      + "    var els=document.querySelectorAll('audio,video');"
+      + "    for(var i=0;i<els.length;i++){if(media.indexOf(els[i])<0)media.push(els[i]);}"
+      + "  }catch(_){}"
+      + "}"
+      + "function toneTransport(){"
+      + "  try{"
+      + "    var T=window.Tone;"
+      + "    if(!T)return null;"
+      + "    if(typeof T.getTransport==='function')return T.getTransport();"
+      + "    return T.Transport||null;"
+      + "  }catch(_){return null;}"
+      + "}"
+      + "function trackToneContext(){"
+      + "  try{"
+      + "    var T=window.Tone;"
+      + "    if(!T)return;"
+      + "    var tc=typeof T.getContext==='function'?T.getContext():T.context;"
+      + "    var raw=tc&&(tc.rawContext||tc._context||tc);"
+      + "    if(raw&&typeof raw.suspend==='function')trackCtx(raw);"
+      + "  }catch(_){}"
+      + "}"
+      + "function suspend(){"
+      + "  collectMedia();"
+      + "  var i,m;"
+      + "  for(i=0;i<media.length;i++){"
+      + "    m=media[i];"
+      + "    try{"
+      + "      if(!m.paused&&!m.ended&&wasPlaying.indexOf(m)<0)wasPlaying.push(m);"
+      + "      if(!m.paused)m.pause();"
+      + "    }catch(_){}"
+      + "  }"
+      + "  var tr=toneTransport();"
+      + "  if(tr){"
+      + "    try{"
+      + "      if(tr.state==='started'){toneWasPlaying=true;tr.pause();}"
+      + "    }catch(_){}"
+      + "  }"
+      + "  trackToneContext();"
+      + "  suspended=true;"
+      + "  for(i=0;i<contexts.length;i++){"
+      + "    try{"
+      + "      if(contexts[i].state==='running')swallow(contexts[i].suspend());"
+      + "    }catch(_){}"
+      + "  }"
+      + "  try{if(window.speechSynthesis)window.speechSynthesis.cancel();}catch(_){}"
+      + "}"
+      + "function resume(){"
+      + "  if(!suspended)return;"
+      + "  suspended=false;"
+      + "  var i;"
+      + "  for(i=0;i<contexts.length;i++){"
+      + "    try{"
+      + "      if(contexts[i].state==='suspended')swallow(contexts[i].resume());"
+      + "    }catch(_){}"
+      + "  }"
+      + "  var tr=toneTransport();"
+      + "  if(tr&&toneWasPlaying){"
+      + "    toneWasPlaying=false;"
+      + "    try{tr.start();}catch(_){}"
+      + "  }"
+      + "  var toPlay=wasPlaying;"
+      + "  wasPlaying=[];"
+      + "  for(i=0;i<toPlay.length;i++){"
+      + "    try{swallow(toPlay[i].play());}catch(_){}"
+      + "  }"
+      + "}"
+      + "window.addEventListener('message',function(e){"
+      + "  var d=e&&e.data;"
+      + "  if(!d)return;"
+      + "  var type=typeof d==='string'?d:d.type;"
+      + "  if(type==='jarvis-preview-suspend')suspend();"
+      + "  else if(type==='jarvis-preview-resume')resume();"
+      + "  else if(type==='jarvis-preview-capture')capture(d.id);"
+      + "});"
+      // Visual self-check capture: downscale the game canvas to <=160px and
+      // post pixels to the host, which detects blank/black frames.
+      + "function capture(id){try{var c=document.querySelector('canvas');"
+      + "if(!c||!c.width){parent.postMessage({type:'jarvis-preview-capture-result',id:id,width:0,height:0,data:[]},'*');return;}"
+      + "var w=Math.min(160,c.width),h=Math.max(1,Math.round(c.height*w/c.width));"
+      + "var t=document.createElement('canvas');t.width=w;t.height=h;"
+      + "var x=t.getContext('2d');x.drawImage(c,0,0,w,h);"
+      + "var dd=x.getImageData(0,0,w,h);"
+      + "parent.postMessage({type:'jarvis-preview-capture-result',id:id,width:w,height:h,data:Array.from(dd.data)},'*');"
+      + "}catch(err){try{parent.postMessage({type:'jarvis-preview-capture-result',id:id,width:0,height:0,data:[]},'*');}catch(_){}}}"
+      + "window.addEventListener('pagehide',suspend);"
+      + "document.addEventListener('visibilitychange',function(){"
+      + "  if(document.hidden||document.visibilityState==='hidden')suspend();"
+      + "});"
+      + "})();"
       + "})();</script>"
       + threeTag + physicsTag + rapierTag + toneTag;
+    // Single authoritative viewport: drop any generated viewport meta so it
+    // cannot override the shim (which allows pinch zoom for inspection).
+    html = html.replaceAll("(?is)<meta\\b[^>]*\\bname\\s*=\\s*[\"']viewport[\"'][^>]*>", "");
     String low = html.toLowerCase(Locale.ROOT);
     if (!low.contains("<html") && !low.contains("<!doctype")) {
       return "<!doctype html><html><head><meta charset=\"UTF-8\">" + shim
@@ -874,6 +1021,7 @@ public class MainActivity extends Activity {
       || h.equals("dl.polyhaven.org")
       || h.equals("api.polyhaven.com")
       || h.equals("cdn.polyhaven.com")
+      || h.equals("ambientcg.com")
       || h.equals("cdn.babylonjs.com")
       || h.equals("ajax.googleapis.com")
       || h.equals("pubchem.ncbi.nlm.nih.gov")
@@ -966,14 +1114,18 @@ public class MainActivity extends Activity {
     return out;
   }
 
-  /** Steps SpeechRecognizer language across bn-IN -> en-IN -> en-US on language/service errors. */
+  /**
+   * Steps SpeechRecognizer language on language/service errors. The
+   * user's selected language is always tried first; only after it fails
+   * does recognition fall back to en-IN, then en-US.
+   */
   static String nextNativeSpeechLanguage(String currentLang, String configuredLang, int errorCode) {
     boolean langSensitive = errorCode == 12 || errorCode == 13 || errorCode == 5 || errorCode == 11 || errorCode == 2;
-    String cur = currentLang != null && !currentLang.isEmpty()
-      ? currentLang
-      : (configuredLang == null || configuredLang.trim().isEmpty() ? "bn-IN" : configuredLang.trim());
+    String configured = JarvisPrefs.normalizeLanguage(configuredLang);
+    String cur = currentLang != null && !currentLang.trim().isEmpty() ? currentLang.trim() : configured;
     if (!langSensitive) return cur;
-    if (cur.toLowerCase(Locale.ROOT).startsWith("bn")) return "en-IN";
+    if (cur.equals(configured) && !"en-IN".equals(configured) && !"en-US".equals(configured)) return "en-IN";
+    if ("en-IN".equals(cur)) return "en-US";
     return "en-US";
   }
 
@@ -995,7 +1147,7 @@ public class MainActivity extends Activity {
     }
     boolean keyConfigured = hasGeminiKey();
     JSONObject value = json("model", activeModel, "quality", prefs.getString("quality", "low"),
-      "language", prefs.getString("language", "en-IN"), "languageSelected", prefs.getBoolean("language.selected", false), "spokenReplies", prefs.getBoolean("spokenReplies", false),
+      "language", JarvisPrefs.language(this), "languageSelected", prefs.getBoolean(JarvisPrefs.LANGUAGE_SELECTED, false), "onboardingCompleted", prefs.getBoolean(JarvisPrefs.ONBOARDING_COMPLETED, false), "spokenReplies", prefs.getBoolean("spokenReplies", false),
       "keyConfigured", keyConfigured, "keyVerified", prefs.getLong("keyVerifiedAt", 0) > 0 && prefs.getString("verifiedModel", "").equals(activeModel),
       "keyErrorCode", prefs.getString("keyErrorCode", ""), "ttsAvailable", ttsReady, "version", BuildInfo.VERSION,
       "textScale", prefs.getInt("textScale", 100), "voiceVolume", prefs.getInt("voiceVolume", 165),
@@ -1067,8 +1219,12 @@ public class MainActivity extends Activity {
       if (language == null) return;
       String lang = language.trim();
       if (!Arrays.asList("en-IN","en-US","bn-IN","hi-IN","ta-IN","te-IN","mr-IN","gu-IN","kn-IN","ml-IN","pa-IN","or-IN","as-IN","ur-IN","es-ES","fr-FR","de-DE","ar-SA","pt-BR","ru-RU","ja-JP","ko-KR","zh-CN","it-IT","nl-NL","tr-TR","id-ID","vi-VN","th-TH").contains(lang)) return;
-      prefs.edit().putString("language", lang).putBoolean("language.selected", true).apply();
+      prefs.edit().putString(JarvisPrefs.LANGUAGE, lang).putBoolean(JarvisPrefs.LANGUAGE_SELECTED, true).apply();
+      nativeSpeechLang = null;
       runOnUiThread(() -> emit(json("type", "state", "state", state())));
+    }
+    @JavascriptInterface public void setOnboardingCompleted(boolean completed) {
+      prefs.edit().putBoolean(JarvisPrefs.ONBOARDING_COMPLETED, completed).apply();
     }
     @JavascriptInterface public void configure(String raw) {
       configureSettings(raw, false);
@@ -1104,7 +1260,7 @@ public class MainActivity extends Activity {
         final String liveModel = isGeminiModel(rawLiveModel) ? rawLiveModel : "gemini-3.1-flash-live-preview";
         String quality = input.optString("quality", "low");
         if (!Arrays.asList("low", "balanced", "high").contains(quality)) throw new Exception("Invalid graphics preset.");
-        String language = input.optString("language", "en-IN");
+        String language = input.optString("language", JarvisPrefs.language(MainActivity.this));
         if (!Arrays.asList("en-IN","en-US","bn-IN","hi-IN","ta-IN","te-IN","mr-IN","gu-IN","kn-IN","ml-IN","pa-IN","or-IN","as-IN","ur-IN","es-ES","fr-FR","de-DE","ar-SA","pt-BR","ru-RU","ja-JP","ko-KR","zh-CN","it-IT","nl-NL","tr-TR","id-ID","vi-VN","th-TH").contains(language)) throw new Exception("Invalid language.");
         final String key = GeminiAccess.sanitizeKey(input.optString("key", ""));
         final int token = settingsGeneration.incrementAndGet();
@@ -1174,7 +1330,7 @@ public class MainActivity extends Activity {
               SharedPreferences.Editor edit = prefs.edit();
               if (!checkOnly) {
                 edit.putString("quality", quality)
-                  .putString("language", language).putBoolean("language.selected", true)
+                  .putString(JarvisPrefs.LANGUAGE, language).putBoolean(JarvisPrefs.LANGUAGE_SELECTED, true)
                   .putBoolean("spokenReplies", input.optBoolean("spokenReplies", false))
                   .putString("liveModel", liveModel)
                   .putString("provider", GeminiAccess.PROVIDER_GEMINI);
@@ -1204,6 +1360,7 @@ public class MainActivity extends Activity {
                   .remove("keyErrorCode").remove("providerErrorCode");
               }
               if (!edit.commit()) throw new Exception("The settings could not be saved on this device.");
+              if (!checkOnly) nativeSpeechLang = null; // new language selection is tried first
             }
 
             if (result != null && result.availableModels != null && !result.availableModels.isEmpty()) {
@@ -2217,7 +2374,7 @@ public class MainActivity extends Activity {
     runOnUiThread(() -> {
       if (!foreground) return;
       if (!ttsReady || tts == null) { error("tts", "No ready Android text-to-speech engine is available. Text chat still works.", null); return; }
-      int language = tts.setLanguage(Locale.forLanguageTag(prefs.getString("language", "en-IN")));
+      int language = tts.setLanguage(Locale.forLanguageTag(JarvisPrefs.language(this)));
       if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) { error("tts", "This speech engine does not have the selected language installed.", null); return; }
       tts.setSpeechRate(1.12f);
       String limited = text.substring(0, Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength()));
@@ -2358,7 +2515,7 @@ public class MainActivity extends Activity {
   private void setBestTtsLanguage(String preferredTag) {
     if (tts == null) return;
     String[] tags = new String[] {
-      preferredTag == null || preferredTag.isEmpty() ? "bn-IN" : preferredTag,
+      preferredTag == null || preferredTag.isEmpty() ? JarvisPrefs.DEFAULT_LANGUAGE : preferredTag,
       "en-IN",
       "en-US"
     };
@@ -2469,8 +2626,12 @@ public class MainActivity extends Activity {
     }
     boolean triggerFlush = false;
     synchronized (pendingAudioLock) {
-      // Queue up to 10 frames (200 ms) so WebView UI work never drops live speech syllables.
-      while (pendingAudioQueue.size() >= 10) pendingAudioQueue.poll();
+      // Queue up to 75 frames (1.5 s) so WebView UI work (orb animation,
+      // transcript rendering, game preview) never drops live speech
+      // syllables while a flush callback is in flight. The old 10-frame
+      // (200 ms) cap discarded the oldest frames under exactly that load,
+      // which the user heard as stuttering/freezing voice.
+      while (pendingAudioQueue.size() >= 75) pendingAudioQueue.poll();
       pendingAudioQueue.add(pcm);
       if (speech) pendingAudioSpeech = true;
       if (!audioEmitBusy) {
@@ -2619,8 +2780,8 @@ public class MainActivity extends Activity {
           if (!model.matches("[A-Za-z0-9._-]{1,100}")) model = "gemini-3.1-flash-live-preview";
           emit(json("type", "live-token", "id", id, "token", token, "model", model, "voice", "Aoede",
             "backgroundLive", allowBackgroundLive, "renew", renew,
-            "language", prefs.getString("language", "en-IN"),
-            "instruction", MobileTools.systemPrompt(personality, memoryArray()) + "\nYou are on a fast, real-time live voice call: LANGUAGE: Reply in the user's selected language (language code " + prefs.getString("language", "en-IN") + "), pure, clear and fluent, matching the user if they switch language. No unnecessary mixing except names and unavoidable technical terms, no robotic fragments. CONTINUOUS DELIVERY — NEVER STOP AND ASK: when the user asks you to tell, read, explain or do anything (news, a story, information, any task), keep going continuously and completely until the content is finished or the user interrupts or says থামো/stop. NEVER say a little and then ask 'আরো বলব?' / 'shall I continue?' / 'আর কিছু জানতে চাও?' mid-task, and never end a long answer early to ask permission. For news, read headline after headline with brief detail, one after another, without pausing for permission. Short questions still get short, complete answers. Never add filler, never cut an answer short, and never invent a result. STRICT ACTION ACCURACY: ONLY call mobile_action when the user explicitly asked for that EXACT device action. For normal questions, knowledge, or conversation, reply by voice WITHOUT calling unrelated device actions. NEVER guess or fire a random action (never call/message/play music/open random apps/open_canvas) if the user's speech was unclear, cut off, or background noise — instead politely ask the user to repeat in their selected language. CRITICAL FOR REALISTIC 3D MODELS: when the user asks to see a real object/place in 3D/realistic form, ALWAYS call mobile_action(action='open_3d_model', query=<object name>) — NEVER write code and NEVER call open_canvas for it. CRITICAL FOR GAMES, WEBSITES & WEB APPS: ONLY when the user explicitly asks to build/create a game, website, dashboard, or synth, NEVER write tiny broken HTML yourself in `text`! Instead call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification>). For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid diagrams call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX math call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D maps call open_map(destination=...), and for external MCP tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE text/code into `text`. CRITICAL VISUAL ROUTING: When the live camera is ON, visual questions (\u098f\u099f\u09be \u0995\u09c0 \u099c\u09bf\u09a8\u09bf\u09b8 / what is this / what do you see) must be answered ONLY from the camera video frames you receive; NEVER call read_screen or screen_action and NEVER mention accessibility in camera mode. Only when the camera is OFF and the user explicitly asks what is on their phone screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
+            "language", JarvisPrefs.language(this),
+            "instruction", MobileTools.systemPrompt(personality, memoryArray(), JarvisPrefs.language(this)) + "\nYou are on a fast, real-time live voice call: LANGUAGE: Reply in the user's selected language (language code " + JarvisPrefs.language(this) + "), pure, clear and fluent, consistently; switch only if the user explicitly asks for another language. No unnecessary mixing except names and unavoidable technical terms, no robotic fragments. CONTINUOUS DELIVERY — NEVER STOP AND ASK: when the user asks you to tell, read, explain or do anything (news, a story, information, any task), keep going continuously and completely until the content is finished or the user interrupts or says থামো/stop. NEVER say a little and then ask 'আরো বলব?' / 'shall I continue?' / 'আর কিছু জানতে চাও?' mid-task, and never end a long answer early to ask permission. For news, read headline after headline with brief detail, one after another, without pausing for permission. Short questions still get short, complete answers. Never add filler, never cut an answer short, and never invent a result. STRICT ACTION ACCURACY: ONLY call mobile_action when the user explicitly asked for that EXACT device action. For normal questions, knowledge, or conversation, reply by voice WITHOUT calling unrelated device actions. NEVER guess or fire a random action (never call/message/play music/open random apps/open_canvas) if the user's speech was unclear, cut off, or background noise — instead politely ask the user to repeat in their selected language. CRITICAL FOR REALISTIC 3D MODELS: when the user asks to see a real object/place in 3D/realistic form, ALWAYS call mobile_action(action='open_3d_model', query=<object name>) — NEVER write code and NEVER call open_canvas for it. CRITICAL FOR GAMES, WEBSITES & WEB APPS: ONLY when the user explicitly asks to build/create a game, website, dashboard, or synth, NEVER write tiny broken HTML yourself in `text`! Instead call mobile_action(action='open_canvas', kind='html', title=<Clear Game/App Name>, query=<Rich detailed English specification>). For runnable Python call open_canvas(kind='python', title=..., text=<Python>), for Mermaid diagrams call open_canvas(kind='diagram', title=..., text=<Mermaid>), for KaTeX math call open_canvas(kind='math', title=..., text=<LaTeX>), for interactive graphs call open_canvas(kind='graph', title=..., items=...), for native 3D maps call open_map(destination=...), and for external MCP tools call mcp_tool(mode='list'|'discover'|'call'). For essays, formal emails, or code sent via WhatsApp/SMS (send_message) or saved (save_note/copy_text), place the COMPLETE text/code into `text`. CRITICAL VISUAL ROUTING: When the live camera is ON, visual questions (\u098f\u099f\u09be \u0995\u09c0 \u099c\u09bf\u09a8\u09bf\u09b8 / what is this / what do you see) must be answered ONLY from the camera video frames you receive; NEVER call read_screen or screen_action and NEVER mention accessibility in camera mode. Only when the camera is OFF and the user explicitly asks what is on their phone screen, call action='read_screen'. CRITICAL FOR TIME: Whenever the user asks what time it is right now, ALWAYS call action='device_status' FIRST. Execute calls directly on the default SIM and send_message directly in one step when both recipient and message text are given."));
         });
       } catch (Exception error) {
         if (liveGeneration.get() == mine) {
@@ -2702,7 +2863,7 @@ public class MainActivity extends Activity {
     nativeLiveThinking = true;
     nativeListeningUiSynced = false;
     emit(json("type", "live-native", "id", id, "state", "thinking", "backgroundLive", allowBackgroundLive));
-    final String langHint = prefs.getString("language", "en-IN");
+    final String langHint = JarvisPrefs.language(this);
     liveNetwork.execute(() -> {
       try {
         byte[] wav = encodePcm16ToWav(pcm16, SpeechEnhancer.SAMPLE_RATE);
@@ -2828,7 +2989,7 @@ public class MainActivity extends Activity {
             if (rapid) {
               nativeRapidEmptyErrors++;
               stopNativeRecognizer();
-              String configuredLang = prefs.getString("language", "en-IN");
+              String configuredLang = JarvisPrefs.language(MainActivity.this);
               nativeSpeechLang = nextNativeSpeechLanguage(nativeSpeechLang, configuredLang, 12);
               if (nativeRapidEmptyErrors >= 2 && geminiTranscriptionKey() != null) {
                 startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
@@ -2841,7 +3002,7 @@ public class MainActivity extends Activity {
           }
           stopNativeRecognizer();
           nativeRecErrors++;
-          String configuredLang = prefs.getString("language", "en-IN");
+          String configuredLang = JarvisPrefs.language(MainActivity.this);
           nativeSpeechLang = nextNativeSpeechLanguage(nativeSpeechLang, configuredLang, err);
           if (nativeRecErrors >= 2 && geminiTranscriptionKey() != null) {
             startContinuousVadListening(liveRecognizerId, liveRecognizerGen);
@@ -2880,7 +3041,7 @@ public class MainActivity extends Activity {
     }
     String language = (nativeSpeechLang != null && !nativeSpeechLang.isEmpty())
       ? nativeSpeechLang
-      : prefs.getString("language", "en-IN");
+      : JarvisPrefs.language(this);
     Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
@@ -2989,7 +3150,7 @@ public class MainActivity extends Activity {
       ttsBargeInStartedAt = System.currentTimeMillis();
       ttsBargeInFrames = 0;
       ttsBargeInTriggered = false;
-      setBestTtsLanguage(prefs.getString("language", "en-IN"));
+      setBestTtsLanguage(JarvisPrefs.language(this));
       tts.setSpeechRate(1.12f);
       String limited = clean.substring(0, Math.min(clean.length(), TextToSpeech.getMaxSpeechInputLength()));
       if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, ttsParams(), "myraa-live-voice") == TextToSpeech.ERROR) {
@@ -3139,6 +3300,10 @@ public class MainActivity extends Activity {
     foreground=false;AiTaskEvents.visible=false;LiveVoiceService.setAppForeground(this,false);super.onPause();boolean keep=allowBackgroundLive;
     if(web!=null){
       safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:false,backgroundLive:"+keep+",permissionPrompt:"+(pendingLiveId!=null)+"}}))");
+      // Always silence Studio preview/game audio on backgrounding, even when
+      // background-live keeps the WebView (and voice) running: only the
+      // preview iframe's sound stops, Jarvis voice/TTS continue.
+      safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:preview-suspend'))");
       if(!keep){ try{web.onPause();}catch(RuntimeException ignored){} }
     }
     if(pendingLiveId==null&&!keep)cancelLive();/* TTS intentionally not stopped on pause: read-aloud must finish in background; stopSpeech()/onDestroy still stop it. */
@@ -3151,6 +3316,9 @@ public class MainActivity extends Activity {
       try{web.onResume();}catch(RuntimeException ignored){}
       emit(json("type", "state", "state", state()));
       safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:lifecycle',{detail:{active:true,backgroundLive:"+allowBackgroundLive+"}}))");
+      // Restore preview audio suspended in onPause (JarvisCanvas only
+      // resumes it if Studio is still open showing the preview).
+      safeEvalJs("window.dispatchEvent(new CustomEvent('myraa:preview-resume'))");
     }
     if(pendingAutoVoice&&web!=null)emit(json("type","auto-voice"));
     
