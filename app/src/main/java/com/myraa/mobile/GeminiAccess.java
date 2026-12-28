@@ -425,8 +425,8 @@ public final class GeminiAccess {
   public String transcribeWavAudio(String key, byte[] wavBytes, String langHint, ConnectionObserver observer) throws Exception {
     String cleanKey = sanitizeKey(key);
     if (!isGeminiKey(cleanKey) || wavBytes == null || wavBytes.length <= 44) return "";
-    String cleanLang = langHint == null ? "bn" : langHint.split("[-_]")[0].trim().toLowerCase(Locale.ROOT);
-    if (cleanLang.length() != 2) cleanLang = "bn";
+    String cleanLang = langHint == null ? "en" : langHint.split("[-_]")[0].trim().toLowerCase(Locale.ROOT);
+    if (cleanLang.length() != 2) cleanLang = "en";
 
     HttpsURLConnection connection = null;
     try {
@@ -443,7 +443,7 @@ public final class GeminiAccess {
       String audioB64 = java.util.Base64.getEncoder().encodeToString(wavBytes);
       JSONArray parts = new JSONArray()
         .put(new JSONObject().put("inline_data", new JSONObject().put("mime_type", "audio/wav").put("data", audioB64)))
-        .put(new JSONObject().put("text", "Transcribe the exact spoken words verbatim in their original language (expected language code: " + cleanLang + "; Bengali, Hindi, or English). Output ONLY the transcript text with no quotes or notes. If only silence or background noise, output an empty string."));
+        .put(new JSONObject().put("text", "Transcribe the exact spoken words verbatim in their original language (expected language code: " + cleanLang + "). Output ONLY the transcript text with no quotes or notes. If only silence or background noise, output an empty string."));
       JSONObject body = new JSONObject()
         .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", parts)))
         .put("generationConfig", new JSONObject().put("temperature", 0.0).put("maxOutputTokens", 180));

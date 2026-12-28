@@ -105,7 +105,7 @@ final class KnowledgeClient {
             }
             String summaryText = summary.toString().trim();
             out.put("summary", summaryText.isEmpty()
-                    ? "No external web snippet matched; answer directly from your own knowledge in natural Bengali."
+                    ? "No external web snippet matched; answer directly from your own knowledge in the user's selected language."
                     : summaryText);
             out.put("ok", true);
         } catch (Exception e) {

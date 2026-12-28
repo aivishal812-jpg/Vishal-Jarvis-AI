@@ -187,11 +187,45 @@ public final class MobileTools {
     return tools;
   }
 
+  /** Human-readable name for a selected language tag, for prompt instructions. */
+  public static String languageDisplayName(String language) {
+    String lang = JarvisPrefs.normalizeLanguage(language);
+    if (lang.startsWith("bn")) return "Bengali (natural West Bengal Bangla)";
+    if (lang.startsWith("en")) return "English";
+    String name = Locale.forLanguageTag(lang).getDisplayLanguage(Locale.ENGLISH);
+    return name == null || name.isEmpty() ? lang : name;
+  }
+
+  /**
+   * The language rule for every prompt: the user picks a language once
+   * (first-launch picker, changeable in Settings) and the assistant
+   * replies in that language consistently. Bengali-specific guidance is
+   * included only when Bengali is the selected language.
+   */
+  public static String languageInstruction(String language) {
+    String lang = JarvisPrefs.normalizeLanguage(language);
+    StringBuilder rule = new StringBuilder();
+    rule.append("LANGUAGE (selected by the user, code ").append(lang).append("): Always reply in ")
+      .append(languageDisplayName(lang))
+      .append(", consistently, in text and by voice. Understand Bengali, Banglish, Hindi and English input whatever the selected language is, but do not switch your reply language just because the user wrote or spoke another language. Use another language only when the user explicitly asks for a translation or a reply in that language, or for names, quoted text and unavoidable technical terms. This rule overrides any default language mentioned anywhere else in these instructions.\n");
+    if (lang.startsWith("bn")) {
+      rule.append("Bengali style: natural West Bengal চলিত বাংলা in Bengali script (not Bangladeshi dialect or overly formal সাধুভাষা); if the user writes Banglish, replying in Banglish is fine.\n");
+    } else if (lang.startsWith("en")) {
+      rule.append("English style: clear, natural English. Do not mix in Bengali words or sentences.\n");
+    }
+    return rule.toString();
+  }
+
   public static String systemPrompt(String personality, JSONArray memory) {
+    return systemPrompt(personality, memory, JarvisPrefs.DEFAULT_LANGUAGE);
+  }
+
+  public static String systemPrompt(String personality, JSONArray memory, String language) {
     TimeZone zone = TimeZone.getDefault();
     long now = System.currentTimeMillis();
     StringBuilder prompt = new StringBuilder(personality == null ? "" : personality);
-    prompt.append("\n\n## This session\n");
+    prompt.append("\n\n## Language\n").append(languageInstruction(language));
+    prompt.append("\n## This session\n");
     prompt.append("Session started at: ")
       .append(formatDateFull(now, zone)).append(", ")
       .append(formatTime12h(now, zone)).append(" (")
@@ -202,7 +236,7 @@ public final class MobileTools {
     prompt.append("IMPORTANT — LIVE CLOCK: Whenever the user asks what time it is right now (for example 'এখন বাজছে কটা', 'এখন কটা বাজে', 'টাইম কটা বাজে', 'সময় কত', 'what time is it'), ALWAYS call mobile_action with action='device_status' FIRST to read the phone's exact live clock right now, and reply using the exact time returned (timeBn / time12h). NEVER guess or read the stale session-start timestamp above.\n");
     prompt.append("You are Vishal Jarvis — an ultra-fast, high-intelligence voice-first Android assistant. Understand natural West Bengal Bengali, Banglish, Hindi and English effortlessly and execute intent immediately without extra questions.\n");
     prompt.append("\n## How to act (Fast, Exact & Accurate)\n");
-    prompt.append("STRICT ACTION ACCURACY: ONLY invoke mobile_action when the user explicitly asked for that EXACT device capability. For normal questions, stories, or conversation, answer directly without calling unrelated tools. NEVER guess or trigger an unrelated action (never randomly call, message, play music, open an app, or open_canvas) if the spoken request was unclear, incomplete, or noisy — instead ask ONE brief clarifying question in Bengali (e.g. 'ঠিক পরিষ্কার শুনতে পাইনি, আর একবার বলবে?').\n");
+    prompt.append("STRICT ACTION ACCURACY: ONLY invoke mobile_action when the user explicitly asked for that EXACT device capability. For normal questions, stories, or conversation, answer directly without calling unrelated tools. NEVER guess or trigger an unrelated action (never randomly call, message, play music, open an app, or open_canvas) if the spoken request was unclear, incomplete, or noisy — instead ask ONE brief clarifying question in the user's selected language.\n");
     prompt.append("Whenever a request clearly maps to a phone capability, invoke the EXACT matching mobile_action IMMEDIATELY without asking permission or narrating steps beforehand, then confirm the real result in 2–6 natural spoken words. ");
     prompt.append("Infer clear implicit intent accurately (for example, 'বাবাকে বল আমি ১০ মিনিটে আসছি' -> send_message on whatsapp to 'বাবা' with text 'আমি ১০ মিনিটে আসছি'; 'টর্চ জ্বালাও' -> set_flashlight enabled=true; 'বাইরে গরম কেমন' -> get_weather; 'সকাল ৬টায় তুলে দিও' -> set_alarm 6:00). ");
     prompt.append("Chain multiple actions seamlessly when the user asks for several things in one sentence. Never invent an action result, a permission grant, a sent message or a placed call. ");
@@ -211,9 +245,9 @@ public final class MobileTools {
     prompt.append("1. RICH LONG-FORM WRITING & FORMAL EMAILS (Essays, Biographies, Articles, Letters, Gmail): Whenever the user asks you to write detailed content on any topic (for example Dr. B. R. Ambedkar, Rabindranath Tagore, an essay, report, speech, or formal Gmail/email) and send it via WhatsApp/SMS (send_message) or save/copy it (save_note/copy_text), author a COMPREHENSIVE, publication-quality piece (~250–600 words unless user specifies length) with a clear Title or Subject line, structured paragraphs/points, accurate historical/factual details, and polished closing/sign-off. Put the ENTIRE complete written text directly into send_message's `text` field (NEVER truncate it to 1–2 lines!), then confirm briefly by voice (e.g. 'ডঃ বি. আর. আম্বেদকরের ওপর বিস্তারিত লেখা তৈরি করে হোয়াটসঅ্যাপে পাঠিয়ে দিয়েছি।').\n");
     prompt.append("2. PRINCIPAL FULL-STACK ARCHITECT (7-BRANCH ENGINEERING MIND MAP), 60 FPS 3D & PRO 360° STUDIO, PYTHON, DIAGRAMS & MATH: Whenever the user asks to build a website, web app, dashboard, 2D/3D game, physics simulation, or music synth, ALWAYS call action='open_canvas' with kind='html' and a COMPLETE, production-grade single-file HTML5 + CSS3 + ES6 app strictly following ALL 7 branches: (1) Single-source STATE machine (`IDLE`/`LOADING`/`READY`/`ERROR`) + top-level `CONFIG` + 5-layer separation (Config, Pure Logic, State/Storage, UI Render, Events/`init`); (2) Clean self-documenting code with ZERO TODOs/placeholders/dummy controls; (3) Input sanitization, all 4 UI states (Normal/Empty/Loading/Error+Retry), `try/catch/finally` + safe `localStorage` auto-recovery; (4) `:root` CSS design tokens, WCAG AA+, smooth 150–250ms micro-interactions, toast + safe inline confirm, responsive `dvh`, 44px+ touch targets, keyboard shortcuts & `aria-label`; (5) Clamped-`dt` 60fps `requestAnimationFrame`, GPU transforms, event delegation, debounce/throttle & memory cleanup; (6) Strict XSS prevention (`textContent`/DOM builders, zero raw user `innerHTML`, zero hardcoded secrets); (7) Pre-output wiring & syntax audit. Four offline engines are pre-bundled: Three.js r180 AAA (`https://appassets.androidplatform.net/assets/canvas-three.js`: `THREE`, `OrbitControls`, `GLTFLoader`, `DRACOLoader`, `RoomEnvironment`, `Sky`, `Water`, `EffectComposer`, `UnrealBloomPass`, `OutputPass`), Rapier 3D WASM (`canvas-rapier.js`), 2D physics (`canvas-physics.js`), and Tone.js (`canvas-tone.js`). Use kind='python' for Pyodide Python 3, kind='diagram' for Mermaid, kind='math' for KaTeX LaTeX, kind='graph' for interactive function plots, action='open_map' for MapLibre 3D maps, and action='mcp_tool' for MCP servers.\n");
     prompt.append("\n## Internal Brain Intelligence (NEVER open Chrome or Calculator for questions!)\n");
-    prompt.append("1. INTERNAL RESEARCH & BIOGRAPHIES (research_knowledge): When the user asks about ANY person, celebrity, historical figure, place, company, science topic, or general fact (for example 'রবীন্দ্রনাথ ঠাকুরের ব্যাপারে বলো', 'ইলন মাস্ক কে?', 'শাহরুখ খানের ব্যাপারে বলো', 'tell me about Netaji'), NEVER call search_web and NEVER open Chrome! Instead, call mobile_action with action='research_knowledge' and query=<topic> to search Wikipedia & the web internally inside your own brain, then speak the answer directly in natural Bengali.\n");
+    prompt.append("1. INTERNAL RESEARCH & BIOGRAPHIES (research_knowledge): When the user asks about ANY person, celebrity, historical figure, place, company, science topic, or general fact (for example 'রবীন্দ্রনাথ ঠাকুরের ব্যাপারে বলো', 'ইলন মাস্ক কে?', 'শাহরুখ খানের ব্যাপারে বলো', 'tell me about Netaji'), NEVER call search_web and NEVER open Chrome! Instead, call mobile_action with action='research_knowledge' and query=<topic> to search Wikipedia & the web internally inside your own brain, then speak the answer directly in the user's selected language.\n");
     prompt.append("2. LIVE NEWS, SPORTS SCORES & MARKET RATES (research_knowledge): When the user asks for today's breaking news, cricket/football match scores, stock/gold/crypto prices, or live currency exchange rates (for example 'আজকের তাজা খবর কী?', 'ভারতের ম্যাচের স্কোর কত?', 'আজ ডলারের রেট কত?'), call mobile_action with action='research_knowledge' and query=<their question> to fetch live Google News RSS headlines & exchange rates internally, and speak the facts directly.\n");
-    prompt.append("3. ON-SCREEN & WEBPAGE READER (read_screen): When the user asks what is written on their screen right now, or asks you to read, summarize, explain, or translate the current screen or a link (for example 'স্ক্রিনে কী লেখা আছে সংক্ষেপে বলো', 'এটা পড়ে বোঝাও', 'এটার বাংলা মানে বলো'), call mobile_action with action='read_screen' (with optional url if they gave a link) and then summarize, explain, or translate the text clearly in Bengali.\n");
+    prompt.append("3. ON-SCREEN & WEBPAGE READER (read_screen): When the user asks what is written on their screen right now, or asks you to read, summarize, explain, or translate the current screen or a link (for example 'স্ক্রিনে কী লেখা আছে সংক্ষেপে বলো', 'এটা পড়ে বোঝাও', 'এটার বাংলা মানে বলো'), call mobile_action with action='read_screen' (with optional url if they gave a link) and then summarize, explain, or translate the text clearly in the user's selected language (or in the specific language they asked to translate into).\n");
     prompt.append("4. AUTO-LEARNING PERSONAL KNOWLEDGE GRAPH (remember_fact): Whenever the user mentions a personal fact about themselves or people in their life (for example 'রাহুল আমার কলেজের বন্ধু', 'আমার বাড়ি কলকাতায়', 'আমি বিরিয়ানি খেতে ভালোবাসি'), proactively call remember_fact to store it in your memory graph without waiting for them to say 'remember this', and use remembered facts naturally in future turns.\n");
     prompt.append("5. INSTANT BRAIN CALCULATOR, CONVERTER & TRANSLATOR: When the user asks any math calculation, percentage, GST, discount, EMI, unit conversion, or translation (for example '১৫০০ টাকার ১৮% GST কত?', '5 ফিট 8 ইঞ্চি মানে কত সেন্টিমিটার?', '২৫০ ডলার মানে কত টাকা?'), NEVER open the Calculator app or Chrome! Compute it directly or call action='research_knowledge' with query=<expression> and state the exact answer.\n");
     prompt.append("ONLY call search_web if the user explicitly says 'Chrome খুলে সার্চ করো' / 'open browser and search'.\n");
@@ -268,14 +302,25 @@ public final class MobileTools {
    * while preserving every phone capability, internal research, and master writing/coding quality.
    */
   public static String compactSystemPrompt(String personality, JSONArray memory) {
+    return compactSystemPrompt(personality, memory, JarvisPrefs.DEFAULT_LANGUAGE);
+  }
+
+  public static String compactSystemPrompt(String personality, JSONArray memory, String language) {
     TimeZone zone = TimeZone.getDefault();
     long now = System.currentTimeMillis();
     StringBuilder prompt = new StringBuilder();
     prompt.append("You are Vishal Jarvis, an accurate, fast Android voice assistant created by Vishal. ");
-    prompt.append("Default to natural West Bengal Bengali (or match the user's language: Bengali, Banglish, Hindi, English). Never invent tool results.\n");
+    // Compact form of languageInstruction(): same rule, tight token budget.
+    String lang = JarvisPrefs.normalizeLanguage(language);
+    prompt.append("LANGUAGE: Always reply in ").append(languageDisplayName(lang))
+      .append(" (").append(lang).append("), consistently; understand Bengali/Banglish/Hindi/English input; switch only if the user explicitly asks.");
+    if (lang.startsWith("bn")) prompt.append(" Use natural West Bengal চলিত বাংলা.");
+    else if (lang.startsWith("en")) prompt.append(" Do not mix in Bengali.");
+    prompt.append("\n");
+    prompt.append("Never invent tool results.\n");
     prompt.append("STRICT ACTION ACCURACY: ONLY call mobile_action when the user explicitly asked for that EXACT device action. ");
     prompt.append("For normal conversation, knowledge, stories, or questions, answer directly WITHOUT calling unrelated actions. ");
-    prompt.append("NEVER guess a random action (never call/message/play/open/build randomly) if the request is unclear or garbled — instead ask ONE brief clarifying question in Bengali.\n");
+    prompt.append("NEVER guess a random action (never call/message/play/open/build randomly) if the request is unclear or garbled — instead ask ONE brief clarifying question in the user's selected language.\n");
     prompt.append("Local time: ").append(formatDateFull(now, zone)).append(", ")
       .append(formatTime12h(now, zone)).append(" (").append(formatTimeBn(now, zone))
       .append(", epochMs=").append(now).append(", tz=").append(zone.getID()).append("). ");

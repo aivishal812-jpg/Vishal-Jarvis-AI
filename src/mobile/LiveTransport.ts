@@ -26,6 +26,13 @@ export function liveReconnectDelayMs(attempt: number, jitterMs = Math.random() *
   return base + Math.max(0, jitterMs);
 }
 
+/** Appended to every Live system instruction: casual talk during a game
+ * must never trigger a rebuild; explicit changes are targeted edits. */
+export const GAME_INTENT_ROUTING_INSTRUCTION =
+  ' Game intent routing: while a game/app is building or on screen, casual talk, questions, opinions, or chat about anything else = normal conversation — the game keeps running untouched, so NEVER call open_canvas and never rebuild, restart, or replace the game for casual talk. ' +
+  'Only an EXPLICIT request for a new/another game or app starts a new build. ' +
+  'An explicit change to the EXISTING game (add/remove/change/recolour/speed up, রং বদলাও, বৃষ্টি যোগ করো, speed বাড়াও) is a targeted incremental edit of just that part, preserving everything else — never a whole-game rewrite; if you cannot patch the existing game from here, acknowledge the exact change, reassure the user the game is unchanged, and ask them to use Modify/Auto-Fix inside the Canvas game.';
+
 /** Adapt the native short-lived token and Gemini Live protocol to the PC audio engine. */
 export class MobileLiveTransport implements AudioSocket {
   readyState = 0;
@@ -174,8 +181,8 @@ export class MobileLiveTransport implements AudioSocket {
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: value.voice || 'Aoede' } },
           // Guarded by `extras`: if the server rejects languageCode, relaxSetup
           // drops it (with the other optional fields) and the retry connects plain.
-          ...(this.extras ? { languageCode: /^[a-z]{2,3}-[A-Z]{2}$/.test(value.language || '') ? value.language : 'bn-IN' } : {}) } },
-        systemInstruction: { parts: [{ text: (value.instruction || 'You are Vishal Jarvis, created by Vishal. Default to natural West Bengal Indian Bengali unless the user speaks another language. Use mobile_action for calls to saved contacts by name, flashlight on/off, and Wi-Fi settings. For saved-contact calls, pass the spoken contact name as recipient; do not ask for a number unless no contact is found. For Wi-Fi, explain that Android opens the Internet panel and the user must switch Wi-Fi on there.') + visualRoutingInstruction(this.cameraOn()) }] },
+          ...(this.extras ? { languageCode: /^[a-z]{2,3}-[A-Z]{2}$/.test(value.language || '') ? value.language : 'en-IN' } : {}) } },
+        systemInstruction: { parts: [{ text: (value.instruction || 'You are Vishal Jarvis, created by Vishal. Reply in the selected language consistently; switch only if the user explicitly asks for another language. Use mobile_action for calls to saved contacts by name, flashlight on/off, and Wi-Fi settings. For saved-contact calls, pass the spoken contact name as recipient; do not ask for a number unless no contact is found. For Wi-Fi, explain that Android opens the Internet panel and the user must switch Wi-Fi on there.') + GAME_INTENT_ROUTING_INSTRUCTION + visualRoutingInstruction(this.cameraOn()) }] },
         inputAudioTranscription: {}, outputAudioTranscription: {}, tools: [{ functionDeclarations: liveToolsForCamera(this.cameraOn(), LIVE_TOOLS) }],
         realtimeInputConfig: {
           automaticActivityDetection: {

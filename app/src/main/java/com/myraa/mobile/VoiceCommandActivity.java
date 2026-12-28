@@ -166,7 +166,7 @@ public final class VoiceCommandActivity extends Activity {
     if (command.isEmpty()) listen(); else handle(command);
   }
 
-  private boolean bengali() { return JarvisPrefs.get(this).getString("language", "bn-IN").startsWith("bn"); }
+  private boolean bengali() { return JarvisPrefs.isBengali(this); }
   private String pick(String bn, String en) { return bengali() ? bn : en; }
 
   // ------------------------------------------------------------------ small bottom card
@@ -225,7 +225,7 @@ public final class VoiceCommandActivity extends Activity {
         handle(text);
       }
     });
-    String language = JarvisPrefs.get(this).getString("language", "bn-IN");
+    String language = JarvisPrefs.language(this);
     Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
@@ -366,7 +366,7 @@ public final class VoiceCommandActivity extends Activity {
       if (tts != null && waitingToSpeak == null) { waitingToSpeak = text; ui.postDelayed(() -> { if (waitingToSpeak != null) { waitingToSpeak = null; afterSpeech(); } }, 4000); return; }
       ui.postDelayed(this::afterSpeech, 2500); return;
     }
-    tts.setLanguage(Locale.forLanguageTag(JarvisPrefs.get(this).getString("language", "bn-IN")));
+    tts.setLanguage(Locale.forLanguageTag(JarvisPrefs.language(this)));
     tts.setSpeechRate(1.12f);
     Bundle params = new Bundle();
     int vol = JarvisPrefs.get(this).getInt("voiceVolume", 165);

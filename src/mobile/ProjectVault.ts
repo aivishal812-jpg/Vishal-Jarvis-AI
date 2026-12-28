@@ -21,8 +21,84 @@ export interface StudioProject {
 }
 
 const STORAGE_KEY = 'vishal.jarvis.studio.projects.v1';
-const MAX_PROJECTS = 24;
-const MAX_VERSIONS_PER_PROJECT = 8;
+// Raised for bigger projects; IndexedDB mirror (below) removes the
+// localStorage quota ceiling as the long-term store.
+const MAX_PROJECTS = 60;
+const MAX_VERSIONS_PER_PROJECT = 20;
+
+/**
+ * IndexedDB write-through mirror + migration.
+ * localStorage stays the synchronous source of truth for the existing API;
+ * every save is mirrored to IndexedDB, and on startup any projects found
+ * only in IndexedDB (e.g. after localStorage quota eviction) are restored.
+ * Existing projects are never lost by the migration.
+ */
+const IDB_NAME = 'vishal-jarvis-studio';
+const IDB_STORE = 'projects';
+
+function idbOpen(): Promise<IDBDatabase | null> {
+  return new Promise(resolve => {
+    try {
+      if (typeof indexedDB === 'undefined') return resolve(null);
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function idbMirror(list: StudioProject[]) {
+  void idbOpen().then(db => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      store.clear();
+      for (const p of list) store.put(p);
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => db.close();
+    } catch {
+      db.close();
+    }
+  });
+}
+
+let idbRestoreStarted = false;
+function idbRestoreOnce() {
+  if (idbRestoreStarted) return;
+  idbRestoreStarted = true;
+  void idbOpen().then(db => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => {
+        db.close();
+        const fromIdb = (req.result as StudioProject[]).filter(
+          p => !!p && typeof p.id === 'string' && Array.isArray(p.versions) && p.versions.length > 0,
+        );
+        if (!fromIdb.length) return;
+        const current = loadRaw();
+        const known = new Set(current.map(p => p.id));
+        const missing = fromIdb.filter(p => !known.has(p.id));
+        if (missing.length) {
+          const merged = [...current, ...missing].sort((a, b) => b.updatedAt - a.updatedAt);
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged.slice(0, MAX_PROJECTS))); } catch { /* quota: IDB still holds them */ }
+        }
+      };
+      req.onerror = () => db.close();
+    } catch {
+      db.close();
+    }
+  });
+}
 
 function loadRaw(): StudioProject[] {
   try {
@@ -41,15 +117,18 @@ function loadRaw(): StudioProject[] {
 
 function saveRaw(list: StudioProject[]) {
   const trimmed = list.slice(0, MAX_PROJECTS);
+  idbMirror(trimmed);
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
     const smaller = trimmed.slice(0, Math.max(4, Math.floor(trimmed.length / 2)));
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(smaller));
-    } catch { /* ignore */ }
+    } catch { /* IndexedDB mirror still holds the full list */ }
   }
 }
+
+idbRestoreOnce();
 
 function normTitleKey(title: string, kind: string): string {
   return `${kind}::${title.trim().toLowerCase().replace(/\s+/g, ' ')}`;

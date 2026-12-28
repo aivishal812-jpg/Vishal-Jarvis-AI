@@ -192,6 +192,12 @@ export interface GaplessPcmPlayerHooks {
   onTurnFinished?: () => void;
 }
 
+/** Injectable timers so jitter-hold behaviour is deterministically testable. */
+export interface GaplessPcmPlayerOptions {
+  setTimeoutFn?: (callback: () => void, ms: number) => unknown;
+  clearTimeoutFn?: (handle: unknown) => void;
+}
+
 interface ScheduledSource {
   stop: () => void;
   disconnect?: () => void;
@@ -203,6 +209,17 @@ export class GaplessPcmPlayer {
   static readonly FIRST_CHUNK_LEAD_S = 0.35;
   /** Re-buffer lead after a mid-turn underrun, instead of restarting 30 ms later and cutting again. */
   static readonly REBUFFER_LEAD_S = 0.25;
+  /** Adaptive jitter buffer: audio held before (re)starting playback. */
+  static readonly INITIAL_JITTER_HOLD_S = 0.30;
+  static readonly MAX_JITTER_HOLD_S = 0.75;
+  /** Adaptive (re)start lead ceiling after repeated underruns. */
+  static readonly MAX_ADAPTIVE_LEAD_S = 0.90;
+  /** A held (short) utterance is force-started after this long, never stalled. */
+  static readonly HOLD_FLUSH_MS = 250;
+  /** Coalesce network chunks into at least this many samples (120 ms @ 24 kHz). */
+  static readonly COALESCE_MIN_SAMPLES = 2880;
+  /** Cap how far ahead of the playhead sources are scheduled; the rest waits in queue. */
+  static readonly MAX_SCHEDULED_AHEAD_S = 6;
   /** Safety bound: 3 minutes of queued-but-unscheduled audio. */
   static readonly MAX_QUEUED_SAMPLES = 24000 * 180;
   private sources = new Set<ScheduledSource>();
@@ -215,6 +232,20 @@ export class GaplessPcmPlayer {
   private turnComplete = false;
   private turnActive = false;
   private disposed = false;
+  // Adaptive jitter state: survives across turns (it describes the link /
+  // main-thread conditions, not one turn), decays after a clean turn.
+  private jitterHoldS = GaplessPcmPlayer.INITIAL_JITTER_HOLD_S;
+  private adaptiveLeadS = GaplessPcmPlayer.REBUFFER_LEAD_S;
+  private underrunsTotal = 0;
+  private underrunsThisTurn = 0;
+  private hasScheduledThisTurn = false;
+  /** Underrun already counted for the current restart episode. */
+  private underrunCounted = false;
+  /** Queue is waiting only because the scheduled-ahead cap was reached. */
+  private capHeld = false;
+  private holdTimer: unknown = null;
+  private readonly setTimeoutFn: (callback: () => void, ms: number) => unknown;
+  private readonly clearTimeoutFn: (handle: unknown) => void;
 
   constructor(
     private readonly ctx: {
@@ -226,14 +257,21 @@ export class GaplessPcmPlayer {
     },
     private readonly destination: unknown,
     private readonly hooks: GaplessPcmPlayerHooks = {},
-  ) {}
+    options: GaplessPcmPlayerOptions = {},
+  ) {
+    this.setTimeoutFn = options.setTimeoutFn ?? ((cb, ms) => setTimeout(cb, ms));
+    this.clearTimeoutFn = options.clearTimeoutFn ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  }
 
   /**
    * Playback clock for karaoke transcript sync: how far into the current
    * turn's audio the listener actually is, vs how much audio is scheduled.
+   * Queued-but-unscheduled audio (jitter hold / scheduled-ahead cap) counts
+   * toward duration so karaoke does not race to the end while audio waits.
    */
   playbackClock(): { position: number; duration: number; complete: boolean; active: boolean } {
-    const duration = this.turnStartTime > 0 ? Math.max(0, this.nextStartTime - this.turnStartTime) : 0;
+    const scheduled = this.turnStartTime > 0 ? Math.max(0, this.nextStartTime - this.turnStartTime) : 0;
+    const duration = scheduled + (this.turnStartTime > 0 ? this.queuedSamples / 24000 : 0);
     const position = this.turnStartTime > 0
       ? Math.max(0, Math.min(this.ctx.currentTime - this.turnStartTime, duration))
       : 0;
@@ -244,6 +282,13 @@ export class GaplessPcmPlayer {
   get queuedCount(): number { return this.queue.length; }
   get hasPendingAudio(): boolean { return this.turnActive || this.sources.size > 0 || this.queue.length > 0; }
   get isTurnComplete(): boolean { return this.turnComplete; }
+  /** Current adaptive jitter-hold target, seconds of audio held before (re)start. */
+  get jitterHoldSeconds(): number { return this.jitterHoldS; }
+  /** Current adaptive (re)start lead, seconds. */
+  get adaptiveLeadSeconds(): number { return this.adaptiveLeadS; }
+  get underrunCount(): number { return this.underrunsTotal; }
+  /** Seconds of audio waiting unscheduled in queue. */
+  get bufferedSeconds(): number { return this.queuedSamples / 24000; }
 
   enqueue(samples: Float32Array): void {
     if (this.disposed || !samples.length) return;
@@ -251,6 +296,10 @@ export class GaplessPcmPlayer {
       // First chunk of a new turn (also the path after a finished turn).
       this.turnActive = true;
       this.turnComplete = false;
+      this.underrunsThisTurn = 0;
+      this.hasScheduledThisTurn = false;
+      this.underrunCounted = false;
+      this.capHeld = false;
       this.hooks.onTurnStarted?.();
     }
     this.queue.push(samples);
@@ -266,12 +315,16 @@ export class GaplessPcmPlayer {
 
   markTurnComplete(): void {
     this.turnComplete = true;
+    // No more audio is coming for this turn: a short held utterance must
+    // start now, not wait for the hold target / flush timer.
+    this.pump(true);
     this.maybeFinishTurn();
   }
 
   /** Genuine barge-in / user stop only. Never called for a chunk ending. */
   interrupt(): void {
     this.generation += 1;
+    this.clearHoldTimer();
     for (const source of this.sources) {
       try { source.onended = null; source.stop(); } catch { /* already ended */ }
       try { source.disconnect?.(); } catch { /* noop */ }
@@ -283,6 +336,11 @@ export class GaplessPcmPlayer {
     this.turnStartTime = 0;
     this.turnComplete = false;
     this.turnActive = false;
+    this.hasScheduledThisTurn = false;
+    this.underrunCounted = false;
+    this.capHeld = false;
+    // jitterHoldS / adaptiveLeadS intentionally kept: they describe the
+    // current link conditions, and an interrupt is not a clean turn.
   }
 
   dispose(): void {
@@ -290,24 +348,122 @@ export class GaplessPcmPlayer {
     this.interrupt();
   }
 
-  private pump(): void {
+  private clearHoldTimer(): void {
+    if (this.holdTimer !== null) {
+      try { this.clearTimeoutFn(this.holdTimer); } catch { /* noop */ }
+      this.holdTimer = null;
+    }
+  }
+
+  private armHoldTimer(): void {
+    if (this.holdTimer !== null) return; // one timer per hold episode; never pushed back by trickling chunks
+    const generation = this.generation;
+    this.holdTimer = this.setTimeoutFn(() => {
+      this.holdTimer = null;
+      if (generation !== this.generation || this.disposed) return;
+      this.pump(true);
+    }, GaplessPcmPlayer.HOLD_FLUSH_MS);
+    // Node (tests): a pending flush must not keep the process alive.
+    (this.holdTimer as { unref?: () => void } | null)?.unref?.();
+  }
+
+  /** An audible gap happened: demand a bigger cushion before restarting. */
+  private registerUnderrun(): void {
+    this.underrunsTotal += 1;
+    this.underrunsThisTurn += 1;
+    this.jitterHoldS = Math.min(
+      GaplessPcmPlayer.MAX_JITTER_HOLD_S,
+      this.jitterHoldS + 0.15,
+    );
+    this.adaptiveLeadS = Math.min(
+      GaplessPcmPlayer.MAX_ADAPTIVE_LEAD_S,
+      this.adaptiveLeadS + 0.15,
+    );
+  }
+
+  private pump(force = false): void {
     if (this.ctx.state !== 'running') {
       // A suspended/interrupted context (background, audio-focus loss) keeps
       // its timeline frozen, so scheduling stays sequential; also ask it to
       // resume so queued speech continues instead of silently stalling.
       try { void this.ctx.resume?.()?.catch(() => undefined); } catch { /* noop */ }
     }
+    if (!this.queue.length) { this.clearHoldTimer(); this.capHeld = false; return; }
+
+    const now = this.ctx.currentTime;
+    const timelineAhead = this.hasScheduledThisTurn && this.nextStartTime > now;
+
+    if (!timelineAhead) {
+      // Playback is not currently scheduled into the future: this pump is a
+      // (re)start. First start of a turn is not an underrun; a restart after
+      // the timeline ran dry mid-turn is, and grows the cushion (once per
+      // episode, however many chunks trickle in while held).
+      const gapS = this.hasScheduledThisTurn ? now - this.nextStartTime : 0;
+      if (this.hasScheduledThisTurn && !this.underrunCounted && !this.capHeld) {
+        this.registerUnderrun();
+        this.underrunCounted = true;
+      } else if (this.capHeld && gapS > 0.25 && !this.underrunCounted) {
+        // Held only by the scheduled-ahead cap, but the main thread stalled
+        // long past the playhead anyway: adapt for next time, yet start the
+        // audio already in hand immediately below.
+        this.registerUnderrun();
+        this.underrunCounted = true;
+      }
+      const mustHold = !force
+        && !this.turnComplete
+        && !this.capHeld
+        && this.bufferedSeconds < this.jitterHoldS;
+      if (mustHold) {
+        // Hold scheduling until enough audio is buffered that a network /
+        // main-thread hiccup cannot immediately starve playback again.
+        // The flush timer guarantees speech still starts promptly.
+        this.armHoldTimer();
+        return;
+      }
+      this.clearHoldTimer();
+      if (this.capHeld) {
+        // Audio was already in hand; restarting with a lead would invent a
+        // gap that never needed to happen.
+        this.nextStartTime = now;
+      } else {
+        const lead = this.hasScheduledThisTurn
+          ? Math.max(GaplessPcmPlayer.REBUFFER_LEAD_S, this.adaptiveLeadS)
+          : Math.max(GaplessPcmPlayer.FIRST_CHUNK_LEAD_S, this.adaptiveLeadS);
+        this.nextStartTime = now + lead;
+        if (!this.hasScheduledThisTurn) this.turnStartTime = this.nextStartTime;
+      }
+      this.capHeld = false;
+      this.underrunCounted = false;
+    } else {
+      this.clearHoldTimer();
+    }
+
     while (this.queue.length) {
-      // Coalesce tiny network chunks into >=80 ms buffers: hundreds of
+      // Cap scheduled-ahead audio: hundreds of sources scheduled minutes
+      // ahead waste memory and make interrupt/flush expensive. The rest
+      // stays queued and is pumped as sources end (see onended).
+      if (this.nextStartTime - this.ctx.currentTime >= GaplessPcmPlayer.MAX_SCHEDULED_AHEAD_S) {
+        this.capHeld = true;
+        return;
+      }
+      // Coalesce tiny network chunks into >=120 ms buffers: hundreds of
       // micro buffer-sources make Android WebView audio crackle under load.
-      let floats = this.queue.shift()!;
-      this.queuedSamples -= floats.length;
-      while (floats.length < 1920 && this.queue.length) {
-        const next = this.queue.shift()!;
-        this.queuedSamples -= next.length;
-        const merged = new Float32Array(floats.length + next.length);
-        merged.set(floats); merged.set(next, floats.length);
-        floats = merged;
+      // Collect parts first so merging copies the samples only once.
+      const parts: Float32Array[] = [];
+      let total = 0;
+      while (this.queue.length && (parts.length === 0 || total < GaplessPcmPlayer.COALESCE_MIN_SAMPLES)) {
+        const part = this.queue.shift()!;
+        this.queuedSamples -= part.length;
+        parts.push(part);
+        total += part.length;
+      }
+      let floats: Float32Array;
+      if (parts.length === 1) {
+        floats = parts[0];
+      } else {
+        floats = new Float32Array(total);
+        let offset = 0;
+        for (const part of parts) { floats.set(part, offset); offset += part.length; }
       }
       const generation = this.generation;
       try {
@@ -316,34 +472,44 @@ export class GaplessPcmPlayer {
         const source = this.ctx.createBufferSource() as ScheduledSource & { buffer: unknown; connect: (node: unknown) => void; start: (when: number) => void };
         source.buffer = buffer;
         source.connect(this.destination);
-        const currentTime = this.ctx.currentTime;
-        if (this.nextStartTime <= currentTime) {
-          const firstOfTurn = this.sources.size === 0;
-          this.nextStartTime = currentTime + (firstOfTurn ? GaplessPcmPlayer.FIRST_CHUNK_LEAD_S : GaplessPcmPlayer.REBUFFER_LEAD_S);
-          if (firstOfTurn) this.turnStartTime = this.nextStartTime;
-        }
         source.onended = () => {
           if (generation !== this.generation) return; // stale, interrupted turn
           this.sources.delete(source);
+          // Freed scheduled-ahead room (or a cap-held queue): pump more.
+          this.pump();
           this.maybeFinishTurn();
         };
         source.start(this.nextStartTime);
         this.nextStartTime += buffer.duration;
         this.sources.add(source);
+        this.hasScheduledThisTurn = true;
       } catch (error) {
         // One bad chunk must not discard the rest of the response.
         console.error('PCM chunk scheduling failed; continuing with next chunk:', error);
       }
     }
+    this.capHeld = false;
   }
 
   private maybeFinishTurn(): void {
     if (!this.turnActive || !this.turnComplete) return;
     if (this.sources.size > 0 || this.queue.length > 0) return;
+    this.clearHoldTimer();
+    if (this.underrunsThisTurn === 0) {
+      // Clean turn: conditions have improved, decay the cushion halfway
+      // back toward baseline so latency does not stay inflated forever.
+      this.jitterHoldS = GaplessPcmPlayer.INITIAL_JITTER_HOLD_S
+        + (this.jitterHoldS - GaplessPcmPlayer.INITIAL_JITTER_HOLD_S) / 2;
+      this.adaptiveLeadS = GaplessPcmPlayer.REBUFFER_LEAD_S
+        + (this.adaptiveLeadS - GaplessPcmPlayer.REBUFFER_LEAD_S) / 2;
+    }
     this.turnActive = false;
     this.turnComplete = false;
     this.nextStartTime = 0;
     this.turnStartTime = 0;
+    this.hasScheduledThisTurn = false;
+    this.underrunCounted = false;
+    this.capHeld = false;
     this.hooks.onTurnFinished?.();
   }
 }

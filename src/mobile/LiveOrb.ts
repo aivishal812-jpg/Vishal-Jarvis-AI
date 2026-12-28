@@ -411,6 +411,8 @@ export class LiveOrbScreen {
   private visible = false;
   private raf = 0;
   private lastTs = 0;
+  /** Timestamp of the last actually-rendered frame (60 fps cap). */
+  private lastRenderTs = 0;
   private simTime = 0;
   private tier = 0;
   private frameMsEma = 8;
@@ -439,6 +441,7 @@ export class LiveOrbScreen {
   private turnStartedAtMs = 0;
   private playbackClockFn: (() => PlaybackClock | null) | null = null;
   private revealRaf = 0;
+  private lastRevealTs = 0;
   private wordCount = 0;
   private errorTimer: ReturnType<typeof setTimeout> | undefined;
   private resizeObserver: ResizeObserver | null = null;
@@ -755,6 +758,12 @@ export class LiveOrbScreen {
     if (this.revealRaf) return;
     const step = () => {
       this.revealRaf = 0;
+      const nowMs = performance.now();
+      if (this.lastRevealTs && nowMs - this.lastRevealTs < 15) {
+        this.revealRaf = requestAnimationFrame(step);
+        return;
+      }
+      this.lastRevealTs = nowMs;
       const clock = this.playbackClockFn ? this.playbackClockFn() : null;
       if (clock?.complete && clock.duration > 0 && clock.duration - clock.position <= 0.6
         && this.wordBuffer.hasPending) {
@@ -937,6 +946,7 @@ export class LiveOrbScreen {
   private startLoop() {
     if (this.raf) return;
     this.lastTs = performance.now();
+    this.lastRenderTs = 0;
     this.raf = requestAnimationFrame(this.frame);
   }
 
@@ -963,6 +973,16 @@ export class LiveOrbScreen {
   private frame = (ts: number) => {
     this.raf = 0;
     if (!this.visible || document.hidden || this.paused) return;
+    // Cap rendering at ~60 fps: on a 120 Hz panel (POCO F6) a fullscreen
+    // WebGL draw every vsync doubles GPU/main-thread load during a reply
+    // and starves audio scheduling. Skipped frames do NOT advance lastTs,
+    // so the next rendered frame's dt covers the whole interval and the
+    // delta-time springs/simTime are unchanged.
+    if (this.lastRenderTs && ts - this.lastRenderTs < 15) {
+      this.raf = requestAnimationFrame(this.frame);
+      return;
+    }
+    this.lastRenderTs = ts;
     const rawDt = (ts - this.lastTs) / 1000;
     this.lastTs = ts;
     const dt = Math.min(0.05, Math.max(0.0001, rawDt));

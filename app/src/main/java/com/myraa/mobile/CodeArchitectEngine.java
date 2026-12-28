@@ -120,6 +120,31 @@ final class CodeArchitectEngine {
     boolean isModify = "modify".equalsIgnoreCase(mode)
       || (userSpec != null && userSpec.startsWith("Modify my existing Canvas project "));
     String specHint = (title == null ? "" : title) + " " + (userSpec == null ? "" : userSpec);
+
+    // Targeted patch first: an explicit change to an existing game must
+    // edit only the right place and preserve everything else, never
+    // rebuild the whole document. Mode "patch" always patches; a
+    // "modify" with a real existing draft defaults to patch too. Only
+    // if the patch cannot be parsed/applied/audited do we fall through
+    // to the full modify rewrite below, exactly once.
+    boolean hasDraft = existingDraft != null && existingDraft.trim().length() >= 80;
+    if (hasDraft && ("patch".equalsIgnoreCase(mode) || isModify)) {
+      try {
+        return buildViaPatch(app, key, model, title, userSpec, existingDraft, specHint,
+          conn, cancel, connSink, observer);
+      } catch (InterruptedException cancelledPatch) {
+        throw cancelledPatch;
+      } catch (Exception patchFailure) {
+        if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+        if (observer != null) {
+          observer.onStatus("patch-fallback",
+            "Patch could not be applied cleanly (" + patchFailure.getMessage()
+              + ") — falling back to a full careful rewrite…");
+        }
+        isModify = true;
+        isFix = false;
+      }
+    }
     String systemPrompt = isFix ? buildSurgicalFixBlueprint() : buildSystemBlueprint(specHint);
 
     StringBuilder userMsg = new StringBuilder();
@@ -213,6 +238,78 @@ final class CodeArchitectEngine {
       throw new GeminiAccess.Failure("EMPTY_HTML", 200, "Could not generate a complete HTML preview. Please retry.");
     }
     return html;
+  }
+
+  /**
+   * Patch-mode generation: ask the model for ONLY SEARCH/REPLACE blocks
+   * against the existing HTML, apply them via {@link CodePatch}
+   * (all-or-nothing), and audit the result. Any parse/apply/audit
+   * failure throws so the caller can fall back to a full rewrite once;
+   * the existing game is never partially corrupted.
+   */
+  private static String buildViaPatch(Context app, String key, String model, String title, String userSpec,
+      String existingDraft, String specHint, AiAgent.Connections conn, CancelCheck cancel,
+      ConnSink connSink, StreamObserver observer) throws Exception {
+    if (observer != null) {
+      observer.onStatus("patching", "Applying targeted patch — keeping the rest of your game intact · "
+        + GeminiAccess.shortModelLabel(model) + "…");
+    }
+    String draft = existingDraft.length() > 60000 ? existingDraft.substring(0, 60000) : existingDraft;
+    StringBuilder userMsg = new StringBuilder();
+    userMsg.append("Apply ONLY this requested change to the existing single-file HTML5 project below, "
+      + "as SEARCH/REPLACE patch blocks. Preserve everything else exactly.\n");
+    if (title != null && !title.trim().isEmpty()) userMsg.append("Title: ").append(title.trim()).append('\n');
+    userMsg.append("Requested change: ").append(userSpec == null ? "" : userSpec.trim()).append('\n');
+    userMsg.append("\nExisting HTML:\n").append(draft).append('\n');
+    userMsg.append("\nReturn ONLY patch blocks in the exact SEARCH/REPLACE format. "
+      + "No complete HTML document, no markdown fences, no prose.");
+    // Patch text is not HTML: suppress chunk streaming so the live code
+    // view is not replaced by patch blocks; emit the final patched HTML
+    // as one chunk once it is verified.
+    StreamObserver statusOnly = observer == null ? null : new StreamObserver() {
+      @Override public void onStatus(String stage, String message) { observer.onStatus(stage, message); }
+      @Override public void onChunk(String delta, String fullSoFar) { }
+    };
+    String raw = generateRawStream(key, model, buildPatchBlueprint(), userMsg.toString(),
+      512, conn, cancel, connSink, app, statusOnly);
+    if (cancel != null && cancel.cancelled()) throw new InterruptedException("Coding job stopped");
+    java.util.List<CodePatch.Block> blocks = CodePatch.parsePatches(raw == null ? "" : raw);
+    if (blocks.isEmpty()) {
+      throw new IllegalStateException("model returned no SEARCH/REPLACE patch blocks");
+    }
+    CodePatch.Result result = CodePatch.applyPatches(existingDraft, blocks);
+    if (!result.ok) {
+      throw new IllegalStateException("patch did not apply: " + result.failed);
+    }
+    String patched = result.html;
+    if (patched.trim().length() < 80 || !patched.toLowerCase(Locale.ROOT).contains("<")) {
+      throw new IllegalStateException("patched HTML is empty/invalid");
+    }
+    if (observer != null) observer.onStatus("auditing", "Patch applied — running quality & syntax audit…");
+    String defect = CodeValidator.auditForRequest(specHint, patched);
+    if (!defect.isEmpty()) {
+      throw new IllegalStateException("patched HTML failed audit: "
+        + (defect.length() > 120 ? defect.substring(0, 120) + "…" : defect));
+    }
+    if (observer != null) {
+      observer.onStatus("patching", "Patch applied ✓ (" + result.applied
+        + (result.applied == 1 ? " change" : " changes") + ", rest of the game preserved)");
+      observer.onChunk(patched, patched);
+    }
+    return patched;
+  }
+
+  /** System prompt for patch mode: minimal SEARCH/REPLACE blocks only. */
+  static String buildPatchBlueprint() {
+    return "You are a Principal HTML5/JavaScript/Three.js engineer making a TARGETED edit to an existing, working single-file HTML5 game/app.\n"
+      + "Output ONLY one or more patch blocks in EXACTLY this format, nothing else:\n"
+      + "<<<<<<< SEARCH\n<lines copied VERBATIM from the existing HTML>\n=======\n<replacement lines>\n>>>>>>> REPLACE\n"
+      + "Rules:\n"
+      + "- Make the SMALLEST change that fully implements the requested change. Preserve all existing graphics, gameplay, controls, scoring, and structure that the request does not mention. NEVER rewrite or re-output the whole document.\n"
+      + "- SEARCH text must be copied character-for-character from the existing HTML (same indentation and spelling) and must occur EXACTLY ONCE in it; include 1-3 neighbouring context lines when needed to make it unique.\n"
+      + "- To ADD new code, SEARCH for a unique existing anchor line and REPLACE it with that same line plus the new code. To REMOVE code, REPLACE it with nothing (or the minimal remainder).\n"
+      + "- Keep every id, function name, and variable consistent with the surrounding code; wire any new button/control completely; guard localStorage/Web Audio with try/catch; clamp dt in animation loops.\n"
+      + "- NEVER output explanations, markdown fences, a complete HTML document, or `// TODO` placeholders.";
   }
 
   /** Fast, laser-focused system prompt for surgical runtime bug fixes (cuts prompt tokens by ~80% for speed + precision). */
